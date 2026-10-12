@@ -12,4 +12,5 @@ if [ "$#" -gt 0 ] && [ "$1" = test ]; then
   javac --release 17 -encoding UTF-8 -cp build/classes -d build/test-classes @build/test-sources.txt
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.Tests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.LegacyTests
+  java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.HeadlessCliTests
 fi

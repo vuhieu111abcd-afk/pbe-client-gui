@@ -2,14 +2,24 @@
 
 GUI desktop Java 17 cho nhiều tài khoản, dựa trên giao thức của PBE72_X1.jar và source server trong workspace. Bản 1.1 đã đăng nhập live, tải dữ liệu và vào nhân vật trên nj4.teamobi.com:14444. Bản 1.2 tắt log mặc định, giảm cấp phát dữ liệu giao diện và sửa giữ bộ nhớ của logic đã đóng; vẫn giữ menu riêng và lệnh chat của client gốc, không có bộ vẽ game. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
 
-## Mở ứng dụng
+## Chế độ Headless CLI (Mặc định trên nhánh headless - Tối ưu VPS)
 
-Trên Mac, nếu đã đóng gói thì mở `release/PBEClient.app`. Gói này kèm Java runtime, khoảng 63 MB; được build cho kiến trúc của máy đóng gói và không được đưa vào Git. Xem [hướng dẫn VPS Ubuntu/Debian](../README.md) khi clone repo sang máy khác.
+Chế độ Headless CLI chạy trực tiếp trên Terminal, không tạo cửa sổ đồ họa, tiết kiệm tối đa RAM và CPU. Rất thích hợp để treo trên VPS Linux hoặc máy cấu hình thấp.
 
-Có thể mở [run.command](run.command) hoặc chạy từ thư mục client-gui:
+Chạy trực tiếp:
 
 ~~~sh
+./run-headless.sh
+# Hoặc chạy JAR trực tiếp:
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
+~~~
+
+Nếu muốn mở giao diện đồ họa Desktop (Swing GUI), thêm cờ `--gui`:
+
+~~~sh
+./run.command --gui
+# Hoặc:
+java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar --gui
 ~~~
 
 Bản JAR cần Java 17 trở lên. Trên Windows có run.bat; launcher Windows chưa được thử trên Windows. Ứng dụng macOS là bản build cục bộ, chưa notarize để phân phối công khai.

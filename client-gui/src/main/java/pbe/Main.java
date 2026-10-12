@@ -12,6 +12,11 @@ public final class Main {
         boolean debug = java.util.Arrays.stream(args).anyMatch(a -> a.equals("debug") || a.equals("--debug"));
         String[] options = java.util.Arrays.stream(args).filter(a -> !a.equals("debug") && !a.equals("--debug")).toArray(String[]::new);
         boolean preview = options.length > 0 && options[0].equals("--preview");
+        boolean guiMode = java.util.Arrays.stream(args).anyMatch(a -> a.equals("--gui") || a.equals("gui"));
+        if (!guiMode && !preview) {
+            HeadlessCli.start(args);
+            return;
+        }
         if (preview) System.setProperty("java.awt.headless", "true");
         Gui.theme();
         Path root = Path.of(System.getProperty("pbe.data", Path.of(System.getProperty("user.home"), ".pbe-client").toString()));
