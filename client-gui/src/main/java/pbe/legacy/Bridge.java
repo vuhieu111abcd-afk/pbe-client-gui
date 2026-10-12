@@ -1,0 +1,35 @@
+package pbe.legacy;
+
+import java.io.*;
+import java.util.*;
+import javax.microedition.lcdui.*;
+
+/** Hooks called by the isolated original bytecode. */
+public final class Bridge {
+    private Bridge() {}
+    static final Map<ClassLoader, LegacyEngine> engines = Collections.synchronizedMap(new WeakHashMap<>());
+    public static LegacyEngine engine() {
+        LegacyEngine e = engines.get(Thread.currentThread().getContextClassLoader());
+        if (e == null || e.closed) throw new EngineClosed();
+        return e;
+    }
+    public static final class EngineClosed extends Error {
+        private EngineClosed() { super("Account engine closed", null, false, false); }
+    }
+    public static void sleep(long ms) throws InterruptedException {
+        long end = System.nanoTime() + Math.max(0, ms) * 1_000_000L;
+        do { engine(); Thread.sleep(Math.min(100, Math.max(1, (end-System.nanoTime())/1_000_000L))); }
+        while (System.nanoTime() < end);
+        engine();
+    }
+    public static void gc() {} // Original invokes global GC during rendering; never stop all accounts for it.
+    public static InputStream resource(Class<?> type, String path) {
+        return engine().resource(path.startsWith("/") ? path.substring(1) : path);
+    }
+    public static void send(Object message) { engine().send(message); }
+    public static void menu(Object vector) { engine().menu(vector); }
+    public static void input(Object owner, String text, Object command, int type) { engine().input(owner,text,command,type); }
+    public static void dialog(String text,Object a,Object b,Object c) { engine().dialog(text,a,b,c); }
+    public static void display(Displayable screen) { if (screen instanceof Canvas) engine().rootMenu(); else engine().display(screen); }
+    public static void notice(String text) { engine().notice(text); }
+}

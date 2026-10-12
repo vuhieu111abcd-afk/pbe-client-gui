@@ -1,0 +1,17 @@
+LỆNH CLIENT PBE72_X1
+
+Chọn “Lệnh client” để chạy lệnh ngay trong tài khoản đang chọn. Lệnh không được nhận diện sẽ báo lỗi, không tự chuyển thành chat công cộng.
+
+Mở cài đặt: hd (hang động), cd (PK người), ky (kích yên).
+Tàn sát: ts, ts<ID quái>, tsn, tsx, tsnx. Dừng: p hoặc e.
+Nhiệm vụ: as10, as20, a20k, a20t, a20u, a20c, a20d, a20q, nv49, nv53, nv55.
+Di chuyển tự động: gm<ID map>, k<ID khu>, nm<ID map>; xử lý bằng logic gốc, không cần hình ảnh.
+Danh sách dưới đây lấy từ bộ phân tích A.f(String) trong JAR. Một số lệnh cần nhân vật, vật phẩm, nhóm hoặc mục tiêu thích hợp; đây không phải danh sách đã thử hết trên server thật.
+
+Các tiền tố lệnh (có thể kèm tham số số như client gốc):
+
+layall, catall, lay, cat, autopk, nv53, nv55, nv49, att, anv, boss, aboss, ask, hd, cd, ky, akn3, as10, as20, a20k, a20t, a20u, a20c, a20d, a20q, hlct, adan, cs, ln, ktko, akn, f, bux, s, pt, gd, nhan, ltd, locdo, hsl, ak, dck, ta, kts, ait, dcvt, avt, dvt, x, pkam, a, atpk, atn, atb, v, t, cn, sn, cy, clv, b, n, c, d, u, l, r, fz, bang, fs, bangs, fb, bangb, pbang, g, ts, tsn, tsx, tsnx, die, gm, p, e, k, nm, npc, hs, hr, oz, kj, sz, tn, lc, ck, eg, os, mnvp
+
+Chat map / riêng / thế giới / nhóm / gia tộc là các kênh gửi tới server; nhập người nhận khi chat riêng. Kênh thế giới có thể tiêu hao tài nguyên theo quy định server.
+
+Những lệnh chỉ thay đổi hình ảnh vẫn giữ trong bộ xử lý gốc, nhưng GUI không dựng hình game. Reconnect dùng cài đặt của hồ sơ; tác vụ auto không tự phát lại khi bắt đầu session mới.

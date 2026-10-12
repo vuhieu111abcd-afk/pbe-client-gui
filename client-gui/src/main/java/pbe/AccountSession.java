@@ -1,0 +1,436 @@
+package pbe;
+
+import java.io.*;
+import pbe.legacy.LegacyEngine;
+import java.net.*;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class AccountSession implements AutoCloseable {
+    public enum State {
+        OFFLINE("Ngoại tuyến"), QUEUED("Chờ kết nối"), CONNECTING("Đang kết nối"),
+        HANDSHAKING("Nhận khóa"), AUTHENTICATING("Đăng nhập"), SYNCING("Đồng bộ dữ liệu"),
+        CHARACTERS("Chọn nhân vật"), ENTERING("Vào nhân vật"), ONLINE("Đang online"),
+        RETRY_WAIT("Chờ kết nối lại"), ATTENTION("Cần xử lý");
+        public final String label;
+        State(String label) { this.label = label; }
+    }
+    public record Snapshot(Profile profile, long generation, State state, String status,
+                           GameState.View game, long received, long sent, long lastReceived) {}
+    @FunctionalInterface private interface Action { Protocol.Packet create(GameState game) throws IOException; }
+    private static final class Run {
+        final long generation;
+        final Profile profile;
+        final char[] password;
+        final BlockingQueue<Action> outgoing = new ArrayBlockingQueue<>(256);
+        final GameState game = new GameState();
+        final Set<Integer> pending = new HashSet<>();
+        final Map<Integer,Integer> versions = new HashMap<>();
+        volatile Socket socket;
+        volatile LegacyEngine legacy;
+        volatile Thread reader, writer;
+        volatile boolean stopped;
+        volatile long writingSince;
+        Protocol.Cipher cipher;
+        boolean permit;
+        long phaseSince = System.currentTimeMillis();
+        int npc;
+        boolean itemPending;
+        Run(long generation, Profile profile, char[] password) {
+            this.generation = generation; this.profile = profile; this.password = password.clone();
+        }
+    }
+    private Profile profile;
+    private final java.nio.file.Path dataRoot;
+    private final ScheduledExecutorService scheduler;
+    private final Semaphore loginGate;
+    private final PacketLog log;
+    private State state = State.OFFLINE;
+    private String status = "Sẵn sàng";
+    private Run run;
+    private long generation, sent, received, lastReceived;
+    private int attempts;
+    private char[] password = new char[0];
+    private ScheduledFuture<?> retry;
+    private boolean closed;
+    public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate) {
+        this(profile,scheduler,loginGate,null);
+    }
+    public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate, java.nio.file.Path dataRoot) {
+        this(profile,scheduler,loginGate,dataRoot,false);
+    }
+    public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate, java.nio.file.Path dataRoot, boolean debug) {
+        this.profile = profile; this.scheduler = scheduler; this.loginGate = loginGate; this.dataRoot=dataRoot;
+        log = new PacketLog(debug);
+    }
+    public synchronized Profile profile() { return profile; }
+    synchronized Profile connectionProfile() { return run != null && active() ? run.profile : profile; }
+    public synchronized void updateProfile(Profile value) {
+        if (!value.id().equals(profile.id())) throw new IllegalArgumentException("Account ID mismatch");
+        profile = value;
+        if (!profile.reconnect() && state == State.RETRY_WAIT) disconnect();
+    }
+    public PacketLog log() { return log; }
+    public synchronized State state() { return state; }
+    public synchronized Snapshot snapshot() {
+        return new Snapshot(profile, generation, state, status,
+            run == null ? new GameState().view() : run.game.view(), received, sent, lastReceived);
+    }
+    public synchronized boolean active() {
+        return state != State.OFFLINE && state != State.ATTENTION;
+    }
+    public synchronized void connect(char[] secret) { connect(secret, 0); }
+    synchronized void connect(char[] secret, long delayMillis) {
+        if (closed || active()) throw new IllegalStateException("Phiên đang hoạt động");
+        if (profile.username().isBlank() || secret.length == 0) throw new IllegalArgumentException("Nhập tài khoản và mật khẩu");
+        Arrays.fill(password, '\0'); password = secret.clone(); attempts = 0;
+        start(delayMillis);
+    }
+    private synchronized void start() { start(0); }
+    private synchronized void start(long delayMillis) {
+        if (closed) return;
+        Run next = new Run(++generation, profile, password);
+        run = next; sent = received = lastReceived = 0;
+        setState(State.QUEUED, "Chờ lượt kết nối");
+        next.reader = daemon("pbe-read-" + profile.id(), () -> {
+            try { if (delayMillis > 0) Thread.sleep(delayMillis); network(next); }
+            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        });
+        next.reader.start();
+    }
+    private static Thread daemon(String name, Runnable work) {
+        Thread thread = new Thread(work, name); thread.setDaemon(true); return thread;
+    }
+    private boolean current(Run value) { return run == value && !value.stopped && !closed; }
+    private void setState(State value, String detail) {
+        state = value; status = detail;
+        if (run != null) run.phaseSince = System.currentTimeMillis();
+        log.event(generation, value.label + " · " + detail);
+    }
+    private void network(Run c) {
+        ScheduledFuture<?> watch = null;
+        try {
+            loginGate.acquire();
+            synchronized(this){if(!current(c)){loginGate.release();return;}c.permit=true;}
+            if (dataRoot != null) {
+                LegacyEngine engine;
+                synchronized(this) {
+                    if(!current(c))return;
+                    c.legacy=new LegacyEngine(dataRoot.resolve("client-settings").resolve(c.profile.id().toString()),
+                        packet -> { if(Boolean.getBoolean("pbe.legacy.passive"))return; synchronized(this) { if(current(c))try {enqueue(c,game->packet);}catch(IOException e){fail(c,"Hàng đợi logic đầy",false);} } },
+                        message -> log.event(c.generation,message),
+                        message -> { synchronized(this){if(current(c))fail(c,message,false);} });
+                    engine = c.legacy;
+                }
+                try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(20,TimeUnit.SECONDS); }
+                catch(ExecutionException|TimeoutException e){throw new IOException("Không khởi tạo được logic client",e);}
+            }
+            synchronized (this) {
+                if (!current(c)) return;
+                setState(State.CONNECTING, c.profile.host() + ":" + c.profile.port());
+                c.socket = new Socket();
+            }
+            c.socket.connect(new InetSocketAddress(c.profile.host(), c.profile.port()), 10_000);
+            c.socket.setTcpNoDelay(true); c.socket.setKeepAlive(true);
+            DataInputStream input = new DataInputStream(new BufferedInputStream(c.socket.getInputStream()));
+            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(c.socket.getOutputStream()));
+            synchronized (this) { if (!current(c)) return; setState(State.HANDSHAKING, "Đang nhận khóa của phiên"); }
+            watch = scheduler.scheduleAtFixedRate(() -> watchdog(c), 1, 1, TimeUnit.SECONDS);
+            Protocol.Packet hello = Protocol.packet(-27, out -> {});
+            Protocol.write(output, null, hello); log.packet(c.generation, "→", hello);
+            Protocol.Packet key = Protocol.read(input, null); log.packet(c.generation, "←", key);
+            c.cipher = Protocol.Cipher.handshake(key);
+            synchronized (this) {
+                if (!current(c)) return;
+                setState(State.AUTHENTICATING, "Gửi thông tin client 2.5.1");
+            }
+            c.writer = daemon("pbe-write-" + c.profile.id(), () -> writeLoop(c, output));
+            c.writer.start();
+            enqueue(c, game -> Protocol.sub(-29, -125, out -> {
+                out.writeByte(1); out.writeByte(1); out.writeBoolean(false);
+                out.writeInt(240); out.writeInt(320); out.writeBoolean(true); out.writeBoolean(false);
+                out.writeUTF("Nokia"); out.writeByte(0); out.writeInt(0);
+                out.writeByte(0); out.writeInt(0); out.writeUTF("0");
+            }));
+            enqueue(c, game -> {
+                Protocol.Packet packet = Protocol.sub(-29, -127, out -> {
+                    out.writeUTF(c.profile.username()); out.writeUTF(new String(c.password));
+                    out.writeUTF("2.5.1"); out.writeUTF(""); out.writeUTF("");
+                    out.writeUTF(c.profile.id().toString()); out.writeByte(c.profile.serverId());
+                });
+                Arrays.fill(c.password, '\0');
+                return packet;
+            });
+            while (!c.stopped) {
+                Protocol.Packet packet = Protocol.read(input, c.cipher);
+                synchronized (this) {
+                    if (!current(c)) return;
+                    received++; lastReceived = System.currentTimeMillis();
+                    log.packet(c.generation, "←", packet);
+                    try { if(c.legacy!=null)c.legacy.receive(packet); receive(c, packet); }
+                    catch (IOException | RuntimeException e) {
+                        String reason = "Không tương thích payload " + packet.command() + "/" + packet.sub()
+                            + " (" + e.getClass().getSimpleName() + ")";
+                        boolean essential = state == State.AUTHENTICATING || state == State.SYNCING
+                            || packet.command() == -18 || (packet.command() == -30 && packet.sub() == -127);
+                        if (essential) fail(c, reason, false);
+                        else {
+                            if (packet.command() >= 7 && packet.command() <= 22) c.game.inventoryReady = false;
+                            log.event(c.generation, reason + " · bỏ qua frame này, không suy đoán dữ liệu");
+                        }
+                    }
+                }
+            }
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException e) {
+            synchronized (this) {
+                if (current(c)) fail(c, networkError(e), state != State.AUTHENTICATING);
+            }
+        } finally {
+            if (watch != null) watch.cancel(false);
+            Arrays.fill(c.password, '\0');
+            synchronized (this) { releasePermit(c); }
+            closeSocket(c);
+            if (c.writer != null) c.writer.interrupt();
+        }
+    }
+    private static String networkError(Exception e) {
+        if (e instanceof UnknownHostException) return "Không phân giải được tên server";
+        if (e instanceof SocketTimeoutException) return "Kết nối quá thời hạn";
+        if (e instanceof EOFException) return "Server đóng kết nối";
+        if (e instanceof ConnectException) return "Không kết nối được server";
+        return "Kết nối bị ngắt (" + e.getClass().getSimpleName() + ")";
+    }
+    private void writeLoop(Run c, DataOutputStream out) {
+        try {
+            while (!c.stopped) {
+                Action action = c.outgoing.take();
+                Protocol.Packet packet;
+                synchronized (this) {
+                    if (!current(c)) return;
+                    try { packet = action.create(c.game); }
+                    catch (IllegalArgumentException | IllegalStateException e) {
+                        log.event(c.generation, e.getMessage()); continue;
+                    }
+                }
+                c.writingSince = System.currentTimeMillis();
+                Protocol.write(out, c.cipher, packet);
+                c.writingSince = 0;
+                synchronized (this) {
+                    if (!current(c)) return;
+                    sent++; log.packet(c.generation, "→", packet);
+                }
+            }
+        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        catch (IOException | RuntimeException e) {
+            synchronized (this) { if (current(c)) fail(c, networkError(e), true); }
+        }
+    }
+    private synchronized void watchdog(Run c) {
+        if (!current(c)) return;
+        long now = System.currentTimeMillis();
+        boolean waiting = state == State.HANDSHAKING || state == State.AUTHENTICATING || state == State.SYNCING || state == State.ENTERING;
+        if (c.writingSince > 0 && now - c.writingSince > 15_000) fail(c, "Gửi dữ liệu quá thời hạn", true);
+        else if (waiting && now - c.phaseSince > 40_000) fail(c, "Quá thời hạn ở bước " + state.label, false);
+    }
+    private void enqueue(Run c, Action action) throws IOException {
+        if (c.stopped) return;
+        if (!c.outgoing.offer(action)) throw new IOException("Hàng đợi gửi đầy");
+    }
+    private void releasePermit(Run c) {
+        if (c.permit) { c.permit = false; loginGate.release(); }
+    }
+    private static void closeSocket(Run c) {
+        if (c.socket != null) try { c.socket.close(); } catch (IOException ignored) {}
+    }
+    private void stopRun(Run c) {
+        c.stopped = true;
+        if(c.legacy!=null){c.legacy.close();c.legacy=null;}
+        closeSocket(c); c.outgoing.clear();
+        Arrays.fill(c.password, '\0');
+        if (c.reader != null) c.reader.interrupt();
+        if (c.writer != null) c.writer.interrupt();
+        releasePermit(c);
+    }
+    private void fail(Run c, String reason, boolean recoverable) {
+        if (!current(c)) return;
+        stopRun(c);
+        boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
+            && profile.port() == c.profile.port() && profile.serverId() == c.profile.serverId();
+        if (recoverable && sameIdentity && profile.reconnect() && attempts < profile.retries() && password.length > 0) {
+            int delay = Math.min(30, 2 << attempts++);
+            setState(State.RETRY_WAIT, reason + " · thử lại sau " + delay + "s");
+            retry = scheduler.schedule(() -> {
+                synchronized (this) {
+                    if (!closed && run == c && state == State.RETRY_WAIT) start();
+                }
+            }, delay, TimeUnit.SECONDS);
+        } else setState(State.ATTENTION, reason);
+    }
+    public synchronized void disconnect() {
+        if (retry != null) retry.cancel(false);
+        if (run != null) stopRun(run);
+        Arrays.fill(password, '\0'); password = new char[0];
+        setState(State.OFFLINE, "Đã ngắt; dữ liệu hiển thị là lần nhận cuối");
+    }
+    @Override public synchronized void close() { disconnect(); closed = true; }
+
+    private void receive(Run c, Protocol.Packet packet) throws IOException {
+        DataInputStream in = packet.reader();
+        int cmd = packet.command(), sub = Protocol.grouped(cmd) ? in.readByte() : 256;
+        GameState g = c.game;
+        if (cmd == -28 && sub == -123) {
+            if (state != State.AUTHENTICATING) return;
+            for (int id = -122; id <= -119; id++) c.versions.put(id, in.readUnsignedByte());
+            c.pending.addAll(c.versions.keySet());
+            setState(State.SYNCING, "Tải data / map / skill / item");
+            for (int id = -122; id <= -119; id++) {
+                final int request = id; enqueue(c, game -> Protocol.sub(-28, request, out -> {}));
+            }
+        } else if (cmd == -28 && sub >= -122 && sub <= -119 && state == State.SYNCING) {
+            if (!c.pending.contains(sub)) return;
+            in.mark(packet.size());
+            int version = in.readUnsignedByte(); in.reset();
+            if (version != c.versions.get(sub)) throw new IOException("Data version mismatch");
+            switch (sub) {
+                case -122 -> { if (in.available() < 1) throw new IOException("Empty data"); /* Rendering data is unused. */ }
+                case -121 -> g.readMaps(in);
+                case -120 -> g.readSkills(in);
+                case -119 -> g.readItems(in);
+                default -> throw new IOException("Unknown data category");
+            }
+            c.pending.remove(sub); c.phaseSince = System.currentTimeMillis();
+            status = "Đã nhận " + (4 - c.pending.size()) + "/4 nhóm dữ liệu";
+            if (c.pending.isEmpty()) enqueue(c, game -> Protocol.sub(-28, -101, out -> {}));
+        } else if (cmd == -28 && sub == -126) {
+            g.readCharacters(in); releasePermit(c);
+            setState(State.CHARACTERS, g.characters.isEmpty() ? "Chưa có nhân vật" : "Chọn nhân vật để vào game");
+            if (!c.profile.character().isEmpty() && g.characters.stream().anyMatch(ch -> ch.name().equals(c.profile.character())))
+                selectCharacter(c.generation, c.profile.character());
+        } else if (cmd == -30 && sub == -127) {
+            g.readMe(in); onlineIfReady(c);
+        } else if (cmd == -18) {
+            g.readZone(in); onlineIfReady(c);
+        } else if (cmd == -30 && sub == -122) { int value = in.readInt(); GameState.end(in); g.hp = value; }
+        else if (cmd == -30 && sub == -121) { int value = in.readInt(); GameState.end(in); g.mp = value; }
+        else if (cmd == -30 && sub == -72) { int value = in.readInt(); GameState.end(in); g.gold = value; }
+        else if (cmd == -30 && sub == -123) {
+            int coin = in.readInt(), yen = in.readInt(), gold = in.readInt(), hp = in.readInt(), mp = in.readInt();
+            in.readByte(); GameState.end(in);
+            g.coin = coin; g.yen = yen; g.gold = gold; g.hp = hp; g.mp = mp;
+        }
+        else if (cmd == -8 || cmd == 95 || (cmd == -30 && sub == -71)) {
+            int delta = in.readInt(); GameState.end(in);
+            if (cmd == -8) g.yen += delta; else if (cmd == 95) g.coin += delta; else g.gold += delta;
+        }
+        else if (cmd >= 7 && cmd <= 10 && g.characterReady) { g.updateBag(cmd, in); c.itemPending = false; }
+        else if (cmd == 11 && g.inventoryReady) {
+            int slot = in.readUnsignedByte(); in.readByte(); int maxHp = in.readInt(), maxMp = in.readInt();
+            in.readShort(); in.readShort(); GameState.end(in);
+            GameState.Item item = g.bag.get(slot);
+            if (item != null) {
+                if (item.type() <= 15 || item.quantity() <= 1) g.bag.remove(slot);
+                else g.bag.put(slot, new GameState.Item(slot, item.id(), item.name(), item.quantity()-1,
+                    item.locked(), item.expires(), item.upgrade(), item.type()));
+                g.inventoryRevision++;
+            }
+            g.maxHp = maxHp; g.maxMp = maxMp; c.itemPending = false;
+            if (item != null && item.type() <= 15) {
+                g.inventoryReady = false;
+                log.event(c.generation, "Đổi trang bị: cần tải lại nhân vật để xác nhận đầy đủ các ô túi.");
+            }
+        } else if (cmd == 63 || cmd == 40) {
+            List<String> choices = new ArrayList<>();
+            while (in.available() > 0) choices.add(in.readUTF());
+            g.menu = List.copyOf(choices); g.menuRevision++;
+        } else if (cmd == 36) {
+            int count = in.readUnsignedByte(); List<GameState.Zone> zones = new ArrayList<>();
+            for (int i = 0; i < count; i++) zones.add(new GameState.Zone(i, in.readUnsignedByte(), in.readUnsignedByte()));
+            GameState.end(in); g.zones = List.copyOf(zones);
+        } else if (cmd == -26 || cmd == -24 || cmd == -25) {
+            String message = in.readUTF();
+            if (cmd == -25 && in.available() > 0) message += ": " + in.readUTF();
+            g.notice = message;
+            log.event(c.generation, "Server: " + message);
+            if (state == State.AUTHENTICATING && cmd == -26) fail(c, message, false);
+            else if (cmd == -26) c.itemPending = false;
+        } else if (cmd == -23) {
+            int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
+            g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
+        } else if (cmd == -22 || cmd == -21 || cmd == -20 || cmd == -19) {
+            String sender = in.readUTF(), message = in.readUTF();
+            GameState.end(in);
+            g.notice = sender + ": " + message; log.event(c.generation, g.notice);
+        } else if (cmd == -16 || cmd == -17) {
+            g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;
+            setState(State.ENTERING, "Đang chuyển bản đồ");
+        } else if (g.inventoryReady && (cmd == 13 || cmd == 14 || cmd == 15 || cmd == 16 || cmd == 17
+                || cmd == 18 || cmd == 19 || cmd == 20 || cmd == 21 || cmd == 22
+                || (cmd == -30 && sub == -107))) {
+            g.inventoryReady = false;
+            log.event(c.generation, "Túi đồ đã thay đổi qua luồng chưa hỗ trợ; tạm khóa thao tác đồ cho tới lần tải nhân vật tiếp theo.");
+        }
+    }
+    private void onlineIfReady(Run c) {
+        if (c.game.characterReady && c.game.mapReady) {
+            releasePermit(c); setState(State.ONLINE, "Đã vào " + c.game.name);
+            if(c.legacy!=null)c.legacy.online();
+        }
+    }
+    private Run require(long expected, State required) {
+        if (run == null || !current(run) || generation != expected || state != required)
+            throw new IllegalStateException("Phiên đã thay đổi hoặc chưa sẵn sàng");
+        return run;
+    }
+    public synchronized LegacyEngine legacy() { return run==null?null:run.legacy; }
+    public synchronized void chat(long expected, int channel, String recipient, String text) throws IOException {
+        Run c=require(expected,State.ONLINE);
+        if(text.isBlank() || text.length()>120)throw new IllegalArgumentException("Nội dung từ 1 đến 120 ký tự");
+        if(!Set.of(-23,-22,-21,-20,-19).contains(channel))throw new IllegalArgumentException("Kênh chat không hợp lệ");
+        if(channel==-22&&recipient.isBlank())throw new IllegalArgumentException("Nhập người nhận");
+        enqueue(c,game->Protocol.packet(channel,out->{if(channel==-22)out.writeUTF(recipient);out.writeUTF(text);}));
+    }
+    public synchronized void selectCharacter(long expected, String name) throws IOException {
+        Run c = require(expected, State.CHARACTERS);
+        if (c.game.characters.stream().noneMatch(ch -> ch.name().equals(name))) throw new IllegalArgumentException("Không tìm thấy nhân vật");
+        setState(State.ENTERING, "Đang vào " + name);
+        enqueue(c, game -> Protocol.sub(-28, -126, out -> out.writeUTF(name)));
+    }
+    public synchronized void useItem(long expected, long revision, int slot) throws IOException {
+        Run c = require(expected, State.ONLINE);
+        enqueue(c, game -> {
+            if (state != State.ONLINE || !game.inventoryReady || game.inventoryRevision != revision || !game.bag.containsKey(slot))
+                throw new IllegalStateException("Túi đồ đã đổi; hãy chọn lại vật phẩm");
+            if (c.itemPending) throw new IllegalStateException("Đang chờ phản hồi dùng vật phẩm trước đó");
+            c.itemPending = true; game.inventoryRevision++;
+            return Protocol.packet(11, out -> out.writeByte(slot));
+        });
+    }
+    public synchronized void selectSkill(long expected, int id) throws IOException {
+        Run c = require(expected, State.ONLINE);
+        enqueue(c, game -> {
+            GameState.Skill skill = game.skills.stream().filter(s -> s.id() == id).findFirst()
+                .orElseThrow(() -> new IllegalStateException("Kỹ năng không còn tồn tại"));
+            return Protocol.packet(41, out -> out.writeShort(skill.templateId()));
+        });
+    }
+    public synchronized void openNpc(long expected, int id) throws IOException {
+        Run c = require(expected, State.ONLINE);
+        enqueue(c, game -> {
+            if (!game.mapReady || game.entities.stream().noneMatch(e -> e.kind().equals("NPC") && e.id() == id))
+                throw new IllegalStateException("NPC không còn trong map");
+            c.npc = id; game.menu = List.of(); game.menuRevision++;
+            return Protocol.packet(40, out -> out.writeShort(id));
+        });
+    }
+    public synchronized void chooseMenu(long expected, long revision, int index) throws IOException {
+        Run c = require(expected, State.ONLINE);
+        enqueue(c, game -> {
+            if (game.menuRevision != revision || index < 0 || index >= game.menu.size())
+                throw new IllegalStateException("Menu đã thay đổi");
+            game.menu = List.of(); game.menuRevision++;
+            return Protocol.packet(29, out -> { out.writeByte(0); out.writeByte(c.npc); out.writeByte(index); out.writeByte(0); });
+        });
+    }
+}

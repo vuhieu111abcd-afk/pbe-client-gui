@@ -1,0 +1,124 @@
+# Kết quả xác minh
+
+## Bản 1.2 — 12/10/2026
+
+- Đã đóng gói PBEClient.app 1.2.0; bản 1.1 giữ ở release/PBEClient-1.1-backup.app. JAR đóng gói khớp dist; SHA256 JAR gốc không đổi.
+- Đã mở preview bằng run.command ở chế độ thường và executable đóng gói với đuôi debug; cả hai thoát thành công. Đã xem ảnh xác nhận tab Opcode vắng mặt ở chế độ thường và có ở debug. Chưa chạy launcher Windows trên Windows.
+- Mặc định không thu thập log packet/event và không tạo tab Opcode. `debug` hoặc `--debug` bật lại log có che payload xác thực; launcher Mac/JAR/Windows chuyển tiếp tham số.
+- Kiểm thử đạt **100 assertions**: 47 giao thức/session/GUI/debug và 53 logic gốc. Có kiểm tra đăng nhập hai phiên mô phỏng không giữ log, tab debug, giới hạn/redaction và class loader được thu hồi sau khi đóng.
+- Sửa nhóm luồng giữ tham chiếu tới toàn bộ engine đã đóng; ngắt phiên cũng bỏ tham chiếu engine trong AccountSession. Nhóm luồng Java 17 tự hủy sau khi luồng cuối thoát. Kiểm tra trước sửa: 10 loader còn sống sau đóng + GC; sau sửa: 100/100 loader được thu hồi trong benchmark.
+- Giao diện cập nhật mỗi 500 ms, đọc trạng thái tài khoản không sao chép toàn bộ túi đồ; chỉ lấy một snapshot chi tiết cho tài khoản đang chọn mỗi lượt. Logic game và mạng giữ nhịp riêng. Bảng debug chỉ dựng lại khi đang xem.
+- Bài đo offline dùng bytecode gốc đã vá, mở menu của 100 engine độc lập, không socket, không dữ liệu server, không world tick/auto và không cửa sổ Swing. Không được xem đây là kết quả 100 tài khoản online.
+
+| Số engine khởi tạo | Heap đang dùng (MiB) | Metaspace (MiB) | Số luồng JVM |
+|---|---:|---:|---:|
+| 0 | 2,25 | 1,25 | 6 |
+| 1 | 5,10 | 3,52 | 7 |
+| 10 | 9,58 | 15,61 | 16 |
+| 50 | 29,46 | 68,96 | 56 |
+| 100 | 54,16 | 135,65 | 106 |
+| Đóng cả 100 và GC | 4,54 | 2,48 | 6 |
+
+Java 17, cấu hình mặc định: RSS đỉnh cả tiến trình **311.058.432 byte (~311 MB / 297 MiB)**. Heap trong bảng được đo sau GC; RSS đỉnh bao gồm cả lúc khởi tạo. Activity Monitor có cách tính bộ nhớ khác, không đối chiếu trực tiếp với heap hoặc RSS đỉnh.
+
+Thử riêng `-Xms16m -Xmx256m -XX:+UseSerialGC`: RSS đỉnh 293.265.408 byte (~293 MB), giảm khoảng 6% ở bài offline này. Chưa áp dụng vào launcher: chưa đo độ trễ auto/live, heap committed sau đóng còn cao hơn cấu hình mặc định. `-Xmx` chỉ giới hạn heap, không giới hạn tổng RAM tiến trình.
+
+Chạy lại sau `sh build.sh test`, từ thư mục client-gui:
+
+~~~sh
+/usr/bin/time -l java -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.MemoryBenchmark 100
+~~~
+
+Mục tiêu 100 tài khoản / 500 MB chưa được xác minh. Cần người dùng đo bản 1.2 ở 1, 5, 10 tài khoản thật với cùng loại auto trong 15–30 phút, rồi ngắt/vào lại để kiểm tra RAM có ổn định. Nếu tăng vượt ngân sách, ưu tiên chia sẻ template bất biến theo server/phiên bản và giảm phần logic bị nhân bản; socket, khóa, trạng thái nhân vật, tác vụ và cài đặt vẫn phải riêng.
+
+## Bản 1.1 — 12/10/2026
+
+- Đã đóng gói PBEClient.app 1.1.0; executable chạy preview thành công, JAR trong app khớp dist. Bản 1.0 được giữ ở release/PBEClient-1.0-backup.app.
+- Có tab Menu client, menu NST, Auto 10/20, form gốc và các kênh chat. Danh mục tra lệnh gồm 97 tiền tố từ A.f.
+- Kiểm thử cuối đạt **91 assertions**: 39 cho giao thức/session/chat và 52 cho logic gốc.
+- Bộ kiểm thử logic chạy bytecode thật của PBE72_X1, kiểm tra menu, form, lưu/khôi phục, tách class loader và dừng luồng theo tài khoản.
+- Image chỉ giữ hai số nguyên kích thước; Canvas/Graphics không tạo bitmap và không vẽ game. Chưa đo RSS/CPU với 5–10 tài khoản thật; không đưa ra cam kết MB/tài khoản.
+- Live cuối: ONLINE; LEGACY_MODEL_MATCH=true. Mô hình nhân vật gốc khớp GUI sau khi tải dữ liệu. Lần chẩn đoán cuối chặn toàn bộ gói tự gửi của logic gốc.
+- Lần thử tương thích đầu tiên có các gói khởi tạo tự động của client gốc (chọn skill, yêu cầu dữ liệu và cập nhật vị trí). Không thử hang động, PK hoặc các tác vụ dài trong lần đó.
+- preview-menu.png và preview-cave.png được render và kiểm tra trực quan: tài khoản mô phỏng, menu/form thực từ JAR; không phải ảnh phiên live.
+
+### Nghiệm thu live cần người dùng
+
+1. Mở hai tài khoản khác nhau, vào nhân vật.
+2. Ở A, sửa KC Nhặt hoặc thông số kích yên; kiểm tra B giữ giá trị riêng.
+3. Thử hd/cd/ky để mở, lưu và mở lại form; thử thêm/xóa một tên trong danh sách PK hoặc chặn spam.
+4. Ở vị trí phù hợp, bật một auto đang dùng thực tế, kiểm tra trạng thái, rồi dùng p để dừng. Chỉ bật hang động/PK/nhặt-lọc khi đã chọn đúng cấu hình tài khoản đó.
+5. Ngắt A, xác nhận B tiếp tục chạy. Mở lại A để kiểm tra cài đặt còn đúng.
+6. Gửi tên menu/lệnh, hành vi mong đợi và log của phiên nếu có lỗi. Không gửi mật khẩu.
+
+Reconnect thuộc hồ sơ GUI; các lệnh mở màn hình ngoài menu mod (shop/rương/giao dịch...) chưa có GUI đầy đủ. Không coi việc dispatch được lệnh là đã nghiệm thu mọi tác vụ.
+
+## Bản nền 1.0 — 11/10/2026
+
+## Build
+
+- JDK 17: biên dịch thành công, tạo dist/PBE-Client.jar.
+- macOS app-image: đóng gói thành công, kèm runtime java.desktop và java.logging cùng các module phụ thuộc.
+- Chạy executable trong app đóng gói ở chế độ preview: exit code 0, tạo được ảnh giao diện.
+- Hash JAR trong app và JAR trong dist trùng nhau tại lần kiểm tra.
+- Bản Windows chưa chạy thử; chưa có bài kiểm tra cài đặt trên máy sạch.
+
+## Tự động: 36 assertions đạt
+
+Các nhóm đã chạy:
+
+- Byte chuẩn của gói di chuyển và vector XOR độc lập với encoder.
+- Frame bị chia thành từng byte; EOF giữa frame; độ dài quá giới hạn.
+- Payload 0, 32767, 32768, 65535 byte và tính liên tục của bộ đếm XOR.
+- Khôi phục khóa handshake, modified UTF-8 với tiếng Việt/null/surrogate.
+- Hai hồ sơ lưu độc lập, tên tiếng Việt, một file hỏng không làm mất hồ sơ khác.
+- Che payload xác thực trước khi giữ trong log, giới hạn bộ đệm.
+- Hai socket đồng thời dùng khóa khác nhau, xác thực và vào hai nhân vật khác nhau.
+- Dùng đồ của A thay đổi túi A theo phản hồi, không thay đổi túi B.
+- Sửa reconnect của A không thay đổi cấu hình B.
+- Ngắt/kết nối lại A không ngắt B; generation cũ không gửi được lệnh.
+- Ngăn đăng nhập trùng tài khoản; xử lý xác thực bị từ chối và hủy phiên đang chờ.
+- Gói chat bản đồ có ID dạng int và một chuỗi UTF.
+
+Các assertion này kiểm chứng trên server mô phỏng được xây dựng theo source tham chiếu. Chúng không thay thế kiểm thử toàn bộ hành vi server thật.
+
+## Live: kết quả cuối ONLINE
+
+Server: nj4.teamobi.com:14444, dùng tài khoản do người dùng cung cấp. Không lưu mật khẩu hoặc transcript xác thực trong repo.
+
+Đã quan sát:
+
+1. TCP kết nối được khi chạy ngoài sandbox.
+2. Handshake -27 nhận được.
+3. CLIENT_INFO và LOGIN được gửi, server trả UPDATE_VERSION.
+4. Tải được bốn nhóm dữ liệu. Payload quan sát, gồm byte subcommand:
+   - UPDATE_DATA: 80.556 byte.
+   - UPDATE_MAP: 17.177 byte.
+   - UPDATE_SKILL: 41.077 byte.
+   - UPDATE_ITEM: 81.793 byte.
+5. Gửi CLIENT_OK và nhận danh sách gồm hai nhân vật.
+6. Chọn nhân vật đầu tiên, nhận ME_LOAD_ALL và MAP_INFO.
+7. Túi đồ có chín ô đang có vật phẩm; trạng thái chuyển ONLINE.
+8. Tiếp tục nhận cập nhật HP và chat trong khoảng năm giây, không lỗi decode trong lần kiểm tra cuối.
+9. Kết thúc công cụ chẩn đoán và đóng socket.
+
+Ở lần thử trước đã tìm ra lỗi decode CHAT_MAP do nhầm int characterId với chuỗi người gửi. Lỗi được sửa theo MapService.chat và bổ sung vào server mô phỏng trước lần kiểm tra cuối.
+
+Không gửi lệnh dùng đồ, mua bán, giao dịch, đánh quái hoặc di chuyển trong bài live. Hành vi tự diễn ra của thế giới game trong lúc nhân vật online không phải thao tác từ GUI.
+
+## Kiểm tra giao diện
+
+- Đã render và xem ảnh màn hình trống, màn hình có hai phiên mô phỏng online và màn hình từ runtime đóng gói.
+- Ảnh preview-demo.png có nhãn dữ liệu mô phỏng, không phải ảnh hai tài khoản thật.
+- Kiểm tra bố cục, tên tiếng Việt, bảng tài khoản, trạng thái, số liệu và các nút.
+- Chưa điều khiển bằng chuột/phím trong phiên desktop thật để nghiệm thu toàn bộ tương tác; người dùng có thể chạy app để kiểm tra trải nghiệm.
+
+## Cần kiểm tra tiếp trên máy người dùng
+
+1. Thêm hai tài khoản thật khác nhau, đăng nhập đồng thời trong hạn mức server.
+2. Chọn từng tài khoản và xác nhận đúng tên nhân vật, HP/MP, tiền và túi đồ.
+3. Đổi cài đặt của A rồi mở B, ngắt A trong khi B online.
+4. Thử một thao tác được chọn chủ động như dùng một vật phẩm phù hợp, sau khi đối chiếu dữ liệu đúng.
+5. Nếu có lỗi, xuất log của tài khoản đó; không gửi lại mật khẩu trong log.
+
+Chưa nghiệm thu chuyển toàn bộ chức năng client gốc. Phần còn thiếu được liệt kê trong README và kế hoạch dự án.

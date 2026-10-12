@@ -1,0 +1,2 @@
+package javax.microedition.lcdui;
+public class TextBox extends Displayable {public String value;public int maxSize,constraints;public TextBox(String t,String v,int m,int c){title=t;value=v==null?"":v;maxSize=m;constraints=c;}public String getString(){return value;}public void setString(String s){if(s.length()>maxSize)throw new IllegalArgumentException("Text too long");value=s;}public int setMaxSize(int m){return maxSize=m;}public void setConstraints(int c){constraints=c;}}

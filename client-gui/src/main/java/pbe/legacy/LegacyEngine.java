@@ -1,0 +1,266 @@
+package pbe.legacy;
+
+import pbe.Protocol;
+import java.io.*;
+import java.lang.reflect.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.*;
+import java.util.jar.*;
+import javax.microedition.lcdui.*;
+
+/** One class loader, static state, task threads and RMS namespace per account connection. */
+public final class LegacyEngine implements AutoCloseable {
+    public record Option(String label, Object handle) {}
+    public record Screen(long revision, String title, List<Option> options, Object form, Object inputOwner, int inputType, String value) {}
+    private static final Set<String> SETTINGS = Set.of("isApk","nstconnect","Nsotien_kichyen","PKamMenuMode","PhongGroup","PhongSetting","Phongpkam","SettingCave","SettingPK","SettingPKam","autoBuffCfg","autoDan","autoOnOff","autoPt","autodan","autohd","autohd_lbhd","delay_tele","filterMode","filterModeSchema","hc_hlct","hsl","isCuuSat","isShowTL","loc_nhom","nextmap","phongVT","phongdcvt","settingSkill","show_dcvt","speedAll","speedGame","tele_quai","time_lat_hinh","time_tele_1","toiUu");
+    private static final Map<String,byte[]> BUNDLE = bundle();
+    private final ClassLoader loader;
+    private final ThreadPoolExecutor worker;
+    private final ThreadPoolExecutor receiver;
+    private final Consumer<String> fatal;
+    private final LogicThreadGroup group;
+    private final Consumer<Protocol.Packet> outgoing;
+    private final Consumer<String> events;
+    private final Path root;
+    private final Map<String,byte[]> records = new ConcurrentHashMap<>();
+    private volatile Screen screen = new Screen(0,"Menu client",List.of(),null,null,0,"");
+    public volatile boolean closed;
+    private volatile boolean ready;
+    private final ArrayDeque<String> messages=new ArrayDeque<>();
+    private final java.util.concurrent.atomic.AtomicLong revision=new java.util.concurrent.atomic.AtomicLong();
+    private Object controller;
+    private boolean ticking;
+    private volatile String activity="Chưa có tác vụ", characterName="";
+    private volatile long stateAt;
+    private final java.util.concurrent.atomic.AtomicLong pendingBytes=new java.util.concurrent.atomic.AtomicLong();
+    private volatile IOException settingFailure;
+    private static final class LogicThreadGroup extends ThreadGroup {
+        private volatile Consumer<String> handler;
+        @SuppressWarnings("removal")
+        LogicThreadGroup(String name, Consumer<String> handler) {
+            super(name); this.handler=handler;
+            // Java 17 removes a daemon group when its last legacy thread exits.
+            setDaemon(true);
+        }
+        @Override public void uncaughtException(Thread thread, Throwable error) {
+            Consumer<String> callback=handler;
+            if(callback!=null && !(error instanceof Bridge.EngineClosed)) callback.accept("Logic: "+error.getClass().getSimpleName());
+        }
+    }
+    public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events) {
+        this(root,outgoing,events,events);
+    }
+    public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events, Consumer<String> fatal) {
+        this.root=root; this.outgoing=outgoing; this.events=events; this.fatal=fatal;
+        group=new LogicThreadGroup("pbe-logic-"+root.getFileName(),events);
+        loader=new ClassLoader(LegacyEngine.class.getClassLoader()) {
+            protected synchronized Class<?> loadClass(String name,boolean resolve)throws ClassNotFoundException {
+                if (!BUNDLE.containsKey(name.replace('.','/')+".class")) return super.loadClass(name,resolve);
+                Class<?> c=findLoadedClass(name);if(c==null)c=findClass(name);if(resolve)resolveClass(c);return c;
+            }
+            protected Class<?> findClass(String name)throws ClassNotFoundException {
+                byte[] bytes=BUNDLE.get(name.replace('.','/')+".class");
+                if(bytes==null)throw new ClassNotFoundException(name);
+                return defineClass(name,bytes,0,bytes.length);
+            }
+            public InputStream getResourceAsStream(String name){byte[] b=BUNDLE.get(name);return b==null?super.getResourceAsStream(name):new ByteArrayInputStream(b);}
+        };
+        Bridge.engines.put(loader,this);
+        worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(512),r->{
+            Thread t=new Thread(group,r,"pbe-logic-events");t.setDaemon(true);t.setContextClassLoader(loader);return t;
+        });
+        receiver=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(512),r->{
+            Thread t=new Thread(group,r,"pbe-logic-receive");t.setDaemon(true);t.setContextClassLoader(loader);return t;
+        });
+    }
+    private static Map<String,byte[]> bundle() {
+        Map<String,byte[]> result=new HashMap<>();
+        try(InputStream raw=LegacyEngine.class.getResourceAsStream("/legacy/headless.jar")) {
+            if(raw==null)throw new IOException("Missing headless.jar");
+            try(JarInputStream jar=new JarInputStream(raw)) { JarEntry entry;while((entry=jar.getNextJarEntry())!=null)if(!entry.isDirectory())result.put(entry.getName(),jar.readAllBytes()); }
+        }catch(IOException e){throw new ExceptionInInitializerError(e);}
+        return Collections.unmodifiableMap(result);
+    }
+    public CompletableFuture<Void> initialize() { return initialize("",14444,0); }
+    public CompletableFuture<Void> initialize(String host,int port,int serverId) {
+        return submit(()->{
+            System.setProperty("microedition.platform","Headless");
+            set(null,"nso.GameMidlet","a",String.class,host);
+            set(null,"nso.GameMidlet","a",int.class,port);
+            set(null,"nso.GameMidlet","b",byte.class,(byte)serverId);
+            type("nso.GameMidlet").getConstructor().newInstance();
+            call(null,"a","a",void.class,new Class<?>[0]);
+            controller=call(null,"bH","a",type("bH"),new Class<?>[0]);
+            // Keep all image effects off; geometry and original automation remain available.
+            call(null,"A","a",void.class,new Class<?>[]{boolean.class},true);
+            loadExtras();ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
+        });
+    }
+    public CompletableFuture<Void> submit(Throwing work) {
+        CompletableFuture<Void> result=new CompletableFuture<>();
+        if(closed){result.completeExceptionally(new IllegalStateException("Phiên đã đóng"));return result;}
+        try {worker.execute(()->{try{if(closed)throw new IllegalStateException("Phiên đã đóng");settingFailure=null;work.run();if(settingFailure!=null)throw settingFailure;refreshInput();refreshState();result.complete(null);}
+            catch(Throwable e){Throwable cause=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;events.accept("Menu/lệnh: "+cause.getClass().getSimpleName()+": "+Objects.toString(cause.getMessage(),""));result.completeExceptionally(cause);}});}
+        catch(RejectedExecutionException e){result.completeExceptionally(e);}
+        return result;
+    }
+    @FunctionalInterface public interface Throwing {void run()throws Exception;}
+    public InputStream resource(String name){byte[] b=BUNDLE.get(name);return b==null?null:new ByteArrayInputStream(b);}
+    public Class<?> type(String name)throws ClassNotFoundException{return Class.forName(name,true,loader);}
+    public Object call(Object target,String cls,String name,Class<?> result,Class<?>[] args,Object... values)throws Exception {
+        for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);return m.invoke(target,values);}
+        throw new NoSuchMethodException(cls+"."+name+" -> "+result);
+    }
+    private Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
+        for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);return f.get(target);}
+        throw new NoSuchFieldException(cls+"."+name+":"+kind);
+    }
+    private void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
+        for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);f.set(target,value);return;}
+        throw new NoSuchFieldException(cls+"."+name);
+    }
+    private void refreshInput()throws Exception {
+        Screen s=screen;
+        if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));String value=(String)call(text,"cn","a",String.class,new Class<?>[0]);
+            screen=new Screen(revision.incrementAndGet(),s.title(),s.options(),null,s.inputOwner(),s.inputType(),value);}
+    }
+    private void refreshState()throws Exception {
+        if(!ready)return;
+        Object task=field(null,"A","a",type("c"));activity=task==null?"Chưa có tác vụ auto":task.toString();
+        Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
+    }
+    public String activity(){return activity;}
+    public String characterName(){return characterName;}
+    public Screen screen(){return screen;}
+    public boolean ready(){return ready&&!closed;}
+    public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
+    public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
+    public synchronized List<String> messages(){return List.copyOf(messages);}
+    void notice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}events.accept(text);}
+    public CompletableFuture<Void> taskMenu(){return submit(()->call(null,"m","d",void.class,new Class<?>[0]));}
+    private void rootMenuNow()throws Exception {call(null,"m","a",void.class,new Class<?>[0]);}
+    private Option option(Object command)throws Exception {return new Option((String)field(command,"bZ","a",String.class),command);}
+    void menu(Object vector) {
+        try {List<Option> items=new ArrayList<>();for(Object cmd:(Vector<?>)vector)items.add(option(cmd));screen=new Screen(revision.incrementAndGet(),"Menu client",List.copyOf(items),null,null,0,"");}
+        catch(Exception e){throw new IllegalStateException(e);}
+    }
+    void input(Object owner,String text,Object command,int type) {try {screen=new Screen(revision.incrementAndGet(),text,List.of(option(command)),null,owner,type,"");}catch(Exception e){throw new IllegalStateException(e);}}
+    void dialog(String text,Object... commands) {if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
+    void display(Displayable form) {screen=new Screen(revision.incrementAndGet(),form.title,List.of(),form,null,0,"");}
+    public CompletableFuture<Void> choose(long rev,int index,String input) {return submit(()->{
+        Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
+        if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));call(text,"cn","a",void.class,new Class<?>[]{String.class},input);}
+        Object selected=s.options().get(index).handle();
+        int code=(Integer)field(selected,"bZ","a",int.class);
+        if(code==1100068){autoForm();return;}
+        if(code==118||code==119){itemListForm(code==119);return;}
+        call(selected,"bZ","a",void.class,new Class<?>[0]);
+        if(screen.revision()==rev)rootMenuNow();saveExtras();
+    });}
+    private static final String[] AUTO_FIELDS={"k","l","m","n","M","K","L","N","O","P","Q","R","J","I","S","F","H","B","C","D","E","G","W","X","A","Y","T","U","V"};
+    private static final String[] AUTO_LABELS={"Dùng HP","Dùng MP","Dùng thức ăn","Dùng chiêu hỗ trợ","Nhặt yên","Nhặt HP, MP","Nhặt đá","Luyện đá","Nhặt trang bị","Nhặt VP nhiệm vụ","Nhặt SVC","Remap","Auto mua thức ăn","Tự sát hết MP","Auto reconnect (dùng cài đặt hồ sơ)","Chuyển map hết boss","Săn TATL","Đánh quái thường","Đánh tinh anh","Đánh thủ lĩnh","Né PK","Đánh theo nhóm","Luyện TTTT","Luyện TTTC","Auto cổ lệnh","Auto mua cổ lệnh","Dùng phân thân","Cộng tiềm năng","Cộng kỹ năng"};
+    private void autoForm()throws Exception {
+        Form form=new Form("Tự động — cài đặt nhân vật");
+        ChoiceGroup flags=new ChoiceGroup("Tùy chọn",2);
+        for(int i=0;i<AUTO_FIELDS.length;i++){if(i==14)continue;int flag=flags.append(AUTO_LABELS[i],null);flags.setSelectedIndex(flag,(Boolean)field(null,"aL",AUTO_FIELDS[i],boolean.class));}
+        form.append(flags);
+        String[] numeric={"ae","af","ag","aq","ar","as","at"};
+        String[] labels={"HP dưới (%)","MP dưới (%)","Cấp thức ăn","Cấp HP/MP nhặt","Cấp đá nhặt","Cấp luyện đá","Cấp trang bị nhặt"};
+        TextField[] inputs=new TextField[numeric.length];
+        for(int i=0;i<inputs.length;i++){inputs[i]=new TextField(labels[i],String.valueOf(field(null,"aL",numeric[i],int.class)),5,2);form.append(inputs[i]);}
+        form.append("Reconnect được điều khiển tại Cài đặt hồ sơ của tài khoản. Các tùy chọn còn lại chạy bằng logic client gốc.");
+        Command save=new Command("Lưu",4,0),cancel=new Command("Quay lại",2,0);form.addCommand(save);form.addCommand(cancel);
+        form.setCommandListener((cmd,d)->{try{
+            if(cmd==save){int[] values=new int[inputs.length];for(int i=0;i<values.length;i++){values[i]=Integer.parseInt(inputs[i].value);if(values[i]<0||values[i]>10000||(i<2&&values[i]>100))throw new IllegalArgumentException("Giá trị ngoài giới hạn: "+labels[i]);}
+                for(int i=0;i<AUTO_FIELDS.length;i++)if(i!=14)set(null,"aL",AUTO_FIELDS[i],boolean.class,flags.isSelected(i>14?i-1:i));
+                for(int i=0;i<values.length;i++)set(null,"aL",numeric[i],int.class,values[i]);call(null,"x","b",void.class,new Class<?>[0]);notice("Đã lưu cài đặt Tự động");}
+            rootMenuNow();
+        }catch(Exception e){throw new IllegalArgumentException(e.getMessage(),e);}});display(form);
+    }
+    private void itemListForm(boolean pickup)throws Exception {
+        short[] ids=(short[])field(null,"A",pickup?"b":"a",short[].class);
+        Form form=new Form(pickup?"Item Nhặt":"Item Del");
+        form.append("Danh sách ID vật phẩm, cách nhau bằng dấu cách (tối đa "+ids.length+"). Để trống để xóa danh sách.");
+        StringJoiner value=new StringJoiner(" ");for(short id:ids)if(id>=0)value.add(String.valueOf(id));
+        TextField text=new TextField("ID vật phẩm",value.toString(),1000,0);form.append(text);
+        form.append("Tra ID trong túi đồ hoặc template vật phẩm ở bảng opcode. Lưu danh sách không tự dùng hay vứt vật phẩm.");
+        Command save=new Command("Lưu",4,0),cancel=new Command("Quay lại",2,0);form.addCommand(save);form.addCommand(cancel);
+        form.setCommandListener((cmd,d)->{try{if(cmd==save){LinkedHashSet<Short> values=new LinkedHashSet<>();if(!text.value.isBlank())for(String v:text.value.trim().split("[ ,;]+")){short id=Short.parseShort(v);if(id<0)throw new IllegalArgumentException("ID không âm");values.add(id);}if(values.size()>ids.length)throw new IllegalArgumentException("Danh sách quá dài");Arrays.fill(ids,(short)-1);int i=0;for(short id:values)ids[i++]=id;call(null,"x","b",void.class,new Class<?>[0]);notice("Đã lưu "+form.title);}rootMenuNow();}catch(Exception e){throw new IllegalArgumentException(e.getMessage(),e);}});display(form);
+    }
+    public CompletableFuture<Void> command(String text) {return submit(()->{
+        if(!ready)throw new IllegalStateException("Logic chưa sẵn sàng");
+        if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
+        boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},text.trim());
+        if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
+        notice("Đã xử lý lệnh: "+text);saveExtras();
+    });}
+    public CompletableFuture<Void> formAction(long rev, Displayable form, Command command, Runnable edit) {
+        return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();form.listener.commandAction(command,form);if(screen.revision()==rev)display(form);});
+    }
+    public CompletableFuture<Void> itemChanged(long rev,Form form,Item item,Runnable edit) {
+        return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();if(form.itemListener!=null){form.itemListener.itemStateChanged(item);display(form);}});
+    }
+    public void receive(Protocol.Packet packet) {
+        if(closed)return;
+        if(pendingBytes.addAndGet(packet.size())>16*1024*1024){pendingBytes.addAndGet(-packet.size());fatal.accept("Dữ liệu chờ xử lý vượt 16 MB");return;}
+        try { receiver.execute(()->{
+            try {
+                if(closed)return;
+                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)packet.command(),packet.bytes());
+                call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
+                if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
+            }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
+            finally{pendingBytes.addAndGet(-packet.size());}
+        }); }catch(RejectedExecutionException e){pendingBytes.addAndGet(-packet.size());if(!closed)fatal.accept("Hàng đợi nhận của logic client đầy");}
+    }
+    public void online(){
+        if(closed)return;
+        try{receiver.execute(()->submit(()->{
+        if(ticking)return;ticking=true;
+        call(null,"A","n",void.class,new Class<?>[0]);
+        Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
+        Object canvas=field(null,"a","a",type("a"));
+        Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+        }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
+    }
+    void send(Object message) {
+        try {int cmd=(Byte)field(message,"by","a",byte.class);byte[] bytes=(byte[])call(message,"by","a",byte[].class,new Class<?>[0]);
+            if(bytes==null)bytes=new byte[0];
+            // Native session exclusively owns login, templates and character selection.
+            if(cmd==-27||cmd==-29)return;
+            if(cmd==-28&&bytes.length>0&&Set.of(-127,-126,-122,-121,-120,-119,-101).contains((int)bytes[0]))return;
+            outgoing.accept(new Protocol.Packet(cmd,bytes));
+        }catch(Exception e){throw new IllegalStateException(e);}
+    }
+    private void saveExtras()throws Exception {
+        Properties p=new Properties();
+        for(String key:List.of("q","n"))p.setProperty("A.int."+key,String.valueOf(field(null,"A",key,int.class)));
+        p.setProperty("A.bool.b",String.valueOf(field(null,"A","b",boolean.class)));
+        for(String key:List.of("a","b","e","f","g"))p.setProperty("ac."+key,String.valueOf(field(null,"ac",key,boolean.class)));
+        ByteArrayOutputStream out=new ByteArrayOutputStream();p.store(out,"Headless menu settings");record("GuiExtras",out.toByteArray());
+    }
+    private void loadExtras()throws Exception {
+        byte[] bytes=record("GuiExtras");if(bytes==null)return;Properties p=new Properties();p.load(new ByteArrayInputStream(bytes));
+        for(String key:List.of("q","n"))if(p.containsKey("A.int."+key))set(null,"A",key,int.class,Integer.parseInt(p.getProperty("A.int."+key)));
+        if(p.containsKey("A.bool.b"))set(null,"A","b",boolean.class,Boolean.parseBoolean(p.getProperty("A.bool.b")));
+        for(String key:List.of("a","b","e","f","g"))if(p.containsKey("ac."+key))set(null,"ac",key,boolean.class,Boolean.parseBoolean(p.getProperty("ac."+key)));
+    }
+    public synchronized byte[] record(String name) {
+        byte[] b=records.get(name);
+        if(b==null&&persistent(name))try {Path f=recordPath(name);if(Files.exists(f)&&Files.size(f)<=1_000_000){b=Files.readAllBytes(f);records.put(name,b);}}catch(IOException e){events.accept("Không đọc được cài đặt client: "+name);}
+        return b==null?null:b.clone();
+    }
+    public synchronized void record(String name,byte[] value)throws IOException {
+        if(closed)throw new IOException("Engine closed");
+        if(value!=null&&value.length>8_000_000)throw new IOException("Record too large");
+        if(value==null)records.remove(name);else records.put(name,value.clone());
+        if(persistent(name)) try {Files.createDirectories(root);Path path=recordPath(name);if(value==null)Files.deleteIfExists(path);else {Path temp=Files.createTempFile(root,"setting-",".tmp");try{Files.write(temp,value);Files.move(temp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}finally{Files.deleteIfExists(temp);}}}catch(IOException e){settingFailure=new IOException("Không lưu được cài đặt client: "+name,e);notice(settingFailure.getMessage());throw settingFailure;}
+    }
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
+    public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
+    public int threadCount(){return group.activeCount();}
+    @Override public void close(){closed=true;ready=false;group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+}

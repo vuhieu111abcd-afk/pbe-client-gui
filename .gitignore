@@ -1,0 +1,18 @@
+# Publish only the standalone GUI and its required original client input.
+/*
+!/.gitignore
+!/README.md
+!/PBE72_X1.jar
+!/client-gui/
+
+.DS_Store
+.env
+.env.*
+*.log
+*.hprof
+hs_err_pid*
+__pycache__/
+*.pyc
+.pbe-client/
+accounts/
+client-settings/
