@@ -1,6 +1,16 @@
 #!/bin/sh
 set -eu
 cd "$(dirname "$0")"
+
+# Tự động thêm đường dẫn Java 17 nếu có trên máy
+if [ -d "/usr/local/opt/openjdk@17/bin" ]; then
+    export PATH="/usr/local/opt/openjdk@17/bin:$PATH"
+elif [ -d "/opt/homebrew/opt/openjdk@17/bin" ]; then
+    export PATH="/opt/homebrew/opt/openjdk@17/bin:$PATH"
+elif [ -n "${JAVA_HOME:-}" ] && [ -d "$JAVA_HOME/bin" ]; then
+    export PATH="$JAVA_HOME/bin:$PATH"
+fi
+
 mkdir -p build/classes build/test-classes dist
 find src/main/java -name '*.java' -print > build/sources.txt
 javac --release 17 -encoding UTF-8 -d build/classes @build/sources.txt
