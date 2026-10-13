@@ -141,7 +141,7 @@ public final class HeadlessCli {
                 Thread.sleep(250);
                 boolean reprintPrompt = false;
 
-                // 1. Check state changes and notices across ALL sessions
+                // 1. Check state changes across ALL sessions (notices are shown in \status to avoid interrupting command typing)
                 for (AccountSession session : manager.all()) {
                     UUID id = session.profile().id();
                     AccountSession.Snapshot snap = session.snapshot();
@@ -154,14 +154,6 @@ public final class HeadlessCli {
                             printStateTransition(session, snap);
                             reprintPrompt = true;
                         }
-                    }
-
-                    String notice = snap.game().notice();
-                    String prevNotice = lastNotices.getOrDefault(id, "");
-                    if (!notice.isEmpty() && !notice.equals(prevNotice)) {
-                        lastNotices.put(id, notice);
-                        out.printf("%n[SERVER · %s] %s%n", snap.profile().label(), notice);
-                        reprintPrompt = true;
                     }
                 }
 
@@ -279,6 +271,11 @@ public final class HeadlessCli {
             case "char", "character" -> handleSelectCharacter(args);
             case "menu" -> handleOpenRootMenu();
             case "nst" -> handleOpenNstMenu();
+            case "auto50" -> handleOpenAuto50Menu();
+            case "messages" -> {
+                LegacyEngine engine=getReadyEngine();
+                if(engine!=null)engine.messages().forEach(out::println);
+            }
             case "tasks", "task", "auto" -> handleOpenTaskMenu();
             case "choose", "ch", "opt" -> handleChoose(args);
             case "form" -> handleShowForm();
@@ -398,6 +395,8 @@ public final class HeadlessCli {
             LỆNH MENU & FORM (TỰ ĐỘNG XỔ OPTION):
               \\menu                   : Mở Menu chính client (A.a).
               \\nst                    : Mở Menu NST (A.h).
+              \\auto50                 : Mở Menu Auto50 trong cùng phiên PBE.
+              \\messages               : Xem thông báo gần nhất của client đang chọn.
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
               \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.
               \\choose <số> [input]    : Chọn option trong menu (hoặc gõ thẳng số 0, 1, 2...).
@@ -430,6 +429,8 @@ public final class HeadlessCli {
         Profile p = snap.profile();
         GameState.View g = snap.game();
         LegacyEngine engine = target.legacy();
+        LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+        boolean hasLiveChar = live != null && !live.name().isEmpty();
 
         out.println("================================================================================");
         out.printf(" [TỔNG QUAN TÀI KHOẢN: %s]%n", p.label());
@@ -438,25 +439,50 @@ public final class HeadlessCli {
         out.printf(" Trạng thái kết nối : %s (%s)%n", snap.state().label, snap.status());
         out.println("--------------------------------------------------------------------------------");
 
-        if (g.characterReady()) {
+        if (hasLiveChar || g.characterReady()) {
+            String name = hasLiveChar ? live.name() : g.name();
+            int level = (hasLiveChar && live.level() > 0) ? live.level() : getCharacterLevel(g);
+            String school = (hasLiveChar && !live.school().isEmpty()) ? live.school() : getCharacterSchool(g);
+            String clan = hasLiveChar ? live.clan() : g.clan();
+            long exp = hasLiveChar ? live.exp() : g.exp();
+            String mapName = (hasLiveChar && !live.map().isEmpty()) ? live.map() : g.map();
+            String mapDisplay = mapName.isEmpty() ? "Chưa xác định"
+                : (hasLiveChar && live.mapId() >= 0 ? String.format("%s (ID: %d)", mapName, live.mapId()) : mapName);
+            int zone = hasLiveChar ? live.zone() : g.zone();
+            int x = hasLiveChar ? live.x() : g.x();
+            int y = hasLiveChar ? live.y() : g.y();
+            int hp = hasLiveChar ? live.hp() : g.hp();
+            int maxHp = hasLiveChar ? live.maxHp() : g.maxHp();
+            int mp = hasLiveChar ? live.mp() : g.mp();
+            int maxMp = hasLiveChar ? live.maxMp() : g.maxMp();
+            int coin = hasLiveChar ? live.coin() : g.coin();
+            int yen = hasLiveChar ? live.yen() : g.yen();
+            int gold = hasLiveChar ? live.gold() : g.gold();
+
             out.printf(" Nhân vật    : %-16s | Cấp độ: Lv %-3d | Phái: %s%n",
-                g.name(), getCharacterLevel(g), getCharacterSchool(g));
+                name, level, school);
             out.printf(" Gia tộc     : %-16s | Kinh nghiệm: %,d%n",
-                g.clan().isEmpty() ? "Không có" : g.clan(), g.exp());
+                clan.isEmpty() ? "Không có" : clan, exp);
             out.printf(" Vị trí      : Map: %s (Khu: %d) | Tọa độ: (X: %d, Y: %d)%n",
-                g.map().isEmpty() ? "Chưa xác định" : g.map(), g.zone(), g.x(), g.y());
+                mapDisplay, zone, x, y);
             out.printf(" Sinh lực    : HP: %,d / %,d (%d%%) | MP: %,d / %,d (%d%%)%n",
-                g.hp(), g.maxHp(), percent(g.hp(), g.maxHp()),
-                g.mp(), g.maxMp(), percent(g.mp(), g.maxMp()));
+                hp, maxHp, percent(hp, maxHp),
+                mp, maxMp, percent(mp, maxMp));
             out.printf(" Tiền tệ     : Xu: %,d  |  Yên: %,d  |  Lượng: %,d%n",
-                g.coin(), g.yen(), g.gold());
-            out.printf(" Túi đồ      : %d món (%s) | Kỹ năng: %d chiêu%n",
-                g.bag().size(), g.inventoryReady() ? "Đã tải" : "Chưa sẵn sàng", g.skills().size());
+                coin, yen, gold);
+            if (hasLiveChar && live.bagCapacity() > 0) {
+                out.printf(" Túi đồ      : %d/%d ô (Đã tải) | Kỹ năng: %d chiêu%n",
+                    live.bagUsed(), live.bagCapacity(), g.skills().size());
+            } else {
+                out.printf(" Túi đồ      : %d món (%s) | Kỹ năng: %d chiêu%n",
+                    g.bag().size(), g.inventoryReady() ? "Đã tải" : "Chưa sẵn sàng", g.skills().size());
+            }
         } else {
             out.println(" Chưa vào nhân vật.");
         }
 
-        String activity = (engine != null && engine.ready()) ? engine.activity() : "Chưa có tác vụ";
+        String activity = live != null ? live.activity()
+            : ((engine != null && engine.ready()) ? engine.activity() : "Chưa có tác vụ");
         out.printf(" Tác vụ Auto : %s%n", activity);
 
         if (!g.notice().isEmpty()) {
@@ -528,16 +554,22 @@ public final class HeadlessCli {
             AccountSession s = list.get(i);
             AccountSession.Snapshot snap = s.snapshot();
             GameState.View g = snap.game();
+            LegacyEngine engine = s.legacy();
+            LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+            boolean hasLive = live != null && !live.name().isEmpty();
             String isCurrent = (s == selected) ? "*" : " ";
-            String hpmp = g.characterReady() ? (g.hp() + "/" + g.mp()) : "—";
-            String place = g.map().isEmpty() ? "—" : (g.map() + " (" + g.zone() + ")");
+            String charName = hasLive ? live.name() : (g.characterReady() ? g.name() : "—");
+            String hpmp = hasLive ? (live.hp() + "/" + live.mp()) : (g.characterReady() ? (g.hp() + "/" + g.mp()) : "—");
+            String mapName = (hasLive && !live.map().isEmpty()) ? live.map() : g.map();
+            int zone = hasLive ? live.zone() : g.zone();
+            String place = mapName.isEmpty() ? "—" : (mapName + " (" + zone + ")");
 
             out.printf("%s%2d | %-16s | %-16s | %-13s | %-16s | %-13s | %s%n",
                 isCurrent, i,
                 snap.profile().label(),
                 snap.profile().username(),
                 snap.state().name(),
-                g.characterReady() ? g.name() : "—",
+                charName,
                 hpmp,
                 place);
         }
@@ -833,6 +865,15 @@ public final class HeadlessCli {
         });
     }
 
+    private void handleOpenAuto50Menu() {
+        LegacyEngine engine=getReadyEngine();if(engine==null)return;
+        engine.auto50Menu().whenComplete((v,error)->{
+            if(error!=null)out.println("Lỗi mở Auto50: "+error.getMessage());
+            else {LegacyEngine.Screen screen=engine.screen();lastScreenRevision=screen.revision();printScreen(screen,out);}
+            out.print(getPrompt());out.flush();
+        });
+    }
+
     private void handleChoose(String arg) {
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
@@ -941,19 +982,21 @@ public final class HeadlessCli {
             return;
         }
         String fieldCode = parts[0].toLowerCase(Locale.ROOT);
-        String value = parts[1];
+        String value = parts[1].equals("\"\"")?"":parts[1];
 
         try {
             if (fieldCode.startsWith("c")) {
                 int cIdx = Integer.parseInt(fieldCode.substring(1));
-                ChoiceGroup cg = findChoiceGroup(f);
-                if (cg == null || cIdx < 0 || cIdx >= cg.values.size()) {
+                ChoiceField choice = findChoiceField(f,cIdx);
+                if (choice == null) {
                     out.println("Không tìm thấy tùy chọn ChoiceGroup với mã này.");
                     return;
                 }
+                ChoiceGroup cg=choice.group();int index=choice.index();
                 boolean enable = parseBoolean(value);
-                cg.setSelectedIndex(cIdx, enable);
-                out.printf("Đã đặt [%s] %s -> %s%n", fieldCode, cg.values.get(cIdx), enable ? "BẬT" : "TẮT");
+                if(cg.type!=2&&!enable)throw new IllegalArgumentException("Nhóm chọn một: hãy bật lựa chọn khác");
+                engine.itemChanged(s.revision(),f,cg,()->cg.setSelectedIndex(index,enable)).get(10,TimeUnit.SECONDS);
+                out.printf("Đã đặt [%s] %s -> %s%n", fieldCode, cg.values.get(index), enable ? "BẬT" : "TẮT");
             } else if (fieldCode.startsWith("t")) {
                 int tIdx = Integer.parseInt(fieldCode.substring(1));
                 TextField tf = findTextField(f, tIdx);
@@ -961,7 +1004,7 @@ public final class HeadlessCli {
                     out.println("Không tìm thấy ô nhập TextField với mã này.");
                     return;
                 }
-                tf.setString(value);
+                engine.itemChanged(s.revision(),f,tf,()->tf.setString(value)).get(10,TimeUnit.SECONDS);
                 out.printf("Đã đặt [%s] %s -> '%s'%n", fieldCode, tf.label, value);
             } else {
                 out.println("Mã trường không hợp lệ. Dùng 'c0', 'c1'... cho tùy chọn hoặc 't0', 't1'... cho ô nhập.");
@@ -986,14 +1029,15 @@ public final class HeadlessCli {
         }
         try {
             int cIdx = Integer.parseInt(fieldCode.substring(1));
-            ChoiceGroup cg = findChoiceGroup(f);
-            if (cg == null || cIdx < 0 || cIdx >= cg.values.size()) {
+            ChoiceField choice=findChoiceField(f,cIdx);
+            if (choice == null) {
                 out.println("Không tìm thấy tùy chọn ChoiceGroup với mã này.");
                 return;
             }
-            boolean current = cg.isSelected(cIdx);
-            cg.setSelectedIndex(cIdx, !current);
-            out.printf("Đã đảo [%s] %s -> %s%n", fieldCode, cg.values.get(cIdx), !current ? "BẬT" : "TẮT");
+            ChoiceGroup cg=choice.group();int index=choice.index();
+            boolean enable=cg.type!=2||!cg.isSelected(index);
+            engine.itemChanged(s.revision(),f,cg,()->cg.setSelectedIndex(index,enable)).get(10,TimeUnit.SECONDS);
+            out.printf("Đã đặt [%s] %s -> %s%n", fieldCode, cg.values.get(index), enable ? "BẬT" : "TẮT");
         } catch (Exception e) {
             out.printf("Lỗi toggle: %s%n", e.getMessage());
         }
@@ -1147,6 +1191,22 @@ public final class HeadlessCli {
             out.println("Chưa chọn tài khoản.");
             return;
         }
+        LegacyEngine engine = selected.legacy();
+        LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+        if (live != null && live.bagCapacity() > 0) {
+            List<LegacyEngine.LiveItem> items = live.bag();
+            out.printf("--- TÚI ĐỒ NHÂN VẬT (%d/%d ô) ---%n", items.size(), live.bagCapacity());
+            out.println("SLOT | TÊN VẬT PHẨM                   | SỐ LƯỢNG | KHÓA  | CẤP | ID");
+            out.println("-----+--------------------------------+----------+-------+-----+------");
+            for (LegacyEngine.LiveItem item : items) {
+                out.printf("%4d | %-30s | %8d | %-5s | +%-2d | %d%n",
+                    item.slot(), item.name(), item.quantity(),
+                    item.locked() ? "Có" : "Không", item.upgrade(), item.id());
+            }
+            out.println("👉 Dùng '\\use <slot>' để sử dụng vật phẩm.");
+            return;
+        }
+
         GameState.View g = selected.snapshot().game();
         if (!g.inventoryReady()) {
             out.println("Túi đồ chưa được tải xong hoặc đang bị khóa.");
@@ -1316,7 +1376,7 @@ public final class HeadlessCli {
         out.printf("║ FORM CÀI ĐẶT: %-62s ║%n", f.title);
         out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
 
-        int textCount = 0;
+        int textCount = 0,choiceCount=0;
         ChoiceGroup choiceGroup = null;
 
         for (Object item : f.items) {
@@ -1326,7 +1386,7 @@ public final class HeadlessCli {
                 for (int i = 0; i < cg.values.size(); i++) {
                     boolean sel = cg.isSelected(i);
                     out.printf("║   [c%-2d] %-48s : [%s] ║%n",
-                        i, cg.values.get(i), sel ? "x BẬT" : "  TẮT");
+                        choiceCount++, cg.values.get(i), sel ? "x BẬT" : "  TẮT");
                 }
             } else if (item instanceof TextField tf) {
                 out.printf("║   [t%-2d] %-48s : %-15s ║%n",
@@ -1382,9 +1442,11 @@ public final class HeadlessCli {
         out.printf("👉 Gõ số thứ tự [0..%d] (hoặc '\\choose <số>') để chọn.%n", menu.size() - 1);
     }
 
-    private ChoiceGroup findChoiceGroup(Form f) {
+    record ChoiceField(ChoiceGroup group,int index){}
+    static ChoiceField findChoiceField(Form f,int index) {
+        if(index<0)return null;
         for (Object item : f.items) {
-            if (item instanceof ChoiceGroup cg) return cg;
+            if (item instanceof ChoiceGroup cg) {if(index<cg.values.size())return new ChoiceField(cg,index);index-=cg.values.size();}
         }
         return null;
     }

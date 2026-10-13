@@ -18,6 +18,7 @@ public final class HeadlessCliTests {
     public static void main(String[] args) throws Exception {
         testStatusOutput();
         testMenuAndFormPrinting();
+        testAuto50FormEditing();
         testCliInteraction();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
@@ -114,6 +115,102 @@ public final class HeadlessCliTests {
         } finally {
             System.setOut(originalOut);
         }
+    }
+
+    private static void testAuto50FormEditing() throws Exception {
+        Path root=Files.createTempDirectory("pbe-cli-auto50-test");
+        PrintStream originalOut=System.out;
+        ByteArrayOutputStream captured=new ByteArrayOutputStream();
+        System.setOut(new PrintStream(captured,true,StandardCharsets.UTF_8));
+        try(SessionManager manager=new SessionManager(root)){
+            Profile profile=new Profile(UUID.randomUUID(),"Auto50 test","fixture","localhost",14444,"",false,0,0);
+            AccountSession session=manager.add(profile);
+            LegacyEngine engine=new LegacyEngine(root.resolve("engine"),p->{},s->{});
+            engine.initialize().get(10,TimeUnit.SECONDS);
+            // Inject an online session without opening any network connection.
+            Class<?> runType=Class.forName("pbe.AccountSession$Run");
+            var constructor=runType.getDeclaredConstructor(long.class,Profile.class,char[].class);constructor.setAccessible(true);
+            Object run=constructor.newInstance(0L,profile,new char[0]);
+            setField(run,"legacy",engine);setField(session,"run",run);setField(session,"state",AccountSession.State.ONLINE);
+            HeadlessCli cli=new HeadlessCli(manager,new ProfileStore(root),root);setField(cli,"selected",session);
+            engine.command("cd50").get(10,TimeUnit.SECONDS);
+            Form form=(Form)engine.screen().form();
+            HeadlessCli.printScreen(engine.screen());
+            check(captured.toString(StandardCharsets.UTF_8).contains("[c13] Quạt"),"CLI assigns unique IDs across both choice groups");
+            check(HeadlessCli.findChoiceField(form,9).group()==form.items.get(1),"c9 targets school group, not flags");
+            check(HeadlessCli.findChoiceField(form,-1)==null&&HeadlessCli.findChoiceField(form,14)==null,"Choice bounds checked");
+            var set=HeadlessCli.class.getDeclaredMethod("handleSetFormField",String.class);set.setAccessible(true);
+            set.invoke(cli,"c9 on");
+            check(((ChoiceGroup)form.items.get(1)).getSelectedIndex()==1,"CLI selects Tiêu through second group");
+            List<TextField> texts=form.items.stream().filter(i->i instanceof TextField).map(i->(TextField)i).toList();
+            check(texts.get(2).getString().equals("3")&&texts.get(3).getString().equals("7"),"CLI fires school listener to update stat weights");
+            set.invoke(cli,"c9 off");check(((ChoiceGroup)form.items.get(1)).getSelectedIndex()==1,"Single-choice selection cannot be unset");
+            set.invoke(cli,"t4 \"\"");check(texts.get(4).getString().isEmpty(),"CLI can clear optional skill rule");
+            var toggle=HeadlessCli.class.getDeclaredMethod("handleToggleFormField",String.class);toggle.setAccessible(true);
+            toggle.invoke(cli,"c13");check(((ChoiceGroup)form.items.get(1)).getSelectedIndex()==5,"Toggle selects school in second group");
+            set.invoke(cli,"t5 54321");
+            var save=HeadlessCli.class.getDeclaredMethod("handleSaveForm");save.setAccessible(true);save.invoke(cli);
+            engine.command("cd50").get(10,TimeUnit.SECONDS);form=(Form)engine.screen().form();
+            check(((ChoiceGroup)form.items.get(1)).getSelectedIndex()==5,"CLI saves selected school");
+            texts=form.items.stream().filter(i->i instanceof TextField).map(i->(TextField)i).toList();
+            check(texts.get(4).getString().isEmpty()&&texts.get(5).getString().equals("54321"),"CLI saves empty skill rule and yen reserve");
+            captured.reset();
+            var handle=HeadlessCli.class.getDeclaredMethod("handleInput",String.class);handle.setAccessible(true);handle.invoke(cli,"\\messages");
+            check(captured.toString(StandardCharsets.UTF_8).contains("Đã lưu cài đặt Auto50"),"CLI exposes native notices without opcode logging");
+
+            // Model reaching ONLINE after a reconnect, then explicitly stopping Auto50.
+            var gameField=runType.getDeclaredField("game");gameField.setAccessible(true);
+            GameState game=(GameState)gameField.get(run);game.characterReady=true;game.mapReady=true;
+            setField(engine,"ticking",true); // No world threads needed for this lifecycle test.
+            setField(session,"resumeAuto50",true);engine.auto50Reconnect(()->{},true);
+            var online=AccountSession.class.getDeclaredMethod("onlineIfReady",runType);online.setAccessible(true);online.invoke(session,run);
+            var resume=AccountSession.class.getDeclaredField("resumeAuto50");resume.setAccessible(true);
+            check(!resume.getBoolean(session)&&engine.auto50ResumePending(),"ONLINE consumes session resume flag while engine retains pending start");
+            engine.auto50Reconnect(()->{},false);
+            engine.command("as50").get(10,TimeUnit.SECONDS);
+
+            // Verify real-time \status reads directly from LegacyEngine (0ms delay) even when GameState is stale
+            engine.submit(() -> {
+                Object me = engine.call(null, "aL", "a", engine.type("aL"), new Class<?>[0]);
+                setLegacyField(engine, me, "aL", "a", String.class, "LiveHero");
+                setLegacyField(engine, me, "aL", "n", int.class, 48);
+                setLegacyField(engine, me, "aL", "b", long.class, 9876543L);
+                setLegacyField(engine, me, "aL", "q", int.class, 3210);
+                setLegacyField(engine, me, "aL", "s", int.class, 5000);
+                setLegacyField(engine, me, "aL", "o", int.class, 1200);
+                setLegacyField(engine, me, "aL", "p", int.class, 2000);
+                setLegacyField(engine, me, "aL", "a", int.class, 777);
+                setLegacyField(engine, me, "aL", "b", int.class, 888);
+                setLegacyField(engine, null, "cG", "b", String.class, "Làng Tone");
+                setLegacyField(engine, null, "cG", "a", short.class, (short) 22);
+                setLegacyField(engine, null, "cG", "b", byte.class, (byte) 7);
+            }).get(10, TimeUnit.SECONDS);
+            captured.reset();
+            handle.invoke(cli, "\\status");
+            String liveOut = captured.toString(StandardCharsets.UTF_8);
+            check(liveOut.contains("LiveHero") && liveOut.contains("Lv 48"), "Status reflects live character name and level immediately");
+            check(liveOut.contains("Làng Tone (ID: 22) (Khu: 7)") && liveOut.contains("(X: 777, Y: 888)"), "Status reflects live map, zone, and X/Y coordinates immediately");
+            check(liveOut.contains("3,210 / 5,000") || liveOut.contains("3.210 / 5.000"), "Status reflects live HP/MaxHP immediately");
+
+            engine.command("p").get(10,TimeUnit.SECONDS);
+            var fail=AccountSession.class.getDeclaredMethod("fail",runType,String.class,boolean.class);fail.setAccessible(true);fail.invoke(session,run,"fixture disconnect",true);
+            check(!resume.getBoolean(session),"A stopped Auto50 is not resurrected by a later recoverable disconnect");
+        }finally{System.setOut(originalOut);deleteRecursive(root);}
+    }
+
+    private static void setLegacyField(LegacyEngine engine, Object target, String cls, String name, Class<?> kind, Object value) throws Exception {
+        for (var f : engine.type(cls).getDeclaredFields()) {
+            if (f.getName().equals(name) && f.getType() == kind) {
+                f.setAccessible(true);
+                f.set(target, value);
+                return;
+            }
+        }
+        throw new NoSuchFieldException(cls + "." + name);
+    }
+
+    private static void setField(Object object,String name,Object value)throws Exception {
+        var field=object.getClass().getDeclaredField(name);field.setAccessible(true);field.set(object,value);
     }
 
     private static void testCliInteraction() throws Exception {

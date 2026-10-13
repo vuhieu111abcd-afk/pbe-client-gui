@@ -18,9 +18,9 @@ public final class Bridge {
     }
     public static void sleep(long ms) throws InterruptedException {
         long end = System.nanoTime() + Math.max(0, ms) * 1_000_000L;
-        do { engine(); Thread.sleep(Math.min(100, Math.max(1, (end-System.nanoTime())/1_000_000L))); }
+        do { engine().checkAuto50(); Thread.sleep(Math.min(100, Math.max(1, (end-System.nanoTime())/1_000_000L))); }
         while (System.nanoTime() < end);
-        engine();
+        engine().checkAuto50();
     }
     public static void gc() {} // Original invokes global GC during rendering; never stop all accounts for it.
     public static InputStream resource(Class<?> type, String path) {

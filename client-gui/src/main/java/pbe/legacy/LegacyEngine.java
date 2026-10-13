@@ -14,6 +14,12 @@ import javax.microedition.lcdui.*;
 public final class LegacyEngine implements AutoCloseable {
     public record Option(String label, Object handle) {}
     public record Screen(long revision, String title, List<Option> options, Object form, Object inputOwner, int inputType, String value) {}
+    public record LiveItem(int slot, int id, String name, int quantity, boolean locked, int upgrade) {}
+    public record LiveStats(String name, String clan, String school, int level, long exp,
+                            int hp, int maxHp, int mp, int maxMp,
+                            int coin, int yen, int gold,
+                            String map, int mapId, int zone, int x, int y,
+                            int bagUsed, int bagCapacity, String activity, List<LiveItem> bag) {}
     private static final Set<String> SETTINGS = Set.of("isApk","nstconnect","Nsotien_kichyen","PKamMenuMode","PhongGroup","PhongSetting","Phongpkam","SettingCave","SettingPK","SettingPKam","autoBuffCfg","autoDan","autoOnOff","autoPt","autodan","autohd","autohd_lbhd","delay_tele","filterMode","filterModeSchema","hc_hlct","hsl","isCuuSat","isShowTL","loc_nhom","nextmap","phongVT","phongdcvt","settingSkill","show_dcvt","speedAll","speedGame","tele_quai","time_lat_hinh","time_tele_1","toiUu");
     private static final Map<String,byte[]> BUNDLE = bundle();
     private final ClassLoader loader;
@@ -36,6 +42,9 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile long stateAt;
     private final java.util.concurrent.atomic.AtomicLong pendingBytes=new java.util.concurrent.atomic.AtomicLong();
     private volatile IOException settingFailure;
+    private volatile Auto50Runtime auto50;
+    private Runnable auto50Reconnect;
+    private volatile boolean resumeAuto50;
     private static final class LogicThreadGroup extends ThreadGroup {
         private volatile Consumer<String> handler;
         @SuppressWarnings("removal")
@@ -113,11 +122,11 @@ public final class LegacyEngine implements AutoCloseable {
         for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);return m.invoke(target,values);}
         throw new NoSuchMethodException(cls+"."+name+" -> "+result);
     }
-    private Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
+    Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
         for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);return f.get(target);}
         throw new NoSuchFieldException(cls+"."+name+":"+kind);
     }
-    private void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
+    void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
         for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);f.set(target,value);return;}
         throw new NoSuchFieldException(cls+"."+name);
     }
@@ -128,10 +137,64 @@ public final class LegacyEngine implements AutoCloseable {
     }
     private void refreshState()throws Exception {
         if(!ready)return;
+        if(auto50!=null)auto50.refresh();
         Object task=field(null,"A","a",type("c"));activity=task==null?"Chưa có tác vụ auto":task.toString();
         Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
     }
-    public String activity(){return activity;}
+    public LiveStats liveStats() {
+        if(!ready||closed)return null;
+        try {
+            Object task=field(null,"A","a",type("c"));
+            String act=task==null?"Chưa có tác vụ auto":task.toString();
+            activity=act;
+            Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+            if(me==null)return null;
+            String name=Objects.toString(field(me,"aL","a",String.class),"");
+            if(!name.isEmpty())characterName=name;
+            String clan=Objects.toString(field(me,"aL","b",String.class),"");
+            Object nClass=field(me,"aL","a",type("bd"));
+            String school=nClass!=null?Objects.toString(field(nClass,"bd","a",String.class),""):"";
+            int level=(Integer)field(me,"aL","n",int.class);
+            long exp=(Long)field(me,"aL","b",long.class);
+            int hp=(Integer)field(me,"aL","q",int.class);
+            int maxHp=(Integer)field(me,"aL","s",int.class);
+            int mp=(Integer)field(me,"aL","o",int.class);
+            int maxMp=(Integer)field(me,"aL","p",int.class);
+            int coin=(Integer)field(me,"aL","V",int.class);
+            int yen=(Integer)field(me,"aL","X",int.class);
+            int gold=(Integer)field(me,"aL","Y",int.class);
+            int x=(Integer)field(me,"aL","a",int.class);
+            int y=(Integer)field(me,"aL","b",int.class);
+            String map=Objects.toString(field(null,"cG","b",String.class),"");
+            int mapId=(Short)field(null,"cG","a",short.class);
+            int zone=(Byte)field(null,"cG","b",byte.class);
+            Object[] rawBag=(Object[])field(me,"aL","a",type("[LaS;"));
+            int bagCapacity=rawBag!=null?rawBag.length:0;
+            List<LiveItem> bag=new ArrayList<>();
+            if(rawBag!=null){
+                for(int i=0;i<rawBag.length;i++){
+                    Object item=rawBag[i];
+                    if(item==null)continue;
+                    Object tpl=field(item,"aS","a",type("aV"));
+                    int itemId=tpl!=null?(Short)field(tpl,"aV","a",short.class):-1;
+                    String itemName=tpl!=null?Objects.toString(field(tpl,"aV","a",String.class),"Vật phẩm #"+itemId):"Vật phẩm";
+                    int qty=Math.max(1,(Integer)field(item,"aS","d",int.class));
+                    boolean locked=(Boolean)field(item,"aS","a",boolean.class);
+                    int upgrade=(Integer)field(item,"aS","f",int.class);
+                    bag.add(new LiveItem(i,itemId,itemName,qty,locked,upgrade));
+                }
+            }
+            return new LiveStats(name,clan,school,level,exp,hp,maxHp,mp,maxMp,coin,yen,gold,map,mapId,zone,x,y,bag.size(),bagCapacity,act,List.copyOf(bag));
+        }catch(Exception e){
+            return null;
+        }
+    }
+    public String activity(){
+        if(ready&&!closed){
+            try{Object task=field(null,"A","a",type("c"));activity=task==null?"Chưa có tác vụ auto":task.toString();}catch(Exception ignored){}
+        }
+        return activity;
+    }
     public String characterName(){return characterName;}
     public Screen screen(){return screen;}
     public boolean ready(){return ready&&!closed;}
@@ -140,7 +203,21 @@ public final class LegacyEngine implements AutoCloseable {
     public synchronized List<String> messages(){return List.copyOf(messages);}
     void notice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}events.accept(text);}
     public CompletableFuture<Void> taskMenu(){return submit(()->call(null,"m","d",void.class,new Class<?>[0]));}
-    private void rootMenuNow()throws Exception {call(null,"m","a",void.class,new Class<?>[0]);}
+    private void rootMenuNow()throws Exception {
+        call(null,"m","a",void.class,new Class<?>[0]);
+        List<Option> options=new ArrayList<>(screen.options());
+        options.add(new Option("Menu Auto50",(Throwing)()->auto50().menu()));
+        customMenu("Menu client",options);
+    }
+    void customMenu(String title,List<Option> options){screen=new Screen(revision.incrementAndGet(),title,List.copyOf(options),null,null,0,"");}
+    synchronized Auto50Runtime auto50()throws Exception {if(auto50==null)auto50=new Auto50Runtime(this);return auto50;}
+    public CompletableFuture<Void> auto50Menu(){return submit(()->auto50().menu());}
+    public boolean auto50Running(){return auto50!=null&&auto50.running();}
+    public boolean auto50ResumePending(){return resumeAuto50;}
+    public void auto50Reconnect(Runnable callback,boolean resume){auto50Reconnect=callback;resumeAuto50=resume;}
+    void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
+    void checkAuto50(){if(auto50!=null)auto50.checkActive();}
+    void sendAuto50(Protocol.Packet packet){if(!closed){if(auto50!=null)auto50.sending(packet);outgoing.accept(packet);}}
     private Option option(Object command)throws Exception {return new Option((String)field(command,"bZ","a",String.class),command);}
     void menu(Object vector) {
         try {List<Option> items=new ArrayList<>();for(Object cmd:(Vector<?>)vector)items.add(option(cmd));screen=new Screen(revision.incrementAndGet(),"Menu client",List.copyOf(items),null,null,0,"");}
@@ -153,6 +230,7 @@ public final class LegacyEngine implements AutoCloseable {
         Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
         if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));call(text,"cn","a",void.class,new Class<?>[]{String.class},input);}
         Object selected=s.options().get(index).handle();
+        if(selected instanceof Throwing action){action.run();return;}
         int code=(Integer)field(selected,"bZ","a",int.class);
         if(code==1100068){autoForm();return;}
         if(code==118||code==119){itemListForm(code==119);return;}
@@ -192,6 +270,11 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> command(String text) {return submit(()->{
         if(!ready)throw new IllegalStateException("Logic chưa sẵn sàng");
         if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
+        String command=text.trim().toLowerCase(Locale.ROOT);
+        if(command.equals("as50")){auto50().toggle();return;}
+        if(command.equals("auto50")||command.equals("cd50")){auto50().settings();return;}
+        if(command.equals("auto50 on")){auto50().start();return;}
+        if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();return;}
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},text.trim());
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         notice("Đã xử lý lệnh: "+text);saveExtras();
@@ -210,6 +293,7 @@ public final class LegacyEngine implements AutoCloseable {
                 if(closed)return;
                 Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)packet.command(),packet.bytes());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
+                if(auto50!=null)auto50.received(packet);
                 if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
             }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
             finally{pendingBytes.addAndGet(-packet.size());}
@@ -223,6 +307,7 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+        if(resumeAuto50){auto50().start();resumeAuto50=false;}
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }
     void send(Object message) {
@@ -231,7 +316,7 @@ public final class LegacyEngine implements AutoCloseable {
             // Native session exclusively owns login, templates and character selection.
             if(cmd==-27||cmd==-29)return;
             if(cmd==-28&&bytes.length>0&&Set.of(-127,-126,-122,-121,-120,-119,-101).contains((int)bytes[0]))return;
-            outgoing.accept(new Protocol.Packet(cmd,bytes));
+            sendAuto50(new Protocol.Packet(cmd,bytes));
         }catch(Exception e){throw new IllegalStateException(e);}
     }
     private void saveExtras()throws Exception {
@@ -258,7 +343,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(value==null)records.remove(name);else records.put(name,value.clone());
         if(persistent(name)) try {Files.createDirectories(root);Path path=recordPath(name);if(value==null)Files.deleteIfExists(path);else {Path temp=Files.createTempFile(root,"setting-",".tmp");try{Files.write(temp,value);Files.move(temp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}finally{Files.deleteIfExists(temp);}}}catch(IOException e){settingFailure=new IOException("Không lưu được cài đặt client: "+name,e);notice(settingFailure.getMessage());throw settingFailure;}
     }
-    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}

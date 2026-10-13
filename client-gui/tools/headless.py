@@ -10,7 +10,7 @@ def rewrite_calls(code,replacements):
  for op in list(range(153,169))+list(range(178,185))+[187,189,192,193,198,199]:sizes[op]=3
  while i<len(code):
   op=code[i]
-  if op in (182,184) and code[i:i+3] in patches:result[i:i+3]=patches[code[i:i+3]]
+  if op in (178,179,180,181,182,183,184) and code[i:i+3] in patches:result[i:i+3]=patches[code[i:i+3]]
   if op in (170,171):
    offset=(i+4)&~3
    if op==170:
@@ -95,14 +95,18 @@ class ClassFile:
   assert found==set(patches),(name,set(patches)-found)
   out+=self.attrs()
   return self.b[:8]+U2(len(self.cp))+b''.join(self.raw[1:])+out
-root=pathlib.Path(__file__).resolve().parents[1]
-source=root.parent/'PBE72_X1.jar'
-assert hashlib.sha256(source.read_bytes()).hexdigest()=='43e3123ffc319d1815fb240588f63904e330c8bca211dbf2043628e98c3e008a', 'Different client JAR: review hook descriptors before building'
-target=root/'build/classes/legacy/headless.jar';target.parent.mkdir(parents=True,exist_ok=True)
-with zipfile.ZipFile(source) as src,zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as dst:
- for info in src.infolist():
-  if info.filename.startswith('META-INF/'):continue
-  b=src.read(info)
-  if info.filename.endswith('.class'):b=ClassFile(b).build(info.filename[:-6])
-  dst.writestr(info.filename,b)
-print('Headless runtime built; original SHA256:',hashlib.sha256(source.read_bytes()).hexdigest())
+if __name__=='__main__':
+ root=pathlib.Path(__file__).resolve().parents[1]
+ source=root.parent/'PBE72_X1.jar'
+ assert hashlib.sha256(source.read_bytes()).hexdigest()=='43e3123ffc319d1815fb240588f63904e330c8bca211dbf2043628e98c3e008a', 'Different client JAR: review hook descriptors before building'
+ from auto50 import graft
+ additions=graft(root)
+ target=root/'build/classes/legacy/headless.jar';target.parent.mkdir(parents=True,exist_ok=True)
+ with zipfile.ZipFile(source) as src,zipfile.ZipFile(target,'w',zipfile.ZIP_DEFLATED) as dst:
+  for info in src.infolist():
+   if info.filename.startswith('META-INF/'):continue
+   b=src.read(info)
+   if info.filename.endswith('.class'):b=ClassFile(b).build(info.filename[:-6])
+   dst.writestr(info.filename,b)
+  for name,b in additions.items():dst.writestr(name+'.class',b)
+ print('Headless PBE runtime built with Auto50 task, configuration and equipment logic')

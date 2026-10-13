@@ -1,10 +1,12 @@
 # PBE Client Manager
 
-Ứng dụng Java 17 quản lý nhiều tài khoản dựa trên giao thức của `PBE72_X1.jar`. Trên nhánh `headless`, chạy CLI theo mặc định để dùng trên VPS; thêm `--gui` để mở Swing trên máy có desktop. GUI bản 1.2 đã đăng nhập live, tải dữ liệu và vào nhân vật. GUI mặc định không ghi log opcode; thêm `debug` để mở tab Opcode. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
+Ứng dụng Java 17 quản lý nhiều tài khoản dựa trên giao thức của `PBE72_X1.jar`. Chạy CLI theo mặc định để dùng trên VPS; thêm `--gui` để mở Swing trên máy có desktop. GUI bản 1.2 đã đăng nhập live, tải dữ liệu và vào nhân vật. GUI mặc định không ghi log opcode; thêm `debug` để mở tab Opcode. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
+
+Nhánh `codex/auto50-menu` thêm [Menu Auto50](docs/AUTO50.md) từ `AUTO50_X1.jar` vào cùng lõi PBE; không cần đổi client hoặc đăng nhập lại để chuyển tác vụ. Auto50 mới được kiểm thử offline.
 
 ## Headless CLI trên VPS
 
-Trên nhánh `headless`, JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Chế độ này dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, và heap ban đầu 16 MB. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS.
+JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Chế độ này dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, và heap ban đầu 16 MB. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS.
 
 Sau khi build, chạy từ thư mục `client-gui`:
 
@@ -32,7 +34,8 @@ Mở `\help` trong CLI để xem tất cả lệnh. Các lệnh chính:
 | `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Tài khoản |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Nhân vật và trạng thái |
-| `\menu`, `\nst`, `\tasks` | Menu client/NST/auto |
+| `\menu`, `\nst`, `\tasks`, `\auto50` | Menu client/NST/Auto 10–20/Auto50 |
+| `cd50`, `as50`, `auto50 on`, `auto50 off`, `\messages` | Cài đặt Auto50, bật/tắt, xem thông báo client |
 | `\choose <số>`, `\form`, `\set c0 on`, `\set t0 50`, `\save`, `\cancel` | Chọn và sửa form |
 | `\chat map <nội dung>`, `\chat pm <tên> <nội dung>` | Chat |
 | `ts`, `hd`, `cd`, `ky`, `p` hoặc `\cmd <lệnh>` | Lệnh client gốc |
@@ -69,12 +72,12 @@ Cài đặt lưu tại thư mục .pbe-client trong home của người dùng, m
 
 ## Menu và lệnh
 
-- Menu chính gốc: 16 mục; NST: 13 mục; Auto 10/20: 8 mục.
+- Menu chính: 16 mục gốc và **Menu Auto50**; NST: 13 mục; Auto 10/20: 8 mục.
 - Các form PK âm, PK người, list PK/không PK, kích yên, skill, nhóm, buff, ON/OFF, hang động, chặn spam, ưu tiên dùng callback của JAR gốc.
 - “Tự động” chuyển thành form gồm 28 tùy chọn và 7 thông số; reconnect đặt trong **Cài đặt hồ sơ** để dùng cơ chế thử lại có giới hạn của GUI.
 - Item Nhặt / Item Del chuyển thành danh sách ID, lưu bằng định dạng cài đặt gốc. Đây là ID template, không phải số ô túi.
 - Bộ phân tích lệnh gốc A.f được giữ nguyên. **Tra lệnh** liệt kê 97 tiền tố tìm được trong bộ phân tích; việc nhận lệnh không đồng nghĩa mọi tác vụ đã được thử live.
-- Cài đặt mod nằm tại .pbe-client/client-settings/<UUID>/, độc lập với hồ sơ đăng nhập. Lệnh/tác vụ đang chạy không tự phát lại sau reconnect.
+- Cài đặt mod nằm tại .pbe-client/client-settings/<UUID>/, độc lập với hồ sơ đăng nhập. Các tác vụ PBE không tự phát lại sau reconnect. Auto50 được tiếp tục nếu đang chạy khi phiên tự reconnect; dừng bằng `p`, `auto50 off` hoặc logout thì không tự chạy lại. Xem [cơ chế đăng nhập lại của Auto50](docs/AUTO50.md#đăng-nhập-lại-và-nhiều-tài-khoản).
 
 ## Đã có
 

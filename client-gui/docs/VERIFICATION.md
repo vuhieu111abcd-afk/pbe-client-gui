@@ -1,5 +1,14 @@
 # Kết quả xác minh
 
+## Nhánh Auto50 — 12/10/2026
+
+- Nhánh `codex/auto50-menu` xuất phát từ bản main `78c8a3c`. Build thêm ba lớp từ `AUTO50_X1.jar` vào cùng class loader, mô hình dữ liệu và lịch chạy auto PBE. Không thêm socket hoặc bộ vẽ Auto50.
+- Hai JAR đầu vào được khóa SHA256; build kiểm tra đích của bảng ánh xạ tên hàm/trường PBE. Menu chính có 16 mục gốc cộng Menu Auto50; các menu NST và Auto 10/20 giữ nguyên.
+- Kiểm thử Java 17 không đồ họa đạt **169 assertions**: 47 giao thức/session, 53 logic PBE, 34 Auto50 và 35 CLI. Kiểm thử session dùng server giả lập localhost; không kết nối tài khoản thật trong lượt này.
+- Đã kiểm tra cấu hình Auto50 tách theo tài khoản và lưu/đọc lại; chọn phái qua CLI cập nhật trọng số; quy tắc kỹ năng lỗi không được lưu; chuỗi trống được lưu đúng.
+- Đã chạy bytecode Auto50 dùng sách với slot túi PBE, đối chiếu gói bán đồ/chọn NPC, điều kiện hoàn tất cấp 50, khôi phục cài đặt PBE, dừng tác vụ đang chờ phản hồi và tránh bật lại tác vụ đã tắt sau reconnect. Phản hồi không cùng opcode/subcommand không đánh thức chờ nhầm.
+- Chưa nghiệm thu chuỗi nhiệm vụ Auto50, nâng đồ, hang động, relog thực tế hoặc RAM khi nhiều tài khoản Auto50 online. Xem [hướng dẫn và bài live test](AUTO50.md).
+
 ## Bản 1.2 — 12/10/2026
 
 - Đã đóng gói PBEClient.app 1.2.0; bản 1.1 giữ ở release/PBEClient-1.1-backup.app. JAR đóng gói khớp dist; SHA256 JAR gốc không đổi.

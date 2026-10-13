@@ -1,0 +1,1093 @@
+{
+  "classes": {
+    "o": "Auto50Task",
+    "bQ": "Auto50Config",
+    "S": "Auto50Gear",
+    "aj": "Auto50Form",
+    "t": "aL",
+    "au": "bP",
+    "bO": "bK",
+    "f": "c",
+    "Q": "bH",
+    "bP": "bD",
+    "bn": "cv",
+    "GameMidlet": "nso/GameMidlet",
+    "bj": "a",
+    "cu": "bG",
+    "bp": "A",
+    "cm": "cG",
+    "aJ": "aS",
+    "aK": "cB",
+    "aO": "aV",
+    "aR": "I",
+    "bE": "cx",
+    "bR": "bi",
+    "bW": "bs",
+    "bf": "cD",
+    "bh": "bq",
+    "bo": "bd",
+    "bs": "cE",
+    "bt": "be",
+    "cg": "bl",
+    "ch": "n",
+    "ci": "bm",
+    "cr": "aJ",
+    "cs": "aK",
+    "cd": "java/lang/Object",
+    "by": "aY",
+    "as": "a"
+  },
+  "members": {
+    "Q a ()LQ;": {
+      "owner": "bH",
+      "name": "a",
+      "descriptor": "()LbH;"
+    },
+    "aJ a LaO;": {
+      "owner": "aS",
+      "name": "a",
+      "descriptor": "LaV;"
+    },
+    "aK C B": {
+      "owner": "cB",
+      "name": "a",
+      "descriptor": "B"
+    },
+    "aK a LaO;": {
+      "owner": "cB",
+      "name": "a",
+      "descriptor": "LaV;"
+    },
+    "aK aT J": {
+      "owner": "cB",
+      "name": "a",
+      "descriptor": "J"
+    },
+    "aK bu Z": {
+      "owner": "cB",
+      "name": "a",
+      "descriptor": "Z"
+    },
+    "aO dp Z": {
+      "owner": "aV",
+      "name": "a",
+      "descriptor": "Z"
+    },
+    "aR a (Lbf;)Z": {
+      "owner": "I",
+      "name": "a",
+      "descriptor": "(LcD;)Z"
+    },
+    "au b (III)V": {
+      "owner": "bP",
+      "name": "a",
+      "descriptor": "(III)V"
+    },
+    "bE b (IIII)I": {
+      "owner": "cx",
+      "name": "a",
+      "descriptor": "(IIII)I"
+    },
+    "bO a ()LbO;": {
+      "owner": "bK",
+      "name": "a",
+      "descriptor": "()LbK;"
+    },
+    "bO a (LaJ;[LaJ;Z)V": {
+      "owner": "bK",
+      "name": "a",
+      "descriptor": "(LaS;[LaS;Z)V"
+    },
+    "bO a (Lbn;Lbn;I)V": {
+      "owner": "bK",
+      "name": "a",
+      "descriptor": "(Lcv;Lcv;I)V"
+    },
+    "bP a ()LbP;": {
+      "owner": "bD",
+      "name": "a",
+      "descriptor": "()LbD;"
+    },
+    "bR a LbW;": {
+      "owner": "bi",
+      "name": "a",
+      "descriptor": "Lbs;"
+    },
+    "bR bG J": {
+      "owner": "bi",
+      "name": "a",
+      "descriptor": "J"
+    },
+    "bR bw Z": {
+      "owner": "bi",
+      "name": "a",
+      "descriptor": "Z"
+    },
+    "bW c [LbR;": {
+      "owner": "bs",
+      "name": "a",
+      "descriptor": "[Lbi;"
+    },
+    "bW l B": {
+      "owner": "bs",
+      "name": "a",
+      "descriptor": "B"
+    },
+    "bf a [Lbh;": {
+      "owner": "cD",
+      "name": "a",
+      "descriptor": "[Lbq;"
+    },
+    "bh h Ljava/lang/String;": {
+      "owner": "bq",
+      "name": "a",
+      "descriptor": "Ljava/lang/String;"
+    },
+    "bn addElement (Ljava/lang/Object;)V": {
+      "owner": "cv",
+      "name": "addElement",
+      "descriptor": "(Ljava/lang/Object;)V"
+    },
+    "bn elementAt (I)Ljava/lang/Object;": {
+      "owner": "cv",
+      "name": "elementAt",
+      "descriptor": "(I)Ljava/lang/Object;"
+    },
+    "bo hW I": {
+      "owner": "bd",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "bp a Lbp;": {
+      "owner": "A",
+      "name": "a",
+      "descriptor": "LA;"
+    },
+    "bs a Lbt;": {
+      "owner": "cE",
+      "name": "a",
+      "descriptor": "Lbe;"
+    },
+    "bs a [Lbt;": {
+      "owner": "cE",
+      "name": "a",
+      "descriptor": "[Lbe;"
+    },
+    "bt a [[Ljava/lang/String;": {
+      "owner": "be",
+      "name": "a",
+      "descriptor": "[[Ljava/lang/String;"
+    },
+    "cg S S": {
+      "owner": "bl",
+      "name": "a",
+      "descriptor": "S"
+    },
+    "cg dn I": {
+      "owner": "bl",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "cg i [S": {
+      "owner": "bl",
+      "name": "a",
+      "descriptor": "[S"
+    },
+    "cm T S": {
+      "owner": "cG",
+      "name": "a",
+      "descriptor": "S"
+    },
+    "cr a (Lcs;Ljava/lang/String;IIILcr;)V": {
+      "owner": "aJ",
+      "name": "a",
+      "descriptor": "(LaK;Ljava/lang/String;IIILaJ;)V"
+    },
+    "cu a (Ljava/lang/String;)[B": {
+      "owner": "bG",
+      "name": "a",
+      "descriptor": "(Ljava/lang/String;)[B"
+    },
+    "f a (II)V": {
+      "owner": "c",
+      "name": "a",
+      "descriptor": "(II)V"
+    },
+    "f a (IIII)V": {
+      "owner": "c",
+      "name": "a",
+      "descriptor": "(IIII)V"
+    },
+    "f a (Z)V": {
+      "owner": "c",
+      "name": "a",
+      "descriptor": "(Z)V"
+    },
+    "f a LbR;": {
+      "owner": "c",
+      "name": "a",
+      "descriptor": "Lbi;"
+    },
+    "t a (I)LaJ;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(I)LaS;"
+    },
+    "t a (I)Lci;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(I)Lbm;"
+    },
+    "t a LaK;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "LcB;"
+    },
+    "t a Lbo;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "Lbd;"
+    },
+    "t a Lbs;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "LcE;"
+    },
+    "t a Lcg;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "Lbl;"
+    },
+    "t d ()Lt;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "()LaL;"
+    },
+    "t e (I)Z": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(I)Z"
+    },
+    "t f (I)Z": {
+      "owner": "A",
+      "name": "b",
+      "descriptor": "(I)Z"
+    },
+    "aJ dl Z": {
+      "owner": "aS",
+      "name": "a",
+      "descriptor": "Z"
+    },
+    "aJ dm Z": {
+      "owner": "aS",
+      "name": "b",
+      "descriptor": "Z"
+    },
+    "aJ gf I": {
+      "owner": "aS",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "aJ gg I": {
+      "owner": "aS",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "aJ gi I": {
+      "owner": "aS",
+      "name": "f",
+      "descriptor": "I"
+    },
+    "aJ af ()Z": {
+      "owner": "aS",
+      "name": "m",
+      "descriptor": "()Z"
+    },
+    "aJ ag ()Z": {
+      "owner": "aS",
+      "name": "n",
+      "descriptor": "()Z"
+    },
+    "aJ ah ()Z": {
+      "owner": "aS",
+      "name": "o",
+      "descriptor": "()Z"
+    },
+    "aJ y ()I": {
+      "owner": "aS",
+      "name": "a",
+      "descriptor": "()I"
+    },
+    "aK cs I": {
+      "owner": "cB",
+      "name": "g",
+      "descriptor": "I"
+    },
+    "aK go I": {
+      "owner": "cB",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "aK gp I": {
+      "owner": "cB",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "aO a B": {
+      "owner": "aV",
+      "name": "a",
+      "descriptor": "B"
+    },
+    "aO F B": {
+      "owner": "aV",
+      "name": "c",
+      "descriptor": "B"
+    },
+    "aO z S": {
+      "owner": "aV",
+      "name": "a",
+      "descriptor": "S"
+    },
+    "bR cA I": {
+      "owner": "bi",
+      "name": "b",
+      "descriptor": "I"
+    },
+    "bR dk I": {
+      "owner": "bi",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "bR dl I": {
+      "owner": "bi",
+      "name": "e",
+      "descriptor": "I"
+    },
+    "bR iY I": {
+      "owner": "bi",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "bR iZ I": {
+      "owner": "bi",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "bW cx I": {
+      "owner": "bs",
+      "name": "b",
+      "descriptor": "I"
+    },
+    "bW jm I": {
+      "owner": "bs",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "bf hB I": {
+      "owner": "cD",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "bf hE I": {
+      "owner": "cD",
+      "name": "f",
+      "descriptor": "I"
+    },
+    "bf hF I": {
+      "owner": "cD",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "bf hG I": {
+      "owner": "cD",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "bf hH I": {
+      "owner": "cD",
+      "name": "k",
+      "descriptor": "I"
+    },
+    "bf r I": {
+      "owner": "cD",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "bf cQ I": {
+      "owner": "cD",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "bf G S": {
+      "owner": "cD",
+      "name": "b",
+      "descriptor": "S"
+    },
+    "bf dQ Z": {
+      "owner": "cD",
+      "name": "f",
+      "descriptor": "Z"
+    },
+    "bt ij I": {
+      "owner": "be",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "cg A [Ljava/lang/String;": {
+      "owner": "bl",
+      "name": "c",
+      "descriptor": "[Ljava/lang/String;"
+    },
+    "cg y [Ljava/lang/String;": {
+      "owner": "bl",
+      "name": "a",
+      "descriptor": "[Ljava/lang/String;"
+    },
+    "ci h Ljava/lang/String;": {
+      "owner": "bm",
+      "name": "a",
+      "descriptor": "Ljava/lang/String;"
+    },
+    "ci jA I": {
+      "owner": "bm",
+      "name": "d",
+      "descriptor": "I"
+    },
+    "ci jB I": {
+      "owner": "bm",
+      "name": "e",
+      "descriptor": "I"
+    },
+    "ci jy I": {
+      "owner": "bm",
+      "name": "b",
+      "descriptor": "I"
+    },
+    "ci jz I": {
+      "owner": "bm",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "cm T B": {
+      "owner": "cG",
+      "name": "b",
+      "descriptor": "B"
+    },
+    "cm l I": {
+      "owner": "cG",
+      "name": "c",
+      "descriptor": "I"
+    },
+    "cm h (II)I": {
+      "owner": "cG",
+      "name": "c",
+      "descriptor": "(II)I"
+    },
+    "cm n (I)Z": {
+      "owner": "cG",
+      "name": "a",
+      "descriptor": "(I)Z"
+    },
+    "cm p (I)Z": {
+      "owner": "cG",
+      "name": "c",
+      "descriptor": "(I)Z"
+    },
+    "cm q (I)Z": {
+      "owner": "cG",
+      "name": "d",
+      "descriptor": "(I)Z"
+    },
+    "cm t ()V": {
+      "owner": "cG",
+      "name": "i",
+      "descriptor": "()V"
+    },
+    "au B Lbn;": {
+      "owner": "bP",
+      "name": "d",
+      "descriptor": "Lcv;"
+    },
+    "au H Lbn;": {
+      "owner": "bP",
+      "name": "j",
+      "descriptor": "Lcv;"
+    },
+    "au I Lbn;": {
+      "owner": "bP",
+      "name": "k",
+      "descriptor": "Lcv;"
+    },
+    "au J Lbn;": {
+      "owner": "bP",
+      "name": "m",
+      "descriptor": "Lcv;"
+    },
+    "au K Lbn;": {
+      "owner": "bP",
+      "name": "l",
+      "descriptor": "Lcv;"
+    },
+    "t a [LaJ;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "[LaS;"
+    },
+    "t c [LaJ;": {
+      "owner": "aL",
+      "name": "c",
+      "descriptor": "[LaS;"
+    },
+    "t b LbR;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "Lbi;"
+    },
+    "t c Lbf;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "LcD;"
+    },
+    "t g Lbn;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "Lcv;"
+    },
+    "t i Ljava/lang/String;": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "Ljava/lang/String;"
+    },
+    "t aA I": {
+      "owner": "aL",
+      "name": "i",
+      "descriptor": "I"
+    },
+    "t aB I": {
+      "owner": "aL",
+      "name": "j",
+      "descriptor": "I"
+    },
+    "t aF I": {
+      "owner": "aL",
+      "name": "n",
+      "descriptor": "I"
+    },
+    "t aG I": {
+      "owner": "aL",
+      "name": "o",
+      "descriptor": "I"
+    },
+    "t aH I": {
+      "owner": "aL",
+      "name": "p",
+      "descriptor": "I"
+    },
+    "t aI I": {
+      "owner": "aL",
+      "name": "q",
+      "descriptor": "I"
+    },
+    "t aK I": {
+      "owner": "aL",
+      "name": "r",
+      "descriptor": "I"
+    },
+    "t aO I": {
+      "owner": "aL",
+      "name": "t",
+      "descriptor": "I"
+    },
+    "t aP I": {
+      "owner": "aL",
+      "name": "u",
+      "descriptor": "I"
+    },
+    "t aq I": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "I"
+    },
+    "t ar I": {
+      "owner": "aL",
+      "name": "b",
+      "descriptor": "I"
+    },
+    "t az I": {
+      "owner": "aL",
+      "name": "h",
+      "descriptor": "I"
+    },
+    "t br I": {
+      "owner": "aL",
+      "name": "X",
+      "descriptor": "I"
+    },
+    "t bC I": {
+      "owner": "aL",
+      "name": "ag",
+      "descriptor": "I"
+    },
+    "t aB Z": {
+      "owner": "aL",
+      "name": "N",
+      "descriptor": "Z"
+    },
+    "t aK Z": {
+      "owner": "aL",
+      "name": "J",
+      "descriptor": "Z"
+    },
+    "t aM Z": {
+      "owner": "aL",
+      "name": "S",
+      "descriptor": "Z"
+    },
+    "t aQ Z": {
+      "owner": "aL",
+      "name": "C",
+      "descriptor": "Z"
+    },
+    "t aR Z": {
+      "owner": "aL",
+      "name": "D",
+      "descriptor": "Z"
+    },
+    "t aS Z": {
+      "owner": "aL",
+      "name": "U",
+      "descriptor": "Z"
+    },
+    "t aT Z": {
+      "owner": "aL",
+      "name": "V",
+      "descriptor": "Z"
+    },
+    "t ae Z": {
+      "owner": "aL",
+      "name": "b",
+      "descriptor": "Z"
+    },
+    "t at Z": {
+      "owner": "aL",
+      "name": "m",
+      "descriptor": "Z"
+    },
+    "t d (II)Z": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(II)Z"
+    },
+    "t e (II)Z": {
+      "owner": "aL",
+      "name": "b",
+      "descriptor": "(II)Z"
+    },
+    "t e (Lt;)Z": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(LaL;)Z"
+    },
+    "t i (I)I": {
+      "owner": "aL",
+      "name": "a",
+      "descriptor": "(I)I"
+    },
+    "t v ()Z": {
+      "owner": "aL",
+      "name": "f",
+      "descriptor": "()Z"
+    },
+    "t t ()I": {
+      "owner": "A",
+      "name": "a",
+      "descriptor": "()I"
+    },
+    "f b (I)V": {
+      "owner": "c",
+      "name": "c",
+      "descriptor": "(I)V"
+    },
+    "f d (I)V": {
+      "owner": "c",
+      "name": "d",
+      "descriptor": "(I)V"
+    },
+    "f a ()Z": {
+      "owner": "c",
+      "name": "a",
+      "descriptor": "()Z"
+    },
+    "f <init> ()V": {
+      "owner": "c",
+      "name": "<init>",
+      "descriptor": "()V"
+    },
+    "f u ()V": {
+      "owner": "c",
+      "name": "g",
+      "descriptor": "()V"
+    },
+    "f a (J)V": {
+      "owner": "pbe/legacy/Bridge",
+      "name": "sleep",
+      "descriptor": "(J)V"
+    },
+    "f l I": {
+      "owner": "c",
+      "name": "b",
+      "descriptor": "I"
+    },
+    "bE v (I)I": {
+      "owner": "cx",
+      "name": "e",
+      "descriptor": "(I)I"
+    },
+    "cu a (Ljava/lang/String;[B)V": {
+      "owner": "bG",
+      "name": "a",
+      "descriptor": "(Ljava/lang/String;[B)V"
+    },
+    "bp dZ Z": {
+      "owner": "A",
+      "name": "c",
+      "descriptor": "Z"
+    },
+    "a a (Ljava/lang/String;)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "debug",
+      "descriptor": "(Ljava/lang/String;)V",
+      "static": true
+    },
+    "Q aG ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "reconnect",
+      "descriptor": "(Ljava/lang/Object;)V",
+      "static": true
+    },
+    "bP gu ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "reconnect",
+      "descriptor": "(Ljava/lang/Object;)V",
+      "static": true
+    },
+    "bp fo ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "daily",
+      "descriptor": "(Ljava/lang/Object;)V",
+      "static": true
+    },
+    "bp fp ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "hunt",
+      "descriptor": "(Ljava/lang/Object;)V",
+      "static": true
+    },
+    "bp s ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "stop",
+      "descriptor": "()V",
+      "static": true
+    },
+    "f a (ZZZZ)I": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "attackMask",
+      "descriptor": "(Ljava/lang/Object;ZZZZ)I",
+      "static": true
+    },
+    "f w ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "returnHome",
+      "descriptor": "()V",
+      "static": true
+    },
+    "f x ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "returnHomeOutsideVillage",
+      "descriptor": "()V",
+      "static": true
+    },
+    "ch ao ()Z": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "dailyDone",
+      "descriptor": "()Z",
+      "static": true
+    },
+    "ch gI ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "resetDaily",
+      "descriptor": "()V",
+      "static": true
+    },
+    "au t (Ljava/lang/String;)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "notice",
+      "descriptor": "(Ljava/lang/String;)V",
+      "static": true
+    },
+    "L f (II)Z": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitSkill",
+      "descriptor": "(II)Z",
+      "static": true
+    },
+    "L z ()Z": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitUpgrade",
+      "descriptor": "()Z",
+      "static": true
+    },
+    "L Q ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitUse",
+      "descriptor": "()V",
+      "static": true
+    },
+    "L ad ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitUnequip",
+      "descriptor": "()V",
+      "static": true
+    },
+    "L as ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitNpc",
+      "descriptor": "()V",
+      "static": true
+    },
+    "L av ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitStone",
+      "descriptor": "()V",
+      "static": true
+    },
+    "L t ()V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "waitShop",
+      "descriptor": "()V",
+      "static": true
+    },
+    "N e ()Z": {
+      "owner": "t",
+      "name": "a",
+      "descriptor": "()Z"
+    },
+    "bj a Lbj;": {
+      "owner": "a",
+      "name": "a",
+      "descriptor": "La;"
+    },
+    "bj b Las;": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "screen",
+      "descriptor": "(Ljava/lang/Object;)Ljava/lang/Object;",
+      "static": true
+    },
+    "cd p (I)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "keyPress",
+      "descriptor": "(Ljava/lang/Object;I)V",
+      "static": true
+    },
+    "cd q (I)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "keyRelease",
+      "descriptor": "(Ljava/lang/Object;I)V",
+      "static": true
+    },
+    "cr l Lcr;": {
+      "owner": "aJ",
+      "name": "l",
+      "descriptor": "LaJ;"
+    },
+    "cr m Lcr;": {
+      "owner": "aJ",
+      "name": "m",
+      "descriptor": "LaJ;"
+    },
+    "cr n Lcr;": {
+      "owner": "aJ",
+      "name": "n",
+      "descriptor": "LaJ;"
+    },
+    "au D [LaJ;": {
+      "owner": "bP",
+      "name": "y",
+      "descriptor": "[LaS;"
+    },
+    "au E [LaJ;": {
+      "owner": "bP",
+      "name": "z",
+      "descriptor": "[LaS;"
+    },
+    "au c LaJ;": {
+      "owner": "bP",
+      "name": "a",
+      "descriptor": "LaS;"
+    },
+    "au H [I": {
+      "owner": "bP",
+      "name": "a",
+      "descriptor": "[I"
+    },
+    "au I [I": {
+      "owner": "bP",
+      "name": "b",
+      "descriptor": "[I"
+    },
+    "au J [I": {
+      "owner": "bP",
+      "name": "c",
+      "descriptor": "[I"
+    },
+    "au K [I": {
+      "owner": "bP",
+      "name": "d",
+      "descriptor": "[I"
+    },
+    "au L [I": {
+      "owner": "bP",
+      "name": "e",
+      "descriptor": "[I"
+    },
+    "au M [I": {
+      "owner": "bP",
+      "name": "f",
+      "descriptor": "[I"
+    },
+    "au N [I": {
+      "owner": "bP",
+      "name": "g",
+      "descriptor": "[I"
+    },
+    "au O [I": {
+      "owner": "bP",
+      "name": "h",
+      "descriptor": "[I"
+    },
+    "au a ()B": {
+      "owner": "bP",
+      "name": "a",
+      "descriptor": "()B"
+    },
+    "au b ()B": {
+      "owner": "bP",
+      "name": "b",
+      "descriptor": "()B"
+    },
+    "au a (I)Lbs;": {
+      "owner": "bP",
+      "name": "b",
+      "descriptor": "(I)LcE;"
+    },
+    "au z (I)V": {
+      "owner": "bP",
+      "name": "e",
+      "descriptor": "(I)V"
+    },
+    "au K ()Z": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "forgeOpen",
+      "descriptor": "()Z",
+      "static": true
+    },
+    "au fR I": {
+      "owner": "Auto50Task",
+      "name": "npcMenuIndex",
+      "descriptor": "I"
+    },
+    "bp bb J": {
+      "owner": "Auto50Task",
+      "name": "reconnectAt",
+      "descriptor": "J"
+    },
+    "f f Z": {
+      "owner": "Auto50Task",
+      "name": "cloneMode",
+      "descriptor": "Z"
+    },
+    "bO B (Ljava/lang/String;)V": {
+      "owner": "bK",
+      "name": "e",
+      "descriptor": "(Ljava/lang/String;)V"
+    },
+    "bO F (I)V": {
+      "owner": "bK",
+      "name": "b",
+      "descriptor": "(I)V"
+    },
+    "bO I (I)V": {
+      "owner": "bK",
+      "name": "e",
+      "descriptor": "(I)V"
+    },
+    "bO J (I)V": {
+      "owner": "bK",
+      "name": "f",
+      "descriptor": "(I)V"
+    },
+    "bO L (I)V": {
+      "owner": "bK",
+      "name": "h",
+      "descriptor": "(I)V"
+    },
+    "bO U (I)V": {
+      "owner": "bK",
+      "name": "q",
+      "descriptor": "(I)V"
+    },
+    "bO b ([LaJ;)V": {
+      "owner": "bK",
+      "name": "b",
+      "descriptor": "([LaS;)V"
+    },
+    "bO c (III)V": {
+      "owner": "bK",
+      "name": "a",
+      "descriptor": "(III)V"
+    },
+    "bO gc ()V": {
+      "owner": "bK",
+      "name": "s",
+      "descriptor": "()V"
+    },
+    "bO r (II)V": {
+      "owner": "bK",
+      "name": "e",
+      "descriptor": "(II)V"
+    },
+    "bO s (II)V": {
+      "owner": "bK",
+      "name": "f",
+      "descriptor": "(II)V"
+    },
+    "bO t (II)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "sell",
+      "descriptor": "(Ljava/lang/Object;II)V",
+      "static": true
+    },
+    "bO x (II)V": {
+      "owner": "bK",
+      "name": "k",
+      "descriptor": "(II)V"
+    },
+    "bO d (III)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "buyShop9",
+      "descriptor": "(Ljava/lang/Object;III)V",
+      "static": true
+    },
+    "bO v (II)V": {
+      "owner": "pbe/legacy/Auto50Bridge",
+      "name": "npcOption",
+      "descriptor": "(Ljava/lang/Object;II)V",
+      "static": true
+    },
+    "bn <init> ()V": {
+      "owner": "cv",
+      "name": "<init>",
+      "descriptor": "()V"
+    }
+  }
+}

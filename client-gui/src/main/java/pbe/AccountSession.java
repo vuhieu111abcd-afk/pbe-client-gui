@@ -53,6 +53,9 @@ public final class AccountSession implements AutoCloseable {
     private char[] password = new char[0];
     private ScheduledFuture<?> retry;
     private boolean closed;
+    private boolean resumeAuto50;
+    private long lastAuto50Reconnect;
+    private String auto50Character="";
     public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate) {
         this(profile,scheduler,loginGate,null);
     }
@@ -84,6 +87,7 @@ public final class AccountSession implements AutoCloseable {
         if (closed || active()) throw new IllegalStateException("Phiên đang hoạt động");
         if (profile.username().isBlank() || secret.length == 0) throw new IllegalArgumentException("Nhập tài khoản và mật khẩu");
         Arrays.fill(password, '\0'); password = secret.clone(); attempts = 0;
+        resumeAuto50=false;auto50Character="";lastAuto50Reconnect=0;
         start(delayMillis);
     }
     private synchronized void start() { start(0); }
@@ -121,6 +125,7 @@ public final class AccountSession implements AutoCloseable {
                         message -> log.event(c.generation,message),
                         message -> { synchronized(this){if(current(c))fail(c,message,false);} });
                     engine = c.legacy;
+                    engine.auto50Reconnect(()->scheduler.execute(()->restartAuto50(c)),resumeAuto50);
                 }
                 try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(20,TimeUnit.SECONDS); }
                 catch(ExecutionException|TimeoutException e){throw new IOException("Không khởi tạo được logic client",e);}
@@ -255,6 +260,9 @@ public final class AccountSession implements AutoCloseable {
     }
     private void fail(Run c, String reason, boolean recoverable) {
         if (!current(c)) return;
+        resumeAuto50=recoverable&&profile.character().equals(c.profile.character())
+            &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()));
+        if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
             && profile.port() == c.profile.port() && profile.serverId() == c.profile.serverId();
@@ -269,12 +277,25 @@ public final class AccountSession implements AutoCloseable {
         } else setState(State.ATTENTION, reason);
     }
     public synchronized void disconnect() {
+        resumeAuto50=false;
         if (retry != null) retry.cancel(false);
         if (run != null) stopRun(run);
         Arrays.fill(password, '\0'); password = new char[0];
         setState(State.OFFLINE, "Đã ngắt; dữ liệu hiển thị là lần nhận cuối");
     }
     @Override public synchronized void close() { disconnect(); closed = true; }
+
+    private synchronized void restartAuto50(Run c) {
+        if(!current(c)||c.legacy==null||!c.legacy.auto50Running())return;
+        boolean sameIdentity=profile.username().equals(c.profile.username())&&profile.host().equals(c.profile.host())
+            &&profile.port()==c.profile.port()&&profile.serverId()==c.profile.serverId()&&profile.character().equals(c.profile.character());
+        if(!sameIdentity||password.length==0){fail(c,"Auto50: thông tin tài khoản đã đổi, cần đăng nhập lại",false);return;}
+        long now=System.currentTimeMillis();
+        if(now-lastAuto50Reconnect<60000){fail(c,"Auto50 yêu cầu đăng nhập lại quá nhanh; dừng để kiểm tra cộng điểm",false);return;}
+        lastAuto50Reconnect=now;resumeAuto50=true;auto50Character=c.game.name;stopRun(c);
+        setState(State.RETRY_WAIT,"Auto50: đăng nhập lại để đồng bộ điểm");
+        retry=scheduler.schedule(()->{synchronized(this){if(!closed&&run==c&&state==State.RETRY_WAIT)start();}},3,TimeUnit.SECONDS);
+    }
 
     private void receive(Run c, Protocol.Packet packet) throws IOException {
         DataInputStream in = packet.reader();
@@ -306,8 +327,9 @@ public final class AccountSession implements AutoCloseable {
         } else if (cmd == -28 && sub == -126) {
             g.readCharacters(in); releasePermit(c);
             setState(State.CHARACTERS, g.characters.isEmpty() ? "Chưa có nhân vật" : "Chọn nhân vật để vào game");
-            if (!c.profile.character().isEmpty() && g.characters.stream().anyMatch(ch -> ch.name().equals(c.profile.character())))
-                selectCharacter(c.generation, c.profile.character());
+            String preferred=resumeAuto50&&!auto50Character.isEmpty()?auto50Character:c.profile.character();
+            if (!preferred.isEmpty() && g.characters.stream().anyMatch(ch -> ch.name().equals(preferred)))
+                selectCharacter(c.generation, preferred);
         } else if (cmd == -30 && sub == -127) {
             g.readMe(in); onlineIfReady(c);
         } else if (cmd == -18) {
@@ -375,7 +397,7 @@ public final class AccountSession implements AutoCloseable {
     private void onlineIfReady(Run c) {
         if (c.game.characterReady && c.game.mapReady) {
             releasePermit(c); setState(State.ONLINE, "Đã vào " + c.game.name);
-            if(c.legacy!=null)c.legacy.online();
+            if(c.legacy!=null){c.legacy.online();resumeAuto50=false;}
         }
     }
     private Run require(long expected, State required) {
