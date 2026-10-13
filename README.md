@@ -1,12 +1,12 @@
-# PBE Client GUI
+# PBE Client Manager
 
-GUI Java Swing để quản lý nhiều tài khoản PBE, mỗi tài khoản có kết nối, trạng thái và cài đặt riêng. Có menu/lệnh từ client gốc, chạy auto không dựng đồ họa game. Mặc định không ghi log opcode; thêm `debug` khi mở để chẩn đoán.
+Quản lý nhiều tài khoản PBE trong một tiến trình, mỗi tài khoản có kết nối, trạng thái và cài đặt riêng. Nhánh `headless` chạy giao diện dòng lệnh để tiết kiệm RAM trên VPS; có thể bật Swing GUI với `--gui`. Không dựng đồ họa game. Mặc định không ghi log opcode; thêm `debug` khi mở để chẩn đoán.
 
 Repository gồm mã GUI trong `client-gui/` và `PBE72_X1.jar` cần thiết để build. Không cần source server, Maven hoặc CFR. Bản build, mật khẩu và cấu hình tài khoản cá nhân không nằm trong Git.
 
-## Chạy trên VPS Ubuntu/Debian có desktop
+## Cài đặt trên VPS Ubuntu/Debian
 
-Thực hiện trong Terminal của phiên desktop/Remote Desktop trên VPS. Cần Git, Python 3 và **JDK 17 trở lên có hỗ trợ desktop**; bản hiện tại đã kiểm thử bằng JDK 17 trên macOS. Không dùng gói Java chỉ có headless cho cửa sổ Swing.
+Headless CLI chạy trong phiên SSH/terminal, không cần desktop hay X11. Build cần Git, Python 3 và JDK 17 trở lên. Nếu muốn bật Swing GUI, VPS cần có desktop và `DISPLAY` hợp lệ.
 
 Ubuntu 22.04/24.04 hoặc Debian 12:
 
@@ -20,37 +20,77 @@ Debian 13 có thể cài `default-jdk` thay `openjdk-17-jdk` (mặc định Java
 Clone repo private bằng tài khoản GitHub có quyền truy cập:
 
 ```sh
-git clone https://github.com/vuhieu111abcd-afk/pbe-client-gui.git
+git clone --branch headless https://github.com/vuhieu111abcd-afk/pbe-client-gui.git
 cd pbe-client-gui/client-gui
 sh build.sh
+./run-headless.sh
+```
+
+Repo private cần GitHub CLI đã đăng nhập hoặc SSH key. Dùng SSH: `git clone --branch headless git@github.com:vuhieu111abcd-afk/pbe-client-gui.git`. Tránh đặt token trong URL, history lệnh, file được commit, hoặc đối số mật khẩu.
+
+## Dùng CLI
+
+```sh
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 ```
 
-GitHub yêu cầu xác thực Git bằng SSH key, GitHub CLI hoặc token khi clone private; mật khẩu đăng nhập website GitHub không dùng thay token cho Git HTTPS. Không đặt token vào URL clone hay ghi vào repo. Nếu SSH đã được thiết lập, dùng `git clone git@github.com:vuhieu111abcd-afk/pbe-client-gui.git`.
+Sau build, chạy chỉ cần Java. `./run-headless.sh` bật Java không đồ họa, `SerialGC`, và heap ban đầu 16 MB. JAR chạy trực tiếp cũng mặc định vào CLI.
 
-Mở chế độ debug:
+Thêm tài khoản rồi đăng nhập. Bỏ qua mật khẩu ở lệnh `\add`: khi đăng nhập CLI sẽ hỏi mật khẩu trong terminal; terminal hỗ trợ `Console.readPassword` sẽ không hiện ký tự khi nhập.
 
-```sh
-java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar debug
+```text
+\add Acc1 username1
+\login 0
 ```
 
-Sau build, chạy app chỉ cần Java; Python chỉ dùng trong bước build. File `.app` đóng gói trên Mac không dùng trên Linux. Nếu gặp `No X11 DISPLAY`/`HeadlessException`, hãy mở từ Terminal trong phiên desktop đang hoạt động; app hiện chưa có chế độ chạy nền hoàn toàn không giao diện.
+CLI chọn tài khoản đầu tiên khi khởi động, nhưng không tự đăng nhập. Chọn nhân vật bằng số trong danh sách, ví dụ `0`. Với nhiều tài khoản, `\acc` liệt kê, `\select 1` đổi tài khoản, `\login 1` đăng nhập tài khoản 1, hoặc `\login all` lần lượt đăng nhập tài khoản chưa kết nối. `\status 1` xem trạng thái tài khoản 1. CLI không lưu mật khẩu vào hồ sơ; nhập mật khẩu khi được hỏi.
 
-Để thoát Terminal mà giữ app chạy trong phiên desktop, từ thư mục `client-gui`:
+Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
+
+| Lệnh | Công dụng |
+|---|---|
+| `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Liệt kê, chọn và thêm tài khoản |
+| `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
+| `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
+| `\menu`, `\nst`, `\tasks` | Mở menu chính, NST hoặc auto |
+| `\choose <số>`, `\form`, `\set t0 <giá trị>`, `\save`, `\cancel` | Chọn menu, chỉnh và lưu form |
+| `\chat map <nội dung>`, `\chat pm <tên> <nội dung>` | Chat map hoặc chat riêng |
+| Lệnh gốc như `ts`, `hd`, `cd`, `ky`, `p` | Gửi lệnh client; `\cmd <lệnh>` cũng dùng được |
+| `\exit` | Đóng CLI và ngắt các phiên |
+
+Khi đang ở menu hoặc màn chọn nhân vật, gõ số trực tiếp để chọn. Đổi tài khoản đang điều khiển bằng `\select <tên/số>`.
+
+## Giữ CLI chạy sau khi rời VPS
+
+Mở CLI trong `tmux` để giữ tiến trình và terminal khi SSH/Remote Desktop ngắt:
 
 ```sh
-mkdir -p "$HOME/.pbe-client"
-nohup java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar > "$HOME/.pbe-client/launcher.log" 2>&1 < /dev/null &
+sudo apt install -y tmux
+tmux new -s pbe
+cd ~/pbe-client-gui/client-gui
+./run-headless.sh
 ```
 
-Đóng cửa sổ Remote Desktop chỉ giữ app chạy nếu máy chủ giữ nguyên phiên desktop. Đăng xuất desktop hoặc khởi động lại VPS có thể dừng app. Chưa có tự khởi động lại và tự đăng nhập toàn bộ tài khoản sau reboot.
+Tách phiên tmux bằng `Ctrl+B`, rồi `D`; kết nối lại bằng `tmux attach -t pbe`. Thoát êm bằng `\exit` trong CLI. Đăng xuất hoặc reboot VPS sẽ dừng chương trình; hiện chưa có tự khởi chạy lại hay tự đăng nhập sau reboot.
+
+## Bật Swing GUI hoặc debug
+
+Trong phiên desktop có `DISPLAY`, bật GUI:
+
+```sh
+./run.command --gui
+# Hoặc:
+java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar --gui
+```
+
+Debug CLI: `./run-headless.sh debug`. Debug GUI: `./run.command --gui debug`. Debug bật thông tin chẩn đoán của client; hạn chế chia sẻ log có thông tin tài khoản.
 
 ## Cập nhật
 
 Đóng app trước khi thay bản build. Trong thư mục repo:
 
 ```sh
-git pull --ff-only
+git pull --ff-only origin headless
 cd client-gui
 sh build.sh
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
