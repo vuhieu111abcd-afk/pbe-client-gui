@@ -7,7 +7,6 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.*;
-import java.util.function.Consumer;
 
 /**
  * Headless CLI Console for PBE Client Manager.
@@ -23,23 +22,37 @@ public final class HeadlessCli {
     private volatile AccountSession selected;
     private volatile boolean running = true;
 
-    // Track revisions to automatically show menus as they change
+    // Per-account tracking for asynchronous events, notices, and menu popups
+    private final Map<UUID, AccountSession.State> lastStates = new ConcurrentHashMap<>();
+    private final Map<UUID, String> lastNotices = new ConcurrentHashMap<>();
+    private final Map<UUID, Boolean> everOnline = new ConcurrentHashMap<>();
     private volatile long lastScreenRevision = -1;
     private volatile long lastMenuRevision = -1;
-    private volatile AccountSession.State lastState = null;
-    private volatile String lastNotice = "";
 
     public HeadlessCli(SessionManager manager, ProfileStore store, Path root) {
+        this(manager, store, root, System.out);
+    }
+
+    public HeadlessCli(SessionManager manager, ProfileStore store, Path root, PrintStream out) {
         this.manager = manager;
         this.store = store;
         this.root = root;
         this.reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
-        this.out = System.out;
+        this.out = out;
+        for (AccountSession s : manager.all()) {
+            lastStates.put(s.profile().id(), s.state());
+        }
     }
 
     public static void start(String[] args) throws Exception {
         System.setProperty("java.awt.headless", "true");
         boolean debug = Arrays.stream(args).anyMatch(a -> a.equals("debug") || a.equals("--debug"));
+        PrintStream terminalOut = System.out;
+        if (!debug) {
+            // Silence noisy System.out debug prints from original J2ME bytecode (e.g. GET UPDATE_ITEM)
+            System.setOut(new PrintStream(OutputStream.nullOutputStream(), false, StandardCharsets.UTF_8));
+        }
+
         Path root = Path.of(System.getProperty("pbe.data", Path.of(System.getProperty("user.home"), ".pbe-client").toString()));
         ProfileStore store = new ProfileStore(root);
         SessionManager manager = new SessionManager(root, debug);
@@ -49,7 +62,7 @@ public final class HeadlessCli {
             try { manager.close(); } catch (Exception ignored) {}
         }));
 
-        HeadlessCli cli = new HeadlessCli(manager, store, root);
+        HeadlessCli cli = new HeadlessCli(manager, store, root, terminalOut);
         cli.run();
     }
 
@@ -58,11 +71,13 @@ public final class HeadlessCli {
         List<AccountSession> all = manager.all();
         if (!all.isEmpty()) {
             selected = all.get(0);
-            out.printf("Tự động chọn tài khoản đầu tiên: %s%n", selected.profile().label());
+            out.printf("Đang có %d tài khoản. Tự động chọn: [0] %s (%s)%n",
+                all.size(), selected.profile().label(), selected.profile().username());
+            handleAccountsList();
         } else {
-            out.println("Chưa có tài khoản nào. Dùng '\\add <tên> <user>' để thêm tài khoản.");
+            out.println("Chưa có tài khoản nào. Dùng '\\add <tên> <user> [pass]' để thêm tài khoản.");
         }
-        out.println("Gõ '\\help' để xem danh sách lệnh, '\\status' để xem tổng quan.");
+        out.println("Gõ '\\help' xem danh sách lệnh, '\\login <tên/số>' để đăng nhập, '\\status' để xem tổng quan.");
         out.println();
 
         // Background monitor for asynchronous events, notices, and menu popups
@@ -98,11 +113,16 @@ public final class HeadlessCli {
     }
 
     private String getPrompt() {
-        if (selected == null) {
+        AccountSession cur = selected;
+        if (cur == null) {
             return "[PBE: Chưa chọn]> ";
         }
-        Profile p = selected.profile();
-        AccountSession.State state = selected.state();
+        AccountSession.Snapshot snap = cur.snapshot();
+        Profile p = snap.profile();
+        AccountSession.State state = snap.state();
+        if (state == AccountSession.State.ONLINE && !snap.game().name().isEmpty()) {
+            return String.format("[PBE: %s · %s (ONLINE)]> ", p.label(), snap.game().name());
+        }
         return String.format("[PBE: %s (%s)]> ", p.label(), state.name());
     }
 
@@ -118,63 +138,108 @@ public final class HeadlessCli {
     private void watchLoop() {
         while (running) {
             try {
-                Thread.sleep(300);
-                AccountSession current = selected;
-                if (current == null) continue;
+                Thread.sleep(250);
+                boolean reprintPrompt = false;
 
-                AccountSession.Snapshot snap = current.snapshot();
-                // Check state change
-                if (snap.state() != lastState) {
-                    AccountSession.State old = lastState;
-                    lastState = snap.state();
-                    if (old != null) {
-                        out.printf("%n[THÔNG BÁO] %s đổi trạng thái: %s (%s)%n%s",
-                            snap.profile().label(), snap.state().label, snap.status(), getPrompt());
-                        out.flush();
-                        if (snap.state() == AccountSession.State.CHARACTERS) {
-                            printCharacterSelection(snap);
-                            out.print(getPrompt());
-                            out.flush();
-                        }
-                    }
-                }
+                // 1. Check state changes and notices across ALL sessions
+                for (AccountSession session : manager.all()) {
+                    UUID id = session.profile().id();
+                    AccountSession.Snapshot snap = session.snapshot();
+                    AccountSession.State prevState = lastStates.get(id);
 
-                // Check server notice
-                if (!snap.game().notice().isEmpty() && !snap.game().notice().equals(lastNotice)) {
-                    lastNotice = snap.game().notice();
-                    out.printf("%n[SERVER NOTICE] %s%n%s", lastNotice, getPrompt());
-                    out.flush();
-                }
-
-                // Check server NPC menu popup
-                if (snap.game().menuRevision() != lastMenuRevision) {
-                    lastMenuRevision = snap.game().menuRevision();
-                    if (!snap.game().menu().isEmpty()) {
-                        out.println();
-                        printNpcMenu(snap.game());
-                        out.print(getPrompt());
-                        out.flush();
-                    }
-                }
-
-                // Check legacy engine screen / menu popup
-                LegacyEngine engine = current.legacy();
-                if (engine != null && engine.ready()) {
-                    LegacyEngine.Screen s = engine.screen();
-                    if (s != null && s.revision() != lastScreenRevision) {
-                        lastScreenRevision = s.revision();
-                        if (hasDisplayableContent(s)) {
+                    if (prevState != snap.state()) {
+                        lastStates.put(id, snap.state());
+                        if (prevState != null) {
                             out.println();
-                            printScreen(s);
-                            out.print(getPrompt());
-                            out.flush();
+                            printStateTransition(session, snap);
+                            reprintPrompt = true;
                         }
                     }
+
+                    String notice = snap.game().notice();
+                    String prevNotice = lastNotices.getOrDefault(id, "");
+                    if (!notice.isEmpty() && !notice.equals(prevNotice)) {
+                        lastNotices.put(id, notice);
+                        out.printf("%n[SERVER · %s] %s%n", snap.profile().label(), notice);
+                        reprintPrompt = true;
+                    }
+                }
+
+                // 2. Check active menus/forms for the currently selected session
+                AccountSession current = selected;
+                if (current != null) {
+                    AccountSession.Snapshot snap = current.snapshot();
+
+                    // Server NPC menu popup
+                    if (snap.game().menuRevision() != lastMenuRevision) {
+                        lastMenuRevision = snap.game().menuRevision();
+                        if (!snap.game().menu().isEmpty()) {
+                            out.println();
+                            printNpcMenu(snap.game(), out);
+                            reprintPrompt = true;
+                        }
+                    }
+
+                    // Legacy client menu / form popup (only when ONLINE)
+                    LegacyEngine engine = current.legacy();
+                    if (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready()) {
+                        LegacyEngine.Screen s = engine.screen();
+                        if (s != null && s.revision() != lastScreenRevision) {
+                            lastScreenRevision = s.revision();
+                            if (hasDisplayableContent(s)) {
+                                out.println();
+                                printScreen(s, out);
+                                reprintPrompt = true;
+                            }
+                        }
+                    }
+                }
+
+                if (reprintPrompt && running) {
+                    out.print(getPrompt());
+                    out.flush();
                 }
             } catch (InterruptedException e) {
                 Thread.currentThread().interrupt();
                 break;
             } catch (Exception ignored) {}
+        }
+    }
+
+    private void printStateTransition(AccountSession session, AccountSession.Snapshot snap) {
+        Profile p = snap.profile();
+        AccountSession.State st = snap.state();
+        switch (st) {
+            case SYNCING -> out.printf("⏳ [%s (%s)] Đang đồng bộ dữ liệu server (data/map/skill/item)...%n", p.label(), p.username());
+            case CHARACTERS -> {
+                out.printf("✅ [%s (%s)] Đã tải xong dữ liệu! Vui lòng chọn nhân vật:%n", p.label(), p.username());
+                printCharacterSelection(snap);
+            }
+            case ENTERING -> out.printf("⏳ [%s (%s)] %s...%n", p.label(), p.username(), snap.status());
+            case ONLINE -> {
+                everOnline.put(p.id(), true);
+                LegacyEngine engine = session.legacy();
+                if (engine != null && engine.screen() != null && session == selected) {
+                    // Sync initial root menu revision so it only pops up when user invokes \menu or a command
+                    lastScreenRevision = engine.screen().revision();
+                }
+                GameState.View g = snap.game();
+                out.printf("🎉 [ONLINE] %s (%s) đã vào nhân vật '%s' | Map: %s (Khu %d) | HP: %d/%d | MP: %d/%d%n",
+                    p.label(), p.username(), g.name(),
+                    g.map().isEmpty() ? "—" : g.map(), g.zone(),
+                    g.hp(), g.maxHp(), g.mp(), g.maxMp());
+                out.println("👉 Gõ '\\status' để xem chi tiết, '\\menu' / '\\nst' / '\\tasks' để mở menu, hoặc gõ lệnh (ts, hd, cd, ky, p...).");
+            }
+            case ATTENTION -> {
+                out.printf("❌ [CẦN XỬ LÝ] %s (%s): %s%n", p.label(), p.username(), snap.status());
+                if (!Boolean.TRUE.equals(everOnline.get(p.id()))) {
+                    // Clear cached password if login failed before ever reaching ONLINE so user can re-enter password
+                    secrets.remove(p.id());
+                }
+            }
+            case RETRY_WAIT -> out.printf("🔄 [%s (%s)] %s%n", p.label(), p.username(), snap.status());
+            case OFFLINE -> out.printf("🔌 [%s (%s)] Đã ngắt kết nối.%n", p.label(), p.username());
+            default -> out.printf("ℹ️ [%s (%s)] %s: %s%n", p.label(), p.username(), st.label, snap.status());
         }
     }
 
@@ -187,25 +252,26 @@ public final class HeadlessCli {
 
     private void handleInput(String raw) {
         String input = raw.strip();
-        if (input.startsWith("\\") || input.startsWith("/")) {
+        boolean hadPrefix = input.startsWith("\\") || input.startsWith("/");
+        if (hadPrefix) {
             input = input.substring(1).strip();
+        }
+
+        // Smart handling when user enters a plain number (0, 1, 2, ...)
+        if (!hadPrefix && raw.matches("^\\d+$")) {
+            handleNumericShortcut(raw);
+            return;
         }
 
         String[] parts = input.split("\\s+", 2);
         String cmd = parts[0].toLowerCase(Locale.ROOT);
         String args = parts.length > 1 ? parts[1].strip() : "";
 
-        // Check if user entered a direct number for choosing active menu option
-        if (raw.matches("^\\d+$")) {
-            handleChoose(raw);
-            return;
-        }
-
         switch (cmd) {
             case "help", "h", "?" -> handleHelp();
             case "status", "stat", "st" -> handleStatus(args);
             case "acc", "accounts", "list", "ls" -> handleAccountsList();
-            case "select", "use", "sel" -> handleSelectAccount(args);
+            case "select", "sel" -> handleSelectAccount(args);
             case "add" -> handleAddAccount(args);
             case "del", "delete", "remove" -> handleDeleteAccount(args);
             case "login" -> handleLogin(args);
@@ -223,7 +289,7 @@ public final class HeadlessCli {
             case "cancel", "back" -> handleCancelForm();
             case "npc" -> handleNpc(args);
             case "bag", "inv", "inventory" -> handleBag();
-            case "useitem", "item" -> handleUseItem(args);
+            case "use", "useitem", "item" -> handleUseItem(args);
             case "skills", "skill" -> handleSkills();
             case "zone", "khu" -> handleZone(args);
             case "chat" -> handleChat(args);
@@ -233,14 +299,56 @@ public final class HeadlessCli {
                 out.println("Thoát chương trình...");
             }
             default -> {
-                // Check if it's a known original game command (ts, p, hd, cd, ky, etc.)
-                if (isGameCommand(cmd)) {
-                    handleGameCommand(raw);
+                // If an input dialog is currently waiting for a value, or if it's a known original game command
+                if (!hadPrefix && isInputPromptActive()) {
+                    handleChoose("0 " + raw);
+                } else if (isGameCommand(cmd)) {
+                    handleGameCommand(input);
                 } else {
                     out.printf("Lệnh không rõ: '%s'. Gõ '\\help' để xem danh sách lệnh.%n", raw);
                 }
             }
         }
+    }
+
+    private boolean isInputPromptActive() {
+        if (selected == null || selected.state() != AccountSession.State.ONLINE) return false;
+        LegacyEngine engine = selected.legacy();
+        if (engine == null || !engine.ready()) return false;
+        LegacyEngine.Screen s = engine.screen();
+        return s != null && s.inputOwner() != null;
+    }
+
+    private void handleNumericShortcut(String numberStr) {
+        if (selected != null) {
+            AccountSession.State st = selected.state();
+            if (st == AccountSession.State.CHARACTERS) {
+                handleSelectCharacter(numberStr);
+                return;
+            }
+            if (st == AccountSession.State.ONLINE) {
+                // If an input prompt is active (e.g. KC Nhặt), typing a number submits that number as input!
+                if (isInputPromptActive()) {
+                    handleChoose("0 " + numberStr);
+                } else {
+                    handleChoose(numberStr);
+                }
+                return;
+            }
+        }
+
+        // When OFFLINE / not in character or menu selection, treat number as selecting account index
+        List<AccountSession> all = manager.all();
+        try {
+            int idx = Integer.parseInt(numberStr);
+            if (idx >= 0 && idx < all.size()) {
+                handleSelectAccount(numberStr);
+                out.println("👉 Gõ '\\login' để đăng nhập tài khoản này.");
+                return;
+            }
+        } catch (NumberFormatException ignored) {}
+
+        out.println("Tài khoản chưa đăng nhập. Gõ '\\login' để kết nối hoặc '\\acc' để xem danh sách tài khoản.");
     }
 
     private boolean isGameCommand(String cmd) {
@@ -275,9 +383,9 @@ public final class HeadlessCli {
               \\select <tên/số>        : Chọn tài khoản để điều khiển (ví dụ: \\select 0 hoặc \\select Acc1).
               \\add <tên> <user> [pass]: Thêm hồ sơ tài khoản mới.
               \\del <tên/số>           : Xóa hồ sơ tài khoản.
-              \\login [tên/all]        : Đăng nhập tài khoản đang chọn (hoặc tất cả).
-              \\logout [tên/all]       : Ngắt kết nối tài khoản đang chọn (hoặc tất cả).
-              \\char <tên_nhân_vật>    : Chọn nhân vật để vào game (khi ở bước CHARACTERS).
+              \\login [tên/số/all]     : Đăng nhập tài khoản (tự động chuyển sang điều khiển tài khoản đó).
+              \\logout [tên/số/all]    : Ngắt kết nối tài khoản đang chọn (hoặc tất cả).
+              \\char <số/tên_nhân_vật> : Chọn nhân vật để vào game (hoặc gõ thẳng số 0, 1...).
 
             LỆNH XEM THÔNG TIN & TRẠNG THÁI:
               \\status [tên/số]        : Xem chi tiết: Tên NV, HP, MP, Map, Khu, Tọa độ, Tiền, Auto...
@@ -291,7 +399,7 @@ public final class HeadlessCli {
               \\menu                   : Mở Menu chính client (A.a).
               \\nst                    : Mở Menu NST (A.h).
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
-              \\npc [id]               : Mở menu của NPC trong bản đồ.
+              \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.
               \\choose <số> [input]    : Chọn option trong menu (hoặc gõ thẳng số 0, 1, 2...).
               \\form                   : Xem lại Form đang mở.
               \\set <c0/t0> <giá trị>  : Chỉnh sửa trường trong form (vd: \\set c0 on, \\set t0 50).
@@ -363,31 +471,35 @@ public final class HeadlessCli {
 
         // If NPC menu is open, show it
         if (!g.menu().isEmpty()) {
-            printNpcMenu(g);
+            printNpcMenu(g, out);
         }
 
         // If client menu or form is open, show it
-        if (engine != null && engine.ready()) {
+        if (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready()) {
             LegacyEngine.Screen s = engine.screen();
             if (hasDisplayableContent(s)) {
-                printScreen(s);
+                printScreen(s, out);
             }
         }
     }
 
     private void printCharacterSelection(AccountSession.Snapshot snap) {
         List<GameState.CharacterInfo> chars = snap.game().characters();
-        out.println("--- DANH SÁCH NHÂN VẬT SẴN CÓ ---");
+        out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+        out.printf("║ DANH SÁCH NHÂN VẬT — %-55s ║%n", snap.profile().label() + " (" + snap.profile().username() + ")");
+        out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
         if (chars.isEmpty()) {
-            out.println(" (Đang tải danh sách nhân vật từ server...)");
+            out.println("║  (Tài khoản chưa tạo nhân vật nào trên server này)                           ║");
+            out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
         } else {
             for (int i = 0; i < chars.size(); i++) {
                 GameState.CharacterInfo c = chars.get(i);
-                out.printf("  [%d] %-15s (Lv %-2d · Phái: %s)%n", i, c.name(), c.level(), c.school());
+                String info = String.format("%-18s (Lv %-3d · Phái: %s)", c.name(), c.level(), c.school());
+                out.printf("║  [%d] %-71s ║%n", i, info);
             }
-            out.println("👉 Gõ: '\\char <tên_nhân_vật>' để vào game.");
+            out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+            out.printf("👉 Gõ số [0..%d] (hoặc '\\char <số/tên>') để vào nhân vật.%n", chars.size() - 1);
         }
-        out.println("---------------------------------");
     }
 
     private int percent(int current, int max) {
@@ -429,7 +541,7 @@ public final class HeadlessCli {
                 hpmp,
                 place);
         }
-        out.println("(*: Tài khoản đang chọn điều khiển)");
+        out.println("(*: Tài khoản đang chọn điều khiển — gõ số STT hoặc '\\select <STT>' để chuyển)");
     }
 
     private void handleSelectAccount(String arg) {
@@ -438,11 +550,21 @@ public final class HeadlessCli {
             out.println("Không tìm thấy tài khoản. Gõ '\\acc' để xem danh sách.");
             return;
         }
+        selectSessionInternal(target);
+        out.printf("Đã chuyển sang điều khiển: %s (%s) — Trạng thái: %s%n",
+            target.profile().label(), target.profile().username(), target.state().label);
+        if (target.state() == AccountSession.State.CHARACTERS) {
+            printCharacterSelection(target.snapshot());
+        }
+    }
+
+    private void selectSessionInternal(AccountSession target) {
         selected = target;
-        lastScreenRevision = -1;
-        lastMenuRevision = -1;
-        lastState = selected.state();
-        out.printf("Đã chọn điều khiển: %s (%s)%n", target.profile().label(), target.profile().username());
+        AccountSession.Snapshot snap = target.snapshot();
+        lastMenuRevision = snap.game().menuRevision();
+        LegacyEngine engine = target.legacy();
+        lastScreenRevision = (engine != null && engine.screen() != null) ? engine.screen().revision() : -1;
+        lastStates.put(target.profile().id(), snap.state());
     }
 
     private AccountSession resolveSession(String arg) {
@@ -488,9 +610,10 @@ public final class HeadlessCli {
         try {
             store.save(p);
             AccountSession s = manager.add(p);
+            lastStates.put(p.id(), s.state());
             if (pass.length > 0) secrets.put(p.id(), pass);
-            if (selected == null) selected = s;
-            out.printf("Đã thêm tài khoản '%s' (%s). Lưu cấu hình thành công.%n", label, username);
+            selectSessionInternal(s);
+            out.printf("Đã thêm và chọn tài khoản '%s' (%s). Lưu cấu hình thành công.%n", label, username);
         } catch (Exception e) {
             out.printf("Lỗi thêm tài khoản: %s%n", e.getMessage());
         }
@@ -507,6 +630,9 @@ public final class HeadlessCli {
             manager.remove(id);
             store.delete(id);
             secrets.remove(id);
+            lastStates.remove(id);
+            lastNotices.remove(id);
+            everOnline.remove(id);
             if (selected == target) {
                 List<AccountSession> remain = manager.all();
                 selected = remain.isEmpty() ? null : remain.get(0);
@@ -520,21 +646,36 @@ public final class HeadlessCli {
     private void handleLogin(String arg) {
         if ("all".equalsIgnoreCase(arg.trim())) {
             for (AccountSession s : manager.all()) {
-                if (!s.active()) loginSingle(s);
+                if (!s.active()) loginSingle(s, false);
             }
             return;
         }
-        AccountSession target = resolveSession(arg);
+
+        // Allow \login <acc> [password]
+        String[] parts = arg.trim().split("\\s+", 2);
+        String targetArg = parts[0];
+        String inlinePass = parts.length > 1 ? parts[1] : "";
+
+        AccountSession target = resolveSession(targetArg);
         if (target == null) {
-            out.println("Chưa chọn tài khoản để đăng nhập.");
+            out.println("Không tìm thấy tài khoản. Gõ '\\acc' để xem danh sách.");
             return;
         }
-        loginSingle(target);
+        if (!inlinePass.isEmpty()) {
+            secrets.put(target.profile().id(), inlinePass.toCharArray());
+        }
+        // Automatically switch selected to the account being logged in!
+        selectSessionInternal(target);
+        loginSingle(target, true);
     }
 
-    private void loginSingle(AccountSession s) {
+    private void loginSingle(AccountSession s, boolean isSelected) {
         if (s.active()) {
-            out.printf("Tài khoản '%s' đang hoạt động (%s).%n", s.profile().label(), s.state().label);
+            out.printf("Tài khoản '%s' (%s) đang ở trạng thái: %s.%n",
+                s.profile().label(), s.profile().username(), s.state().label);
+            if (s.state() == AccountSession.State.CHARACTERS) {
+                printCharacterSelection(s.snapshot());
+            }
             return;
         }
         char[] pass = secrets.get(s.profile().id());
@@ -544,6 +685,7 @@ public final class HeadlessCli {
                 pass = console.readPassword("Nhập mật khẩu cho %s (%s): ", s.profile().label(), s.profile().username());
             } else {
                 out.printf("Nhập mật khẩu cho %s (%s): ", s.profile().label(), s.profile().username());
+                out.flush();
                 try {
                     String line = reader.readLine();
                     pass = line != null ? line.toCharArray() : new char[0];
@@ -558,8 +700,10 @@ public final class HeadlessCli {
             secrets.put(s.profile().id(), pass);
         }
         try {
+            everOnline.put(s.profile().id(), false);
             manager.connect(s, pass);
-            out.printf("Đã bắt đầu kết nối '%s'...%n", s.profile().label());
+            out.printf("🚀 Đã bắt đầu kết nối '%s' (%s)... Đang xác thực và tải dữ liệu...%n",
+                s.profile().label(), s.profile().username());
         } catch (Exception e) {
             out.printf("Lỗi đăng nhập: %s%n", e.getMessage());
         }
@@ -595,18 +739,28 @@ public final class HeadlessCli {
             printCharacterSelection(snap);
             return;
         }
-        // Allow selecting by index or by name
-        String targetName = name;
+        // Allow selecting by index or by name (case-insensitive)
+        String targetName = name.strip();
         try {
-            int idx = Integer.parseInt(name.trim());
+            int idx = Integer.parseInt(targetName);
             if (idx >= 0 && idx < chars.size()) {
                 targetName = chars.get(idx).name();
+            } else {
+                out.printf("Chỉ số nhân vật không hợp lệ. Chọn từ [0..%d].%n", chars.size() - 1);
+                return;
             }
-        } catch (NumberFormatException ignored) {}
+        } catch (NumberFormatException ignored) {
+            for (GameState.CharacterInfo c : chars) {
+                if (c.name().equalsIgnoreCase(targetName)) {
+                    targetName = c.name();
+                    break;
+                }
+            }
+        }
 
         try {
             selected.selectCharacter(snap.generation(), targetName);
-            out.printf("Đang vào nhân vật: %s...%n", targetName);
+            out.printf("⏳ Đang vào nhân vật: %s...%n", targetName);
         } catch (Exception e) {
             out.printf("Lỗi chọn nhân vật: %s%n", e.getMessage());
         }
@@ -624,8 +778,15 @@ public final class HeadlessCli {
             if (err != null) {
                 out.printf("Lỗi mở Menu chính: %s%n", err.getMessage());
             } else {
-                pauseBriefly(250);
-                printScreen(engine.screen());
+                pauseBriefly(200);
+                LegacyEngine.Screen s = engine.screen();
+                if (s != null) {
+                    lastScreenRevision = s.revision();
+                    out.println();
+                    printScreen(s, out);
+                    out.print(getPrompt());
+                    out.flush();
+                }
             }
         });
     }
@@ -638,8 +799,15 @@ public final class HeadlessCli {
             if (err != null) {
                 out.printf("Lỗi mở Menu NST: %s%n", err.getMessage());
             } else {
-                pauseBriefly(250);
-                printScreen(engine.screen());
+                pauseBriefly(200);
+                LegacyEngine.Screen s = engine.screen();
+                if (s != null) {
+                    lastScreenRevision = s.revision();
+                    out.println();
+                    printScreen(s, out);
+                    out.print(getPrompt());
+                    out.flush();
+                }
             }
         });
     }
@@ -652,8 +820,15 @@ public final class HeadlessCli {
             if (err != null) {
                 out.printf("Lỗi mở Menu Auto: %s%n", err.getMessage());
             } else {
-                pauseBriefly(250);
-                printScreen(engine.screen());
+                pauseBriefly(200);
+                LegacyEngine.Screen s = engine.screen();
+                if (s != null) {
+                    lastScreenRevision = s.revision();
+                    out.println();
+                    printScreen(s, out);
+                    out.print(getPrompt());
+                    out.flush();
+                }
             }
         });
     }
@@ -665,6 +840,11 @@ public final class HeadlessCli {
         }
 
         AccountSession.Snapshot snap = selected.snapshot();
+        if (snap.state() == AccountSession.State.CHARACTERS) {
+            handleSelectCharacter(arg);
+            return;
+        }
+
         GameState.View g = snap.game();
 
         // Check if server NPC menu is active
@@ -693,7 +873,7 @@ public final class HeadlessCli {
 
         LegacyEngine.Screen s = engine.screen();
         if (s == null || (s.options().isEmpty() && s.inputOwner() == null)) {
-            out.println("Hiện không có menu hay tùy chọn nào đang mở.");
+            out.println("Hiện không có menu hay tùy chọn nào đang mở. Gõ '\\menu', '\\nst', hoặc '\\tasks' để mở menu.");
             return;
         }
 
@@ -717,15 +897,20 @@ public final class HeadlessCli {
 
         engine.choose(s.revision(), index, text).whenComplete((v, err) -> {
             if (err != null) {
-                out.printf("Không thực hiện được: %s%n", err.getMessage());
+                out.printf("%nKhông thực hiện được: %s%n%s", err.getMessage(), getPrompt());
+                out.flush();
             } else {
-                pauseBriefly(250);
+                pauseBriefly(200);
                 LegacyEngine.Screen next = engine.screen();
                 if (next != null && next.revision() != s.revision() && hasDisplayableContent(next)) {
-                    printScreen(next);
+                    lastScreenRevision = next.revision();
+                    out.println();
+                    printScreen(next, out);
                 } else {
-                    out.println("Đã thực hiện xong tùy chọn.");
+                    out.println("\nĐã thực hiện xong tùy chọn.");
                 }
+                out.print(getPrompt());
+                out.flush();
             }
         });
     }
@@ -738,7 +923,7 @@ public final class HeadlessCli {
             out.println("Không có Form nào đang mở.");
             return;
         }
-        printScreen(s);
+        printScreen(s, out);
     }
 
     private void handleSetFormField(String args) {
@@ -875,15 +1060,20 @@ public final class HeadlessCli {
         Command finalCmd = targetCmd;
         engine.formAction(s.revision(), d, finalCmd, () -> {}).whenComplete((v, err) -> {
             if (err != null) {
-                out.printf("Lỗi thực hiện lệnh form: %s%n", err.getMessage());
+                out.printf("%nLỗi thực hiện lệnh form: %s%n%s", err.getMessage(), getPrompt());
+                out.flush();
             } else {
-                pauseBriefly(250);
+                pauseBriefly(200);
                 LegacyEngine.Screen next = engine.screen();
                 if (next != null && next.revision() != s.revision() && hasDisplayableContent(next)) {
-                    printScreen(next);
+                    lastScreenRevision = next.revision();
+                    out.println();
+                    printScreen(next, out);
                 } else {
-                    out.println("Đã xử lý xong form.");
+                    out.println("\nĐã xử lý xong form.");
                 }
+                out.print(getPrompt());
+                out.flush();
             }
         });
     }
@@ -901,15 +1091,18 @@ public final class HeadlessCli {
 
         engine.command(text).whenComplete((v, err) -> {
             if (err != null) {
-                out.printf("Không thực hiện được lệnh '%s': %s%n", text, err.getMessage());
+                out.printf("%nKhông thực hiện được lệnh '%s': %s%n%s", text, err.getMessage(), getPrompt());
+                out.flush();
             } else {
-                out.printf("Lệnh '%s' đã được xử lý thành công.%n", text);
-                pauseBriefly(300);
+                out.printf("%n✅ Lệnh '%s' đã được xử lý thành công.%n", text);
+                pauseBriefly(250);
                 LegacyEngine.Screen next = engine.screen();
                 if (next != null && next.revision() != oldRev && hasDisplayableContent(next)) {
-                    // Automatically pop up menu / form if command opened one!
-                    printScreen(next);
+                    lastScreenRevision = next.revision();
+                    printScreen(next, out);
                 }
+                out.print(getPrompt());
+                out.flush();
             }
         });
     }
@@ -1081,43 +1274,47 @@ public final class HeadlessCli {
     // =========================================================================
 
     public static void printScreen(LegacyEngine.Screen s) {
+        printScreen(s, System.out);
+    }
+
+    public static void printScreen(LegacyEngine.Screen s, PrintStream out) {
         if (s == null) return;
 
         if (s.form() instanceof Form f) {
-            printForm(s, f);
+            printForm(s, f, out);
             return;
         } else if (s.form() instanceof TextBox tb) {
-            printTextBox(s, tb);
+            printTextBox(s, tb, out);
             return;
         }
 
         if (s.inputOwner() != null) {
-            System.out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
-            System.out.printf("║ NHẬP DỮ LIỆU: %-62s ║%n", s.title());
-            System.out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
-            System.out.printf("║ Giá trị hiện tại: %-58s ║%n", s.value());
-            System.out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
-            System.out.println("👉 Nhập giá trị mới: '\\choose 0 <giá_trị>' (hoặc gõ luôn giá trị mới).");
+            out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+            out.printf("║ NHẬP DỮ LIỆU: %-62s ║%n", s.title());
+            out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
+            out.printf("║ Giá trị hiện tại: %-58s ║%n", s.value());
+            out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+            out.println("👉 Nhập giá trị mới trực tiếp (hoặc '\\choose 0 <giá_trị>').");
             return;
         }
 
         if (!s.options().isEmpty()) {
-            System.out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
-            System.out.printf("║ MENU CLIENT: %-63s ║%n", s.title());
-            System.out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
+            out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+            out.printf("║ MENU CLIENT: %-63s ║%n", s.title());
+            out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
             List<LegacyEngine.Option> list = s.options();
             for (int i = 0; i < list.size(); i++) {
-                System.out.printf("║  [%2d] %-70s ║%n", i, list.get(i).label());
+                out.printf("║  [%2d] %-70s ║%n", i, list.get(i).label());
             }
-            System.out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
-            System.out.printf("👉 Gõ số thứ tự [0..%d] (hoặc '\\choose <số>') để chọn.%n", list.size() - 1);
+            out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+            out.printf("👉 Gõ số thứ tự [0..%d] (hoặc '\\choose <số>') để chọn.%n", list.size() - 1);
         }
     }
 
-    private static void printForm(LegacyEngine.Screen s, Form f) {
-        System.out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
-        System.out.printf("║ FORM CÀI ĐẶT: %-62s ║%n", f.title);
-        System.out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
+    private static void printForm(LegacyEngine.Screen s, Form f, PrintStream out) {
+        out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+        out.printf("║ FORM CÀI ĐẶT: %-62s ║%n", f.title);
+        out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
 
         int textCount = 0;
         ChoiceGroup choiceGroup = null;
@@ -1125,60 +1322,64 @@ public final class HeadlessCli {
         for (Object item : f.items) {
             if (item instanceof ChoiceGroup cg) {
                 choiceGroup = cg;
-                System.out.printf("║ --- %-72s ║%n", cg.label);
+                out.printf("║ --- %-72s ║%n", cg.label);
                 for (int i = 0; i < cg.values.size(); i++) {
                     boolean sel = cg.isSelected(i);
-                    System.out.printf("║   [c%-2d] %-48s : [%s] ║%n",
+                    out.printf("║   [c%-2d] %-48s : [%s] ║%n",
                         i, cg.values.get(i), sel ? "x BẬT" : "  TẮT");
                 }
             } else if (item instanceof TextField tf) {
-                System.out.printf("║   [t%-2d] %-48s : %-15s ║%n",
+                out.printf("║   [t%-2d] %-48s : %-15s ║%n",
                     textCount++, tf.label, tf.value);
             } else if (item instanceof String str) {
-                System.out.printf("║   • %-72s ║%n", str);
+                out.printf("║   • %-72s ║%n", str);
             }
         }
 
-        System.out.println("╠──────────────────────────────────────────────────────────────────────────────╣");
-        System.out.println("║ LỆNH THỰC HIỆN:                                                              ║");
+        out.println("╠──────────────────────────────────────────────────────────────────────────────╣");
+        out.println("║ LỆNH THỰC HIỆN:                                                              ║");
         for (int i = 0; i < f.commands.size(); i++) {
             Command cmd = f.commands.get(i);
-            System.out.printf("║   [cmd%d] %-68s ║%n", i, cmd.label);
+            out.printf("║   [cmd%d] %-68s ║%n", i, cmd.label);
         }
-        System.out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+        out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
 
-        System.out.println("👉 CÁCH CHỈNH SỬA & LƯU FORM:");
+        out.println("👉 CÁCH CHỈNH SỬA & LƯU FORM:");
         if (choiceGroup != null) {
-            System.out.println("   • Đổi tùy chọn: '\\set c0 on' / '\\set c0 off' (hoặc '\\toggle c0')");
+            out.println("   • Đổi tùy chọn: '\\set c0 on' / '\\set c0 off' (hoặc '\\toggle c0')");
         }
         if (textCount > 0) {
-            System.out.println("   • Điền thông số: '\\set t0 <giá_trị>' (ví dụ: \\set t0 50)");
+            out.println("   • Điền thông số: '\\set t0 <giá_trị>' (ví dụ: \\set t0 50)");
         }
-        System.out.println("   • Lưu lại      : '\\save' (hoặc '\\submit Lưu')");
-        System.out.println("   • Quay lại     : '\\cancel' (hoặc '\\submit Quay lại')");
+        out.println("   • Lưu lại      : '\\save' (hoặc '\\submit Lưu')");
+        out.println("   • Quay lại     : '\\cancel' (hoặc '\\submit Quay lại')");
     }
 
-    private static void printTextBox(LegacyEngine.Screen s, TextBox tb) {
-        System.out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
-        System.out.printf("║ TEXT BOX: %-66s ║%n", tb.title);
-        System.out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
-        System.out.printf("║ Nội dung: %-66s ║%n", tb.value);
-        System.out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
-        System.out.println("👉 Sửa nội dung: '\\set t0 <nội_dung>' rồi '\\save'.");
+    private static void printTextBox(LegacyEngine.Screen s, TextBox tb, PrintStream out) {
+        out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+        out.printf("║ TEXT BOX: %-66s ║%n", tb.title);
+        out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
+        out.printf("║ Nội dung: %-66s ║%n", tb.value);
+        out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+        out.println("👉 Sửa nội dung: '\\set t0 <nội_dung>' rồi '\\save'.");
     }
 
     public static void printNpcMenu(GameState.View g) {
+        printNpcMenu(g, System.out);
+    }
+
+    public static void printNpcMenu(GameState.View g, PrintStream out) {
         List<String> menu = g.menu();
         if (menu.isEmpty()) return;
 
-        System.out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
-        System.out.println("║ MENU NPC TỪ SERVER                                                           ║");
-        System.out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
+        out.println("╔══════════════════════════════════════════════════════════════════════════════╗");
+        out.println("║ MENU NPC TỪ SERVER                                                           ║");
+        out.println("╠══════════════════════════════════════════════════════════════════════════════╣");
         for (int i = 0; i < menu.size(); i++) {
-            System.out.printf("║  [%2d] %-70s ║%n", i, menu.get(i));
+            out.printf("║  [%2d] %-70s ║%n", i, menu.get(i));
         }
-        System.out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
-        System.out.printf("👉 Gõ số thứ tự [0..%d] (hoặc '\\choose <số>') để chọn.%n", menu.size() - 1);
+        out.println("╚══════════════════════════════════════════════════════════════════════════════╝");
+        out.printf("👉 Gõ số thứ tự [0..%d] (hoặc '\\choose <số>') để chọn.%n", menu.size() - 1);
     }
 
     private ChoiceGroup findChoiceGroup(Form f) {
@@ -1210,9 +1411,9 @@ public final class HeadlessCli {
             return null;
         }
         LegacyEngine engine = selected.legacy();
-        if (engine == null || !engine.ready()) {
-            out.printf("Logic client của '%s' chưa sẵn sàng (cần đăng nhập và vào nhân vật).%n",
-                selected.profile().label());
+        if (engine == null || !engine.ready() || selected.state() != AccountSession.State.ONLINE) {
+            out.printf("Tài khoản '%s' chưa vào nhân vật (trạng thái hiện tại: %s).%n",
+                selected.profile().label(), selected.state().label);
             return null;
         }
         return engine;

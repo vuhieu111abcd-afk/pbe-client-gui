@@ -125,6 +125,8 @@ public final class HeadlessCliTests {
             // Feed commands via simulated stdin
             String inputLines = String.join("\n",
                 "\\add Bot1 testuser1 secret123",
+                "\\add Bot2 testuser2 secret456",
+                "0",
                 "\\acc",
                 "\\status",
                 "\\help",
@@ -143,7 +145,8 @@ public final class HeadlessCliTests {
                 cli.run();
 
                 String output = out.toString(StandardCharsets.UTF_8);
-                check(output.contains("Đã thêm tài khoản 'Bot1'"), "CLI \\add command succeeded");
+                check(output.contains("Bot1") && output.contains("Lưu cấu hình thành công"), "CLI \\add command succeeded");
+                check(output.contains("Đã chuyển sang điều khiển: Bot1"), "Plain number 0 selects account 0 when offline");
                 check(output.contains("Bot1") && output.contains("testuser1"), "CLI \\acc lists added profile");
                 check(output.contains("[TỔNG QUAN TÀI KHOẢN: Bot1]"), "CLI \\status ran for selected profile");
                 check(output.contains("DANH SÁCH LỆNH HEADLESS"), "CLI \\help displayed help text");

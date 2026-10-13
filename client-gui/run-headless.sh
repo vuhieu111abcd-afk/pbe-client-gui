@@ -28,6 +28,6 @@ fi
 exec "$JAVA" -Dfile.encoding=UTF-8 \
              -Djava.awt.headless=true \
              -XX:+UseSerialGC \
-             -Xss256k \
+             -Xss512k \
              -Xms16m \
              -jar dist/PBE-Client.jar "$@"
