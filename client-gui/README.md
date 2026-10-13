@@ -1,30 +1,57 @@
 # PBE Client Manager
 
-GUI desktop Java 17 cho nhiều tài khoản, dựa trên giao thức của PBE72_X1.jar và source server trong workspace. Bản 1.1 đã đăng nhập live, tải dữ liệu và vào nhân vật trên nj4.teamobi.com:14444. Bản 1.2 tắt log mặc định, giảm cấp phát dữ liệu giao diện và sửa giữ bộ nhớ của logic đã đóng; vẫn giữ menu riêng và lệnh chat của client gốc, không có bộ vẽ game. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
+Ứng dụng Java 17 quản lý nhiều tài khoản dựa trên giao thức của `PBE72_X1.jar`. Trên nhánh `headless`, chạy CLI theo mặc định để dùng trên VPS; thêm `--gui` để mở Swing trên máy có desktop. GUI bản 1.2 đã đăng nhập live, tải dữ liệu và vào nhân vật. GUI mặc định không ghi log opcode; thêm `debug` để mở tab Opcode. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
 
-## Mở ứng dụng
+## Headless CLI trên VPS
 
-Trên Mac, nếu đã đóng gói thì mở `release/PBEClient.app`. Gói này kèm Java runtime, khoảng 63 MB; được build cho kiến trúc của máy đóng gói và không được đưa vào Git. Xem [hướng dẫn VPS Ubuntu/Debian](../README.md) khi clone repo sang máy khác.
+Trên nhánh `headless`, JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Chế độ này dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, và heap ban đầu 16 MB. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS.
 
-Có thể mở [run.command](run.command) hoặc chạy từ thư mục client-gui:
+Sau khi build, chạy từ thư mục `client-gui`:
 
 ~~~sh
+./run-headless.sh
+# JAR trực tiếp cũng chạy CLI mặc định
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 ~~~
 
-Bản JAR cần Java 17 trở lên. Trên Windows có run.bat; launcher Windows chưa được thử trên Windows. Ứng dụng macOS là bản build cục bộ, chưa notarize để phân phối công khai.
+Để thêm tài khoản và đăng nhập, hãy mở CLI trong terminal tương tác:
 
-Mặc định không thu thập log opcode và không có tab Opcode. Khi cần chẩn đoán, đóng ứng dụng rồi thêm `debug` vào lệnh mở:
-
-~~~sh
-./run.command debug
-# Hoặc chạy JAR:
-java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar debug
-# Hoặc dùng runtime có sẵn trong ứng dụng Mac:
-./release/PBEClient.app/Contents/MacOS/PBEClient debug
+~~~text
+\add Acc1 username1
+\login 0
 ~~~
 
-Windows: `run.bat debug`. Cũng chấp nhận `--debug`. Debug chỉ áp dụng cho lần mở đó; log bắt đầu từ lần khởi động, không khôi phục lịch sử trước đó. Trạng thái kết nối, lỗi và thông báo trong Menu client vẫn hiển thị ở chế độ thường.
+Bỏ mật khẩu khỏi lệnh `\add`; CLI hỏi mật khẩu lúc đăng nhập. Nếu đang ở SSH/tmux có terminal tương tác, Java `Console.readPassword` che ký tự nhập. Hồ sơ tài khoản lưu ở `~/.pbe-client`; mật khẩu không lưu vào file. Khởi động lại CLI chỉ tự chọn hồ sơ đầu tiên, không tự đăng nhập.
+
+`\login all` đăng nhập từng tài khoản và hỏi mật khẩu cho tài khoản chưa có mật khẩu trong RAM. Chọn nhân vật theo số được in, thường là `0`. Đổi tài khoản điều khiển bằng `\select <tên/số>`; kết nối của tài khoản khác vẫn chạy. Thoát bằng `\exit` để ngắt các phiên gọn gàng.
+
+Mở `\help` trong CLI để xem tất cả lệnh. Các lệnh chính:
+
+| Lệnh | Công dụng |
+|---|---|
+| `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Tài khoản |
+| `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối |
+| `\char <số/tên>`, `\status [tên/số]` | Nhân vật và trạng thái |
+| `\menu`, `\nst`, `\tasks` | Menu client/NST/auto |
+| `\choose <số>`, `\form`, `\set c0 on`, `\set t0 50`, `\save`, `\cancel` | Chọn và sửa form |
+| `\chat map <nội dung>`, `\chat pm <tên> <nội dung>` | Chat |
+| `ts`, `hd`, `cd`, `ky`, `p` hoặc `\cmd <lệnh>` | Lệnh client gốc |
+| `\exit` | Đóng CLI và kết nối |
+
+Để giữ CLI và terminal khi rời SSH/Remote Desktop, chạy trong `tmux`; detach bằng `Ctrl+B`, rồi `D`; kết nối lại bằng `tmux attach -t pbe`. Không chạy CLI qua `nohup` hoặc chuyển stdin từ `/dev/null`: CLI cần terminal để đọc lệnh và hỏi mật khẩu.
+
+## Swing GUI và debug
+
+Mở Swing GUI trên desktop Linux/macOS/Windows bằng `--gui`. Trên Linux cần phiên desktop với `DISPLAY` hợp lệ:
+
+~~~sh
+./run.command --gui
+java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar --gui
+~~~
+
+Mở CLI debug bằng `./run-headless.sh debug`; GUI debug bằng `./run.command --gui debug`. Trên Windows dùng `run.bat --gui`. Tab Opcode chỉ xuất hiện trong GUI debug.
+
+Bản JAR cần Java 17 trở lên. Trên Windows có `run.bat`; launcher Windows chưa được thử trên Windows. Ứng dụng macOS đóng gói trên Mac không dùng trên Linux. Cũng chấp nhận `--debug` thay cho `debug`. Log Opcode chỉ bắt đầu khi mở GUI với debug; CLI debug không có tab Opcode.
 
 ## Sử dụng
 
