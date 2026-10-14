@@ -272,6 +272,7 @@ public final class HeadlessCli {
             case "menu" -> handleOpenRootMenu();
             case "nst" -> handleOpenNstMenu();
             case "auto50" -> handleOpenAuto50Menu();
+            case "dapdo" -> {LegacyEngine engine=getReadyEngine();if(engine!=null)engine.gearMenu();}
             case "messages" -> {
                 LegacyEngine engine=getReadyEngine();
                 if(engine!=null)engine.messages().forEach(out::println);
@@ -396,6 +397,7 @@ public final class HeadlessCli {
               \\menu                   : Mở Menu chính client (A.a).
               \\nst                    : Mở Menu NST (A.h).
               \\auto50                 : Mở Menu Auto50 trong cùng phiên PBE.
+              \\dapdo                  : Lọc đồ rồi nâng +4, chạy kèm auto hiện tại.
               \\messages               : Xem thông báo gần nhất của client đang chọn.
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
               \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.

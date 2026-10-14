@@ -1,10 +1,12 @@
 # PBE Client Manager
 
+Menu [Đập đồ riêng · Lọc rồi nâng +4](client-gui/docs/GEAR.md) lọc option trước khi chọn Wanted, chạy kèm auto PBE và giữ tối thiểu 10.000 yên cho đập/luyện đá. Mở bằng `dapdo` hoặc `\dapdo` sau khi vào nhân vật. Tính năng đã có trên `main`, mới kiểm thử offline, chưa live test.
+
 Quản lý nhiều tài khoản PBE trong một tiến trình, mỗi tài khoản có kết nối, trạng thái và cài đặt riêng. Mặc định chạy giao diện dòng lệnh để tiết kiệm RAM trên VPS; có thể bật Swing GUI với `--gui`. Không dựng đồ họa game. Mặc định không ghi log opcode; thêm `debug` khi mở để chẩn đoán.
 
 Repository gồm mã GUI trong `client-gui/` và hai JAR đầu vào `PBE72_X1.jar`, `AUTO50_X1.jar` cần thiết để build. Không cần source server, Maven hoặc CFR. Bản build, mật khẩu và cấu hình tài khoản cá nhân không nằm trong Git.
 
-Nhánh thử nghiệm `codex/auto50-menu` ghép **Menu Auto50 vào cùng phiên PBE**. Dùng chung nhân vật, túi đồ và kết nối; cài đặt Auto50 tách riêng theo tài khoản. Xem [cách dùng Auto50](client-gui/docs/AUTO50.md). Phần Auto50 đã kiểm thử offline, cần nghiệm thu chuỗi nhiệm vụ trên server thật.
+**Menu Auto50** được ghép vào cùng phiên PBE trên `main`. Dùng chung nhân vật, túi đồ và kết nối; cài đặt Auto50 tách riêng theo tài khoản. Xem [cách dùng Auto50](client-gui/docs/AUTO50.md). Phần Auto50 đã kiểm thử offline, cần nghiệm thu chuỗi nhiệm vụ trên server thật.
 
 ## Cài đặt trên VPS Ubuntu/Debian
 
@@ -22,13 +24,13 @@ Debian 13 có thể cài `default-jdk` thay `openjdk-17-jdk` (mặc định Java
 Clone repo private bằng tài khoản GitHub có quyền truy cập:
 
 ```sh
-git clone --branch codex/auto50-menu https://github.com/vuhieu111abcd-afk/pbe-client-gui.git
+git clone --branch main https://github.com/vuhieu111abcd-afk/pbe-client-gui.git
 cd pbe-client-gui/client-gui
 sh build.sh
 ./run-headless.sh
 ```
 
-Repo private cần GitHub CLI đã đăng nhập hoặc SSH key. Dùng SSH: `git clone --branch codex/auto50-menu git@github.com:vuhieu111abcd-afk/pbe-client-gui.git`. Tránh đặt token trong URL, history lệnh, file được commit, hoặc đối số mật khẩu.
+Repo private cần GitHub CLI đã đăng nhập hoặc SSH key. Dùng SSH: `git clone --branch main git@github.com:vuhieu111abcd-afk/pbe-client-gui.git`. Tránh đặt token trong URL, history lệnh, file được commit, hoặc đối số mật khẩu.
 
 ## Dùng CLI
 
@@ -55,6 +57,7 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Mở menu chính, NST, Auto 10/20 hoặc Auto50 |
+| `dapdo`, `\dapdo` | Mở cài đặt lọc đồ → chọn Wanted → nâng tối đa +4, chạy kèm auto |
 | `cd50`, `as50`, `auto50 on`, `auto50 off`, `\messages` | Cài đặt, bật/tắt và xem thông báo Auto50 |
 | `\choose <số>`, `\form`, `\set t0 <giá trị>`, `\save`, `\cancel` | Chọn menu, chỉnh và lưu form |
 | `\chat map <nội dung>`, `\chat pm <tên> <nội dung>` | Chat map hoặc chat riêng |
@@ -93,7 +96,8 @@ Debug CLI: `./run-headless.sh debug`. Debug GUI: `./run.command --gui debug`. De
 Đóng app trước khi thay bản build. Trong thư mục repo:
 
 ```sh
-git pull --ff-only origin codex/auto50-menu
+git switch main
+git pull --ff-only origin main
 cd client-gui
 sh build.sh
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar

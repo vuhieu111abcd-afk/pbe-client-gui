@@ -2,7 +2,7 @@
 
 Ứng dụng Java 17 quản lý nhiều tài khoản dựa trên giao thức của `PBE72_X1.jar`. Chạy CLI theo mặc định để dùng trên VPS; thêm `--gui` để mở Swing trên máy có desktop. GUI bản 1.2 đã đăng nhập live, tải dữ liệu và vào nhân vật. GUI mặc định không ghi log opcode; thêm `debug` để mở tab Opcode. Những tác vụ dài vẫn cần nghiệm thu live theo từng cấu hình.
 
-Nhánh `codex/auto50-menu` thêm [Menu Auto50](docs/AUTO50.md) từ `AUTO50_X1.jar` vào cùng lõi PBE; không cần đổi client hoặc đăng nhập lại để chuyển tác vụ. Auto50 mới được kiểm thử offline.
+[Menu Auto50](docs/AUTO50.md) từ `AUTO50_X1.jar` đã được ghép vào cùng lõi PBE trên `main`; không cần đổi client hoặc đăng nhập lại để chuyển tác vụ. Auto50 mới được kiểm thử offline.
 
 ## Headless CLI trên VPS
 
@@ -72,7 +72,8 @@ Cài đặt lưu tại thư mục .pbe-client trong home của người dùng, m
 
 ## Menu và lệnh
 
-- Menu chính: 16 mục gốc và **Menu Auto50**; NST: 13 mục; Auto 10/20: 8 mục.
+- Menu chính: 16 mục gốc, **Menu Auto50** và **Đập đồ riêng · Lọc rồi nâng +4**; NST: 13 mục; Auto 10/20: 8 mục.
+- `dapdo` / `\dapdo` mở [đập đồ riêng](docs/GEAR.md). Bật cờ trong form rồi bật auto; chọn Wanted sau khi lọc option, không yêu cầu đang chạy Auto50. Yên giữ lại tối thiểu 10.000, lưu riêng từng tài khoản.
 - Các form PK âm, PK người, list PK/không PK, kích yên, skill, nhóm, buff, ON/OFF, hang động, chặn spam, ưu tiên dùng callback của JAR gốc.
 - “Tự động” chuyển thành form gồm 28 tùy chọn và 7 thông số; reconnect đặt trong **Cài đặt hồ sơ** để dùng cơ chế thử lại có giới hạn của GUI.
 - Item Nhặt / Item Del chuyển thành danh sách ID, lưu bằng định dạng cài đặt gốc. Đây là ID template, không phải số ô túi.

@@ -41,7 +41,11 @@ public final class Auto50Bridge {
     public static void keyPress(Object screen,int key){with(r->{r.nativeCall(screen,"a","c",void.class,new Class<?>[]{int.class},key);return null;});}
     public static void keyRelease(Object screen,int key){with(r->{r.nativeCall(screen,"a","d",void.class,new Class<?>[]{int.class},key);return null;});}
     public static void buyShop9(Object ignored,int type,int index,int count){with(r->{r.nativeCall(r.nativeCall(null,"bK","a",Bridge.engine().type("bK"),new Class<?>[0]),"bK","a",void.class,new Class<?>[]{int.class,int.class,int.class},9,index,count);return null;});}
-    public static void sell(Object service,int slot,int count){with(r->{r.nativeCall(service,"bK","l",void.class,new Class<?>[]{int.class,int.class},slot,count);return null;});}
+    public static void sell(Object service,int slot,int count){with(r->{
+        GearRuntime gear=Bridge.engine().gear();
+        if(gear!=null&&gear.ownsFilters()&&!gear.allowSale(slot))return null;
+        r.nativeCall(service,"bK","l",void.class,new Class<?>[]{int.class,int.class},slot,count);return null;
+    });}
     public static void npcOption(Object ignored,int npc,int index){with(r->{Bridge.engine().sendAuto50(Protocol.packet(47,out->{out.writeByte(npc);out.writeByte(index);}));return null;});}
     public static void waitUse(){waitFor(2000);}
     public static void waitUnequip(){waitFor(2000);}

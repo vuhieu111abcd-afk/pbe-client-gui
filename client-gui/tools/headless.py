@@ -64,9 +64,15 @@ class ClassFile:
  def build(self,name):
   replacements=[]
   for idx,c in list(enumerate(self.cp)):
-   if not isinstance(c,tuple) or c[0]!=10:continue
+   if not isinstance(c,tuple) or c[0] not in (9,10):continue
    owner=self.cp[self.cp[c[1]][1]];nt=self.cp[c[2]];mn=self.cp[nt[1]];desc=self.cp[nt[2]]
+   if c[0]==9:
+    target='nativeStone' if name in ('A','v') and (owner,mn,desc)==('aL','N','Z') else 'auto50Gear' if name=='Auto50Gear' and (owner,mn,desc)==('Auto50Config','eC','Z') else None
+    if target:replacements.append((b'\xb2'+U2(idx),b'\xb8'+U2(self.method(target,'()Z'))))
+    continue
    targets={('java/lang/Thread','sleep','(J)V'):('sleep','(J)V'),('java/lang/Class','getResourceAsStream','(Ljava/lang/String;)Ljava/io/InputStream;'):('resource','(Ljava/lang/Class;Ljava/lang/String;)Ljava/io/InputStream;'),('java/lang/System','gc','()V'):('gc','()V')}
+   if name!='G':targets.update({('G','b','()V'):('filterNormal','()V'),('G','c','()V'):('filterMany','()V'),('G','c','()Z'):('filterReturn','()Z')})
+   if name=='A':targets[('G','b','()Z')]=('gearTick','()Z')
    if (owner,mn,desc) in targets:
     target=targets[owner,mn,desc];new=self.method(*target)
     replacements.append((bytes([182 if owner=='java/lang/Class' else 184])+U2(idx),b'\xb8'+U2(new)))

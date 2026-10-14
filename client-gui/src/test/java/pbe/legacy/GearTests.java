@@ -1,0 +1,166 @@
+package pbe.legacy;
+
+import pbe.Protocol;
+import java.lang.reflect.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.*;
+import javax.microedition.lcdui.*;
+
+public final class GearTests {
+    private static int checks;
+    private static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
+    private static void run(LegacyEngine e,LegacyEngine.Throwing work)throws Exception{e.submit(work).get(10,TimeUnit.SECONDS);}
+    private static Object make(LegacyEngine e,String cls)throws Exception{var c=e.type(cls).getDeclaredConstructor();c.setAccessible(true);return c.newInstance();}
+    private static Object me(LegacyEngine e)throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
+    private static Object[] array(LegacyEngine e,int size)throws Exception{return (Object[])Array.newInstance(e.type("aS"),size);}
+    private static void set(Object o,String name,Object value)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);f.set(o,value);}
+    private static Object item(LegacyEngine e,int id,int type,int slot,int price)throws Exception {
+        Object item=make(e,"aS"),tpl=e.type("aV").getConstructor(short.class,byte.class,byte.class,String.class,String.class,byte.class,short.class,short.class,boolean.class)
+            .newInstance((short)id,(byte)type,(byte)1,"fixture","",(byte)30,(short)0,(short)0,false);
+        e.set(item,"aS","a",e.type("aV"),tpl);e.set(item,"aS","c",int.class,slot);e.set(item,"aS","k",int.class,3);
+        e.set(item,"aS","j",int.class,price);e.set(item,"aS","d",int.class,1);e.set(item,"aS","c",boolean.class,true);
+        e.set(item,"aS","a",e.type("cv"),make(e,"cv"));return item;
+    }
+    @SuppressWarnings("unchecked")
+    private static void option(LegacyEngine e,Object item,int id,int category)throws Exception{
+        Object template=make(e,"bp"),option=make(e,"aT");e.set(template,"bp","a",int.class,id);e.set(template,"bp","b",int.class,category);
+        e.set(option,"aT","a",e.type("bp"),template);((Vector<Object>)e.field(item,"aS","a",e.type("cv"))).add(option);
+    }
+    private static void goodArmor(LegacyEngine e,Object item)throws Exception{option(e,item,6,0);option(e,item,7,0);option(e,item,16,2);}
+    private static void tick(LegacyEngine e)throws Exception{set(e.gear(),"nextTick",0L);run(e,()->Bridge.gearTick());}
+    @SuppressWarnings("unchecked")
+    private static Vector<Object> ground(LegacyEngine e)throws Exception{return (Vector<Object>)e.field(null,"bP","k",e.type("cv"));}
+    public static void main(String[] args)throws Exception {
+        Path root=Files.createTempDirectory("pbe-gear-test");List<Protocol.Packet> sent=new CopyOnWriteArrayList<>();
+        try(LegacyEngine a=new LegacyEngine(root.resolve("A"),sent::add,s->{});LegacyEngine b=new LegacyEngine(root.resolve("B"),p->{},s->{})){
+            a.initialize().get();b.initialize().get();
+            run(a,()->{
+                Object me=me(a),school=make(a,"bd");a.set(school,"bd","a",int.class,1);a.set(me,"aL","a",a.type("bd"),school);
+                a.set(me,"aL","i",int.class,1);a.set(me,"aL","n",int.class,10);a.set(me,"aL","q",int.class,100);
+                a.set(me,"aL","a",a.type("[LaS;"),array(a,24));a.set(me,"aL","c",a.type("[LaS;"),array(a,16));
+                a.gear().configure(true,10000);
+                check(!a.gear().tick(),"Enabled menu alone never starts auto");
+                check(!b.gear().enabled(),"Second account remains disabled");
+                try{a.gear().configure(true,9999);throw new AssertionError("Low reserve accepted");}catch(IllegalArgumentException expected){checks++;}
+                check(a.gear().wanted(me)[9]==96,"Wanted weapon follows actual school, not Auto50 configuration");
+                Object junk=item(a,128,0,0,5);check(a.gear().classify(junk)==GearRuntime.Verdict.DROP,"Unlocked 5-yen rubbish is dropped");
+                a.set(junk,"aS","a",boolean.class,true);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"Locked rubbish is never dropped");
+                option(a,junk,85,0);check(a.gear().classify(junk)==GearRuntime.Verdict.KEEP,"Option 85 wins even at 5 yen");
+                Object bad=item(a,128,0,1,100);check(a.gear().classify(bad)==GearRuntime.Verdict.SELL,"Wanted ID does not bypass filtering");
+                a.set(bad,"aS","b",boolean.class,true);check(a.gear().classify(bad)==GearRuntime.Verdict.SELL,"Stale cached keep flag does not bypass options");
+                a.set(bad,"aS","c",boolean.class,false);check(a.gear().classify(bad)==GearRuntime.Verdict.INFO,"Unknown options wait for server details");
+                a.set(null,"A","b",short[].class,new short[]{128});check(a.gear().classify(bad)==GearRuntime.Verdict.KEEP,"Item Nhat explicitly protects item");
+                a.set(null,"A","b",short[].class,new short[]{-1});a.set(bad,"aS","c",boolean.class,true);
+                goodArmor(a,bad);check(a.gear().classify(bad)==GearRuntime.Verdict.KEEP,"Armor with resistance, category 2 and two category 0 passes");
+                Object shirt=item(a,168,8,2,100);option(a,shirt,6,0);option(a,shirt,7,0);option(a,shirt,22,2);
+                check(a.gear().classify(shirt)==GearRuntime.Verdict.SELL,"Type 8 requires option 16");option(a,shirt,16,2);check(a.gear().classify(shirt)==GearRuntime.Verdict.KEEP,"Type 8 with option 16 passes");
+                Object weapon=item(a,96,1,3,100);option(a,weapon,0,2);option(a,weapon,1,0);option(a,weapon,8,0);
+                check(a.gear().classify(weapon)==GearRuntime.Verdict.SELL,"Weapon missing option 10 fails");option(a,weapon,10,0);check(a.gear().classify(weapon)==GearRuntime.Verdict.KEEP,"Complete weapon passes");
+                check(a.gear().classify(item(a,900,29,4,100))==GearRuntime.Verdict.KEEP,"Priced divine item kept");
+                check(a.gear().classify(item(a,4,26,4,5))==GearRuntime.Verdict.KEEP,"Level-5 stone is not treated as 5-yen equipment");
+                Object[] worn=(Object[])a.field(me,"aL","c",a.type("[LaS;"));worn[0]=bad;worn[1]=weapon;
+                a.set(bad,"aS","f",int.class,3);a.set(weapon,"aS","f",int.class,2);
+                check(a.gear().target(me)==weapon,"Lowest upgrade selected even when character level is below 30");
+                a.set(weapon,"aS","f",int.class,4);check(a.gear().target(me)==bad,"A +4 item cannot be selected again");
+                a.set(bad,"aS","f",int.class,4);check(a.gear().target(me)==null,"Stop upgrading when the whole accepted set reaches +4");
+                a.set(bad,"aS","f",int.class,0);
+                int[] cost=new int[16],power=new int[16],score=new int[16];Arrays.fill(cost,100);Arrays.fill(power,100);Arrays.fill(score,100);
+                for(String name:new String[]{"f","g","h","e"})a.set(null,"bP",name,int[].class,cost.clone());
+                for(String name:new String[]{"b","c","d"})a.set(null,"bP",name,int[].class,score.clone());a.set(null,"bP","a",int[].class,power);
+                Object[] bag=(Object[])a.field(me,"aL","a",a.type("[LaS;"));for(int i=0;i<4;i++)bag[i]=item(a,0,26,i,5);
+                a.set(me,"aL","X",int.class,10199);check(!a.gear().canUpgrade(me,bad),"Upgrade reserves money for both possible attempts");
+                a.set(me,"aL","X",int.class,10200);check(a.gear().canUpgrade(me,bad),"Upgrade allows exact reserve boundary");
+                a.set(me,"aL","X",int.class,10099);check(a.gear().stoneLevel(me)==-1,"Stone combining respects reserve");
+                a.set(me,"aL","X",int.class,10100);check(a.gear().stoneLevel(me)==0,"Four equal stones and exact money boundary combine");
+                Arrays.fill(bag,null);Arrays.fill(worn,null);
+                Object task=make(a,"v");a.set(null,"A","a",a.type("c"),task);
+                a.set(null,"aL","N",boolean.class,true);
+                check(!Bridge.nativeStone(),"Standalone mode suppresses PBE stone refining");
+                check((Boolean)a.field(null,"aL","N",boolean.class),"PBE refine preference remains unchanged");
+                check(!Bridge.auto50Gear(),"Auto50 gear cannot run concurrently with standalone gear");
+                bag[2]=item(a,128,0,2,5);
+            });
+            sent.clear();tick(a);
+            check(sent.size()==1&&sent.get(0).command()==-12&&sent.get(0).bytes()[0]==2,"Filter drops bad Wanted before any equip request");
+            tick(a);check(sent.size()==1,"No duplicate destructive request while waiting");
+            run(a,()->a.gear().received(Protocol.packet(-30,o->o.writeByte(-122))));tick(a);check(sent.size()==1,"HP packet does not acknowledge disposal");
+            run(a,()->{
+                Object[] bag=(Object[])a.field(me(a),"aL","a",a.type("[LaS;"));bag[2]=null;
+                ground(a).add(a.type("cB").getConstructor(short.class,short.class,int.class,int.class).newInstance((short)55,(short)128,0,0));
+                a.gear().received(Protocol.packet(-12,o->{o.writeByte(2);o.writeShort(55);o.writeShort(0);o.writeShort(0);}));
+                Object drop=ground(a).get(0);
+                check((Boolean)a.field(drop,"cB","a",boolean.class)&&(Long)a.field(drop,"cB","a",long.class)>0,"Dropped rubbish is marked with a fresh skip timestamp");
+                a.set(drop,"cB","a",boolean.class,false);a.set(drop,"cB","a",long.class,0L);
+            });tick(a);
+            run(a,()->{
+                check((Boolean)a.field(ground(a).get(0),"cB","a",boolean.class),"Auto refreshes skip state instead of picking its rubbish back up");
+                ground(a).clear();
+                Object replacement=a.type("cB").getConstructor(short.class,short.class,int.class,int.class).newInstance((short)55,(short)500,0,0);
+                a.set(replacement,"cB","a",a.type("aV"),a.field(item(a,500,10,0,100),"aS","a",a.type("aV")));ground(a).add(replacement);
+            });tick(a);
+            run(a,()->{check(!(Boolean)a.field(ground(a).get(0),"cB","a",boolean.class),"Reused ground IDs do not suppress a different item");ground(a).clear();});
+            run(a,()->{
+                Object item=item(a,128,0,3,100);goodArmor(a,item);((Object[])a.field(me(a),"aL","a",a.type("[LaS;")))[3]=item;
+                a.set(me(a),"aL","n",int.class,30);
+            });sent.clear();tick(a);
+            check(sent.size()==1&&sent.get(0).command()==11&&sent.get(0).bytes()[0]==3,"Only a filtered Wanted item is equipped");
+            run(a,()->a.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p"));tick(a);check(sent.size()==1,"Stop auto prevents further gear actions");
+            try(LegacyEngine restored=new LegacyEngine(root.resolve("A"),p->{},s->{})){
+                restored.initialize().get();check(restored.gear().enabled(),"Per-account gear switch survives reconnect");
+                restored.gearMenu().get();Form form=(Form)restored.screen().form();check(((TextField)form.items.get(1)).getString().equals("10000"),"Reserve persists separately from Auto50");
+            }
+            check(!b.gear().enabled(),"Other account stays isolated after running A");
+            transactions(root);
+            System.out.println("PASS · "+checks+" standalone gear assertions · filters, Wanted, reserve, lifecycle, protocol, isolation");
+        }finally{try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}}
+    }
+    private static void receive(LegacyEngine e,Protocol.Packet packet)throws Exception{e.receive(packet);e.awaitIdle();}
+    @SuppressWarnings("unchecked")
+    private static void transactions(Path root)throws Exception{
+        List<Protocol.Packet> sent=new CopyOnWriteArrayList<>();List<String> errors=new CopyOnWriteArrayList<>();
+        try(LegacyEngine e=new LegacyEngine(root.resolve("transactions"),sent::add,s->{},errors::add)){
+            e.initialize().get();
+            run(e,()->{
+                Object me=me(e),school=make(e,"bd");e.set(school,"bd","a",int.class,1);e.set(me,"aL","a",e.type("bd"),school);
+                e.set(null,"bP","a",e.type("aL"),me);
+                e.set(null,"bP","a",e.type("[Lap;"),Array.newInstance(e.type("ap"),54));
+                e.set(me,"aL","i",int.class,1);e.set(me,"aL","n",int.class,50);e.set(me,"aL","q",int.class,100);e.set(me,"aL","X",int.class,10200);
+                Object[] bag=array(e,24),worn=array(e,16);e.set(me,"aL","a",bag.getClass(),bag);e.set(me,"aL","c",worn.getClass(),worn);
+                worn[0]=item(e,128,0,0,100);goodArmor(e,worn[0]);e.set(worn[0],"aS","f",int.class,3);e.set(worn[0],"aS","k",int.class,5);
+                for(int i=0;i<2;i++)bag[i]=item(e,0,26,i,5);
+                for(String name:new String[]{"a","b","c","d","e","f","g","h"}){int[] table=new int[16];Arrays.fill(table,100);e.set(null,"bP",name,int[].class,table);}
+                e.set(null,"cG","a",short.class,(short)22);e.set(null,"A","a",e.type("c"),make(e,"v"));
+                Object template=make(e,"be");e.set(template,"be","a",int.class,6);Object templates=Array.newInstance(e.type("be"),7);Array.set(templates,6,template);e.set(null,"cE","a",templates.getClass(),templates);
+                Object npc=e.type("cE").getConstructor(int.class,int.class,int.class,int.class,int.class).newInstance(0,0,0,0,6);
+                ((Vector<Object>)e.field(null,"bP","n",e.type("cv"))).add(npc);e.gear().configure(true,10000);
+            });
+            sent.clear();tick(e);check(sent.stream().anyMatch(p->p.command()==15),"Upgrade first requests unequip");
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            Object[] bag=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+            check(bag[2]!=null,"Real PBE decoder moves unequipped item to bag");
+            tick(e);receive(e,Protocol.packet(30,o->o.writeByte(10)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==21&&Arrays.equals(p.bytes(),new byte[]{0,2,0})),"Upgrade uses one selected stone and the confirmed equipment bag slot");
+            check(bag[0]!=null,"Pending upgrade does not pretend stones are already consumed");
+            receive(e,Protocol.packet(21,o->{o.writeByte(0);o.writeInt(0);o.writeInt(0);o.writeInt(10100);o.writeByte(3);}));
+            check(bag[0]==null&&bag[1]!=null,"Only acknowledged upgrade stones are consumed");
+            sent.clear();tick(e);check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Failed upgrade still immediately requests re-equip");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));tick(e);
+            check(bag[2]==null&&((Object[])e.field(me(e),"aL","c",e.type("[LaS;")))[0]!=null,"Real decoder confirms equipment restored");
+            sent.clear();tick(e);check(sent.stream().noneMatch(p->p.command()==15||p.command()==21),"No further upgrade below two-fee reserve");
+            run(e,()->{
+                Arrays.fill((Object[])e.field(me(e),"aL","c",e.type("[LaS;")),null);
+                Arrays.fill(bag,null);for(int i=0;i<4;i++)bag[i]=item(e,0,26,i,5);
+                // Native combine decoder resolves its resulting stone through this template table.
+                Object result=item(e,1,26,0,5);e.call(null,"aW","a",void.class,new Class<?>[]{e.type("aV")},e.field(result,"aS","a",e.type("aV")));
+            });
+            sent.clear();tick(e);receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==20&&Arrays.equals(p.bytes(),new byte[]{0,1,2,3})),"Combine sends exactly four equal-level stone slots");
+            run(e,()->e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p"));
+            receive(e,Protocol.packet(20,o->{o.writeByte(1);o.writeByte(0);o.writeShort(1);o.writeBoolean(false);o.writeBoolean(false);o.writeInt(10000);o.writeInt(0);}));
+            check(bag[0]!=null&&bag[1]==null&&bag[2]==null&&bag[3]==null,"Late combine reply after p still reconciles inventory");
+            check((Short)e.field(e.field(bag[0],"aS","a",e.type("aV")),"aV","a",short.class)==1,"Correct resulting stone retained");
+            check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
+        }
+    }
+}

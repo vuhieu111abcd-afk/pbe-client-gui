@@ -1,5 +1,13 @@
 # Kết quả xác minh
 
+## Đập đồ riêng — 13/10/2026
+
+- Nhánh `codex/standalone-gear` xuất phát từ main `b64c5cb`. Thêm menu thứ 18 và lệnh `dapdo` / `\dapdo`, chạy trong vòng auto PBE hiện có, không cần bật Auto50. Cài đặt bật/tắt và yên dự phòng lưu riêng từng tài khoản.
+- Build Java 17 và toàn bộ kiểm thử đạt **223 assertions**: 47 giao thức/session, 53 PBE, 34 Auto50, 51 đập đồ riêng và 38 CLI. Kiểm thử kết nối chỉ dùng server giả lập localhost; không đăng nhập server thật.
+- Đã kiểm tra lọc option trước Wanted, ngoại lệ Option 85/Item Nhặt, không tin cờ giữ đồ đã cache, giới hạn +4, chọn món thấp nhất, không có điều kiện bật từ cấp 30, mức dự phòng cho cả đập và luyện đá, lưu lại cấu hình và tách tài khoản.
+- Gói phản hồi tháo → đập trượt → mặc lại và luyện đá chạy qua bộ giải mã PBE thật với dữ liệu giả lập. Không xóa đá khỏi túi trước xác nhận; phản hồi luyện đến sau lệnh `p` vẫn cập nhật đúng. Có kiểm tra tránh gửi lặp thao tác, bỏ qua phản hồi không liên quan và tránh nhặt lại đồ vừa bỏ mà không chặn nhầm vật phẩm khác dùng lại ID dưới đất.
+- Đã build `dist/PBE-Client.jar`. Chưa live test đường về làng/thợ rèn, nhận option và chuỗi thao tác đầy đủ trên server thật; chưa đo RAM nhiều tài khoản cho tính năng này. Xem [cách bật và phạm vi live test](GEAR.md).
+
 ## Nhánh Auto50 — 12/10/2026
 
 - Nhánh `codex/auto50-menu` xuất phát từ bản main `78c8a3c`. Build thêm ba lớp từ `AUTO50_X1.jar` vào cùng class loader, mô hình dữ liệu và lịch chạy auto PBE. Không thêm socket hoặc bộ vẽ Auto50.
