@@ -54,6 +54,7 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | Lệnh | Công dụng |
 |---|---|
 | `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Liệt kê, chọn và thêm tài khoản |
+| `\add <tên> <user> --proxy <host:port:user:pass>`, `\proxy` | Thêm account với proxy riêng, hoặc xem proxy đã lưu của account đang chọn |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Mở menu chính, NST, Auto 10/20 hoặc Auto50 |
@@ -65,6 +66,32 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | `\exit` | Đóng CLI và ngắt các phiên |
 
 Khi đang ở menu hoặc màn chọn nhân vật, gõ số trực tiếp để chọn. Đổi tài khoản đang điều khiển bằng `\select <tên/số>`.
+
+## Proxy SOCKS5 riêng từng tài khoản
+
+Nhập proxy ngay khi thêm account (lệnh bên trong CLI):
+
+```text
+\add Acc1 username1 --proxy 158.178.230.234:1080:proxyuser:MAT_KHAU_PROXY
+```
+
+Dạng ngắn `host:port:pass` dùng username mặc định **proxyuser** như cấu hình trong ảnh của bạn. Nếu username khác, dùng `host:port:user:pass`; password có dấu `:` cũng dùng dạng đầy đủ. Proxy không xác thực dùng `host:port`. Host proxy hỗ trợ IPv4 hoặc tên miền; đây là proxy SOCKS5, không phải HTTP.
+
+Proxy được lưu cùng hồ sơ từng account, giữ qua đóng app, đăng nhập lại và reconnect; không phải nhập lại. Không đặt proxy thì kết nối trực tiếp. Proxy lỗi sẽ báo lỗi cho account đó, không tự chuyển sang kết nối trực tiếp. Tên miền server game được gửi cho proxy phân giải.
+
+Với account đã có, chọn account rồi đổi/xem/xóa proxy:
+
+```text
+\select 0
+\proxy 158.178.230.234:1080:MAT_KHAU_PROXY
+\proxy
+```
+
+`\proxy` không có tham số chỉ hiện địa chỉ và trạng thái xác thực, không hiện mật khẩu. `\proxy off` xóa cấu hình proxy, chuyển sang trực tiếp từ lần kết nối tới. Thay đổi khi đang online không ngắt phiên đang chạy; đăng xuất rồi đăng nhập lại để áp dụng ngay. Trong GUI, ô **Proxy SOCKS5** có trong **Thêm tài khoản / Cài đặt hồ sơ**, che nội dung nhập; xóa trống ô này để bỏ proxy.
+
+Thông tin xác thực proxy được lưu dạng văn bản trong `~/.pbe-client/accounts/`, cùng hồ sơ account; trên Linux/macOS file chỉ cấp quyền đọc/ghi cho chủ sở hữu. Xóa account cũng xóa proxy đã lưu. Mật khẩu **game** vẫn chỉ giữ trong bộ nhớ và được hỏi khi đăng nhập. Hồ sơ có proxy dùng định dạng phiên bản 2; client cũ sẽ bỏ qua hồ sơ này thay vì vô tình đăng nhập trực tiếp.
+
+Đã kiểm thử proxy giả lập và nhiều phiên offline. Người dùng đã live test proxy Oracle: kết nối SOCKS5 có xác thực, đăng nhập server game, đồng bộ dữ liệu và tải danh sách nhân vật thành công. Chưa xác minh phiên chơi dài hoặc nhiều proxy online đồng thời. Phần bắt tay dùng SOCKS5 TCP CONNECT theo [RFC 1928](https://www.rfc-editor.org/rfc/rfc1928) và xác thực user/pass theo [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929).
 
 ## Giữ CLI chạy sau khi rời VPS
 

@@ -132,10 +132,12 @@ public final class AccountSession implements AutoCloseable {
             }
             synchronized (this) {
                 if (!current(c)) return;
-                setState(State.CONNECTING, c.profile.host() + ":" + c.profile.port());
-                c.socket = new Socket();
+                setState(State.CONNECTING, c.profile.host() + ":" + c.profile.port()
+                    + (c.profile.proxy() == null ? "" : " qua " + c.profile.proxy()));
+                c.socket = new Socket(java.net.Proxy.NO_PROXY);
             }
-            c.socket.connect(new InetSocketAddress(c.profile.host(), c.profile.port()), 10_000);
+            if (c.profile.proxy() == null) c.socket.connect(new InetSocketAddress(c.profile.host(), c.profile.port()), 10_000);
+            else c.profile.proxy().connect(c.socket, c.profile.host(), c.profile.port(), 10_000);
             c.socket.setTcpNoDelay(true); c.socket.setKeepAlive(true);
             DataInputStream input = new DataInputStream(new BufferedInputStream(c.socket.getInputStream()));
             DataOutputStream output = new DataOutputStream(new BufferedOutputStream(c.socket.getOutputStream()));
@@ -201,6 +203,7 @@ public final class AccountSession implements AutoCloseable {
         }
     }
     private static String networkError(Exception e) {
+        if (e instanceof SocksProxy.Failure) return e.getMessage();
         if (e instanceof UnknownHostException) return "Không phân giải được tên server";
         if (e instanceof SocketTimeoutException) return "Kết nối quá thời hạn";
         if (e instanceof EOFException) return "Server đóng kết nối";

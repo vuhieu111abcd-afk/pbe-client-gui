@@ -3,7 +3,14 @@ package pbe;
 import java.util.UUID;
 
 public record Profile(UUID id, String label, String username, String host, int port,
-                      String character, boolean reconnect, int retries, int serverId) {
+                      String character, boolean reconnect, int retries, int serverId, SocksProxy proxy) {
+    public Profile(UUID id, String label, String username, String host, int port,
+                   String character, boolean reconnect, int retries, int serverId) {
+        this(id, label, username, host, port, character, reconnect, retries, serverId, null);
+    }
+    public Profile withProxy(SocksProxy value) {
+        return new Profile(id, label, username, host, port, character, reconnect, retries, serverId, value);
+    }
     public Profile {
         if (id == null) throw new IllegalArgumentException("Thiếu ID tài khoản");
         label = label.strip(); username = username.strip(); host = host.strip(); character = character.strip();

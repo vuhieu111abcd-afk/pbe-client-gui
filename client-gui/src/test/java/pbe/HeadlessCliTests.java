@@ -221,8 +221,10 @@ public final class HeadlessCliTests {
 
             // Feed commands via simulated stdin
             String inputLines = String.join("\n",
-                "\\add Bot1 testuser1 secret123",
+                "\\add Bot1 testuser1 secret123 --proxy 127.0.0.1:1080:proxy-test-secret",
                 "\\add Bot2 testuser2 secret456",
+                "\\proxy 127.0.0.1:1081:custom:second-proxy-secret",
+                "\\proxy",
                 "0",
                 "\\acc",
                 "\\status",
@@ -247,6 +249,10 @@ public final class HeadlessCliTests {
                 check(output.contains("Bot1") && output.contains("testuser1"), "CLI \\acc lists added profile");
                 check(output.contains("[TỔNG QUAN TÀI KHOẢN: Bot1]"), "CLI \\status ran for selected profile");
                 check(output.contains("DANH SÁCH LỆNH HEADLESS"), "CLI \\help displayed help text");
+                List<Profile> saved = store.load();
+                check(saved.stream().anyMatch(p->p.label().equals("Bot1") && p.proxy().username().equals("proxyuser") && p.proxy().password().equals("proxy-test-secret")), "Add command persists shorthand proxy");
+                check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.proxy().username().equals("custom") && p.proxy().port()==1081), "Proxy command edits only selected account");
+                check(!output.contains("proxy-test-secret") && !output.contains("second-proxy-secret"), "CLI status/help never prints proxy secrets");
             } finally {
                 System.setOut(originalOut);
                 manager.close();

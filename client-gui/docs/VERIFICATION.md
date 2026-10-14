@@ -1,5 +1,12 @@
 # Kết quả xác minh
 
+## Proxy SOCKS5 theo tài khoản — 13/10/2026
+
+- Thêm proxy vào hồ sơ GUI và CLI (`\add ... --proxy ...`, `\proxy`). Lưu qua lần mở app, dùng lại khi đăng nhập/reconnect, xóa cùng account. Hồ sơ cũ không có proxy tiếp tục kết nối trực tiếp.
+- Socket và user/pass thuộc từng phiên, không dùng Authenticator hoặc cấu hình SOCKS toàn tiến trình. Khi proxy từ chối xác thực/kết nối, không chuyển sang kết nối trực tiếp. Mật khẩu proxy không hiện trong chuỗi mô tả hồ sơ/trạng thái; file lưu có quyền 0600 trên POSIX và dùng schema 2 để client cũ không mở nhầm theo đường trực tiếp.
+- Build Java 17 và **255 assertions** đạt: 47 giao thức/session, 29 proxy, 53 PBE, 34 Auto50, 51 đập đồ riêng, 41 CLI. Proxy giả lập kiểm tra user/pass riêng, không xác thực, tên miền server được chuyển nguyên cho proxy, phản hồi địa chỉ IPv4/IPv6/domain, đăng nhập game qua hai tunnel, ngắt một phiên, kết nối lại, từ chối xác thực và CONNECT. Đã kiểm tra lưu/đọc/xóa proxy và các lệnh CLI không in mật khẩu proxy.
+- Đã build `dist/PBE-Client.jar`. Người dùng xác nhận live test qua proxy Oracle có xác thực: kết nối, nhận khóa, đăng nhập, đồng bộ data/map/skill/item và tải danh sách nhân vật thành công (trạng thái CHARACTERS). Log được cung cấp chưa xác minh vào nhân vật, chơi dài, reconnect hoặc nhiều proxy online đồng thời; chưa đo RAM nhiều proxy. Xem [cách cấu hình](../../README.md#proxy-socks5-riêng-từng-tài-khoản).
+
 ## Đập đồ riêng — 13/10/2026
 
 - Nhánh `codex/standalone-gear` xuất phát từ main `b64c5cb`. Thêm menu thứ 18 và lệnh `dapdo` / `\dapdo`, chạy trong vòng auto PBE hiện có, không cần bật Auto50. Cài đặt bật/tắt và yên dự phòng lưu riêng từng tài khoản.

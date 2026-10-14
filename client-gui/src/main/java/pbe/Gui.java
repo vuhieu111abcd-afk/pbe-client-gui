@@ -328,20 +328,23 @@ final class Gui extends JPanel {
         JTextField label = new JTextField(p.label()), user = new JTextField(p.username()), host = new JTextField(p.host());
         JTextField preferred = new JTextField(p.character());
         JPasswordField password = new JPasswordField();
+        JPasswordField proxy = new JPasswordField(p.proxy() == null ? "" : p.proxy().inputValue());
+        proxy.setToolTipText("SOCKS5: host:port:pass (user proxyuser) hoặc host:port:user:pass. Lưu cùng hồ sơ; trống để bỏ proxy. Áp dụng lần kết nối tới.");
         JSpinner port = new JSpinner(new SpinnerNumberModel(p.port(), 1, 65535, 1));
         JSpinner retry = new JSpinner(new SpinnerNumberModel(p.retries(), 0, 10, 1));
         JSpinner server = new JSpinner(new SpinnerNumberModel(p.serverId(), 0, 127, 1));
         JCheckBox reconnect = new JCheckBox("Tự kết nối lại khi lỗi mạng", p.reconnect());
-        JPanel form = new JPanel(new GridLayout(0, 2, 10, 12)); form.setPreferredSize(new Dimension(550, 370));
+        JPanel form = new JPanel(new GridLayout(0, 2, 10, 12)); form.setPreferredSize(new Dimension(650, 410));
         Object[][] fields = {{"Tên hiển thị", label}, {"Username", user}, {"Mật khẩu (trống: giữ trong bộ nhớ)", password},
-            {"Server", host}, {"Port", port}, {"Nhân vật ưu tiên (không bắt buộc)", preferred},
+            {"Server", host}, {"Port", port}, {"Proxy SOCKS5 (lưu; host:port:user:pass)", proxy}, {"Nhân vật ưu tiên (không bắt buộc)", preferred},
             {"Kết nối lại", reconnect}, {"Số lần thử tối đa", retry}, {"Server ID trong gói login", server}};
         for (Object[] field : fields) { form.add(new JLabel((String)field[0])); form.add((Component)field[1]); }
         if (JOptionPane.showConfirmDialog(this, form, session == null ? "Thêm tài khoản" : "Cài đặt · " + p.label(),
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
         try {
             Profile updated = new Profile(p.id(), label.getText(), user.getText(), host.getText(), (Integer)port.getValue(),
-                preferred.getText(), reconnect.isSelected(), (Integer)retry.getValue(), (Integer)server.getValue());
+                preferred.getText(), reconnect.isSelected(), (Integer)retry.getValue(), (Integer)server.getValue(),
+                SocksProxy.parse(new String(proxy.getPassword())));
             char[] secret = password.getPassword(); password.setText("");
             files.execute(() -> {
                 try {

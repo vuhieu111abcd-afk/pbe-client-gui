@@ -8,6 +8,8 @@
 
 JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Chế độ này dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, và heap ban đầu 16 MB. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS.
 
+Mỗi account có thể lưu proxy SOCKS5 riêng khi thêm: `\add Acc1 username1 --proxy host:port:user:pass`. Dạng `host:port:pass` dùng user `proxyuser`. Dùng `\proxy` để xem hoặc `\proxy <địa chỉ>` để sửa account đang chọn; GUI có ô proxy trong Thêm tài khoản/Cài đặt hồ sơ. Proxy lưu cùng account và dùng lại sau khi mở app; mật khẩu game không lưu xuống đĩa. Xem [hướng dẫn proxy](../README.md#proxy-socks5-riêng-từng-tài-khoản).
+
 Sau khi build, chạy từ thư mục `client-gui`:
 
 ~~~sh

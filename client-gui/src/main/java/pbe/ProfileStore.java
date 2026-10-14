@@ -20,13 +20,16 @@ public final class ProfileStore {
             for (Path file : files.filter(p -> p.toString().endsWith(".properties")).sorted().toList()) {
                 try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
                     Properties p = new Properties(); p.load(reader);
-                    if (!"1".equals(p.getProperty("schemaVersion"))) throw new IOException("Schema không hỗ trợ");
+                    String schema = p.getProperty("schemaVersion");
+                    if (!"1".equals(schema) && !"2".equals(schema)) throw new IOException("Schema không hỗ trợ");
+                    if ("2".equals(schema) && p.getProperty("proxy", "").isBlank()) throw new IOException("Thiếu proxy đã cấu hình");
                     UUID id = UUID.fromString(p.getProperty("id"));
                     if (!file.getFileName().toString().equals(id + ".properties")) throw new IOException("ID không khớp file");
                     result.add(new Profile(id, p.getProperty("label"), p.getProperty("username"),
                         p.getProperty("host"), Integer.parseInt(p.getProperty("port")),
                         p.getProperty("character", ""), Boolean.parseBoolean(p.getProperty("reconnect")),
-                        Integer.parseInt(p.getProperty("retries", "3")), Integer.parseInt(p.getProperty("serverId", "0"))));
+                        Integer.parseInt(p.getProperty("retries", "3")), Integer.parseInt(p.getProperty("serverId", "0")),
+                        SocksProxy.parse(p.getProperty("proxy", ""))));
                 } catch (Exception e) { errors.add(file.getFileName() + ": cấu hình không hợp lệ"); }
             }
         }
@@ -34,14 +37,18 @@ public final class ProfileStore {
     }
     public void save(Profile profile) throws IOException {
         Properties p = new Properties();
-        p.setProperty("schemaVersion", "1"); p.setProperty("id", profile.id().toString());
+        // Older clients must reject proxy profiles, not silently log in using a direct connection.
+        p.setProperty("schemaVersion", profile.proxy() == null ? "1" : "2"); p.setProperty("id", profile.id().toString());
         p.setProperty("label", profile.label()); p.setProperty("username", profile.username());
         p.setProperty("host", profile.host()); p.setProperty("port", "" + profile.port());
         p.setProperty("character", profile.character()); p.setProperty("reconnect", "" + profile.reconnect());
         p.setProperty("retries", "" + profile.retries()); p.setProperty("serverId", "" + profile.serverId());
+        if (profile.proxy() != null) p.setProperty("proxy", profile.proxy().inputValue());
         Path temp = Files.createTempFile(directory, ".profile-", ".tmp");
         try {
-            try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) { p.store(writer, "PBE account settings - no credentials"); }
+            if (Files.getFileStore(temp).supportsFileAttributeView("posix"))
+                Files.setPosixFilePermissions(temp, java.nio.file.attribute.PosixFilePermissions.fromString("rw-------"));
+            try (Writer writer = Files.newBufferedWriter(temp, StandardCharsets.UTF_8)) { p.store(writer, "PBE account settings - may contain proxy credentials; no game secrets"); }
             Path target = directory.resolve(profile.id() + ".properties");
             try { Files.move(temp, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
             catch (AtomicMoveNotSupportedException e) { Files.move(temp, target, StandardCopyOption.REPLACE_EXISTING); }

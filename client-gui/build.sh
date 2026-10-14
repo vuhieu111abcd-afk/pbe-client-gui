@@ -21,6 +21,7 @@ if [ "$#" -gt 0 ] && [ "$1" = test ]; then
   find src/test/java -name '*.java' -print > build/test-sources.txt
   javac --release 17 -encoding UTF-8 -cp build/classes -d build/test-classes @build/test-sources.txt
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.Tests
+  java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.ProxyTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.LegacyTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.legacy.Auto50Tests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.legacy.GearTests

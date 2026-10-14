@@ -265,6 +265,7 @@ public final class HeadlessCli {
             case "acc", "accounts", "list", "ls" -> handleAccountsList();
             case "select", "sel" -> handleSelectAccount(args);
             case "add" -> handleAddAccount(args);
+            case "proxy" -> handleProxy(args);
             case "del", "delete", "remove" -> handleDeleteAccount(args);
             case "login" -> handleLogin(args);
             case "logout", "disconnect", "disc" -> handleLogout(args);
@@ -379,7 +380,8 @@ public final class HeadlessCli {
             LỆNH QUẢN LÝ TÀI KHOẢN:
               \\acc                    : Xem danh sách tất cả tài khoản và trạng thái tóm tắt.
               \\select <tên/số>        : Chọn tài khoản để điều khiển (ví dụ: \\select 0 hoặc \\select Acc1).
-              \\add <tên> <user> [pass]: Thêm hồ sơ tài khoản mới.
+              \\add <tên> <user> [pass] [--proxy host:port:user:pass]: Thêm hồ sơ, lưu proxy.
+              \\proxy [host:port:user:pass|off]: Xem/đổi proxy tài khoản đang chọn; lưu qua lần mở app.
               \\del <tên/số>           : Xóa hồ sơ tài khoản.
               \\login [tên/số/all]     : Đăng nhập tài khoản (tự động chuyển sang điều khiển tài khoản đó).
               \\logout [tên/số/all]    : Ngắt kết nối tài khoản đang chọn (hoặc tất cả).
@@ -622,26 +624,37 @@ public final class HeadlessCli {
     }
 
     private void handleAddAccount(String args) {
+        SocksProxy proxy = null;
+        int proxyFlag = args.indexOf(" --proxy ");
+        if (proxyFlag >= 0) {
+            try { proxy = SocksProxy.parse(args.substring(proxyFlag + 9)); }
+            catch (IllegalArgumentException e) { out.println(e.getMessage()); return; }
+            if (proxy == null) { out.println("Thiếu địa chỉ proxy sau --proxy"); return; }
+            args = args.substring(0, proxyFlag);
+        }
         if (args.isBlank()) {
             out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port]");
             return;
         }
         String[] parts = args.split("\\s+");
+        if (parts.length > 5 || Arrays.asList(parts).contains("--proxy")) {
+            out.println("Cú pháp: \\add <tên> <user> [pass] [host] [port] [--proxy host:port:user:pass]"); return;
+        }
         if (parts.length < 2) {
             out.println("Cần ít nhất tên hồ sơ và username. Cú pháp: \\add <tên> <username>");
             return;
         }
         String label = parts[0];
         String username = parts[1];
-        char[] pass = parts.length > 2 && !parts[2].isBlank() ? parts[2].toCharArray() : new char[0];
+        char[] pass = parts.length > 2 && !parts[2].equals("-") ? parts[2].toCharArray() : new char[0];
         String host = parts.length > 3 ? parts[3] : "nj4.teamobi.com";
         int port = 14444;
         if (parts.length > 4) {
-            try { port = Integer.parseInt(parts[4]); } catch (Exception ignored) {}
+            try { port = Integer.parseInt(parts[4]); } catch (NumberFormatException e) { out.println("Port server không hợp lệ"); return; }
         }
 
-        Profile p = new Profile(UUID.randomUUID(), label, username, host, port, "", false, 3, 0);
         try {
+            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, "", false, 3, 0, proxy);
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
@@ -651,6 +664,20 @@ public final class HeadlessCli {
         } catch (Exception e) {
             out.printf("Lỗi thêm tài khoản: %s%n", e.getMessage());
         }
+    }
+
+    private void handleProxy(String args) {
+        AccountSession target = selected;
+        if (target == null) { out.println("Chọn tài khoản bằng \\select trước"); return; }
+        if (args.isBlank()) {
+            out.println("Proxy: " + (target.profile().proxy() == null ? "kết nối trực tiếp" : target.profile().proxy())); return;
+        }
+        try {
+            SocksProxy proxy = args.equalsIgnoreCase("off") ? null : SocksProxy.parse(args);
+            Profile updated = target.profile().withProxy(proxy);
+            store.save(updated); target.updateProfile(updated);
+            out.println("Đã lưu proxy cho " + updated.label() + ". Áp dụng từ lần kết nối tiếp theo.");
+        } catch (IOException | IllegalArgumentException e) { out.println("Không lưu được proxy: " + e.getMessage()); }
     }
 
     private void handleDeleteAccount(String arg) {
