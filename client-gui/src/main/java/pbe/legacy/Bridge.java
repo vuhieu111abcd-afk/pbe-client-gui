@@ -35,6 +35,12 @@ public final class Bridge {
         return engine().resource(path.startsWith("/") ? path.substring(1) : path);
     }
     public static void send(Object message) { engine().send(message); }
+    public static void scheduledDisconnect(Object connection) {
+        try {
+            LegacyEngine current=engine();
+            if(Boolean.TRUE.equals(current.field(null,"bA","d",boolean.class)))current.scheduledDisconnect();
+        } catch (Exception e) { throw new IllegalStateException("Không xử lý được lịch Auto On-Off",e); }
+    }
     public static void menu(Object vector) { engine().menu(vector); }
     public static void input(Object owner, String text, Object command, int type) { engine().input(owner,text,command,type); }
     public static void dialog(String text,Object a,Object b,Object c) { engine().dialog(text,a,b,c); }

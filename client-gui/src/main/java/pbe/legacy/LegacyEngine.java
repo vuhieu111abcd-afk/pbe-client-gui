@@ -46,6 +46,8 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile GearRuntime gear;
     private Runnable auto50Reconnect;
     private volatile boolean resumeAuto50;
+    private volatile Runnable scheduledReconnect;
+    private volatile String resumeTaskCommand = "";
     private static final class LogicThreadGroup extends ThreadGroup {
         private volatile Consumer<String> handler;
         @SuppressWarnings("removal")
@@ -223,6 +225,10 @@ public final class LegacyEngine implements AutoCloseable {
     public boolean auto50Running(){return auto50!=null&&auto50.running();}
     public boolean auto50ResumePending(){return resumeAuto50;}
     public void auto50Reconnect(Runnable callback,boolean resume){auto50Reconnect=callback;resumeAuto50=resume;}
+    public void scheduledReconnect(Runnable callback){scheduledReconnect=callback;}
+    void scheduledDisconnect(){Runnable callback=scheduledReconnect;if(callback!=null)callback.run();}
+    public String autoTaskCommand(){return resumeTaskCommand;}
+    public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}}
     void sendAuto50(Protocol.Packet packet){if(!closed){
@@ -287,8 +293,13 @@ public final class LegacyEngine implements AutoCloseable {
         if(command.equals("auto50")||command.equals("cd50")){auto50().settings();return;}
         if(command.equals("auto50 on")){auto50().start();return;}
         if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();return;}
-        boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},text.trim());
+        String commandText=text.trim();
+        Object previous=field(null,"A","a",type("c"));
+        boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
+        Object current=field(null,"A","a",type("c"));
+        if(current==null)resumeTaskCommand="";
+        else if(current!=previous)resumeTaskCommand=commandText;
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     public CompletableFuture<Void> formAction(long rev, Displayable form, Command command, Runnable edit) {
@@ -322,6 +333,11 @@ public final class LegacyEngine implements AutoCloseable {
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
         if(resumeAuto50){auto50().start();resumeAuto50=false;}
+        if(!resumeTaskCommand.isEmpty()){
+            String command=resumeTaskCommand;resumeTaskCommand="";
+            boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},command);
+            if(!handled)notice("Không khôi phục được tác vụ auto đã lưu: "+command);
+        }
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }
     void send(Object message) {
@@ -357,7 +373,25 @@ public final class LegacyEngine implements AutoCloseable {
         if(value==null)records.remove(name);else records.put(name,value.clone());
         if(persistent(name)) try {Files.createDirectories(root);Path path=recordPath(name);if(value==null)Files.deleteIfExists(path);else {Path temp=Files.createTempFile(root,"setting-",".tmp");try{Files.write(temp,value);Files.move(temp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}finally{Files.deleteIfExists(temp);}}}catch(IOException e){settingFailure=new IOException("Không lưu được cài đặt client: "+name,e);notice(settingFailure.getMessage());throw settingFailure;}
     }
-    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    public long nextScheduledOnDelayMillis(){
+        try{
+            byte[] bytes=record("autoOnOff");if(bytes==null)return -1;
+            String[] fields=new String(bytes,java.nio.charset.StandardCharsets.UTF_8).split(";",-1);
+            if(fields.length<4||!fields[0].equals("v2")||!fields[1].equals("1"))return -1;
+            java.time.ZonedDateTime now=java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Bangkok"));
+            java.time.ZonedDateTime next=null;
+            for(String entry:fields[3].split(",")){
+                String[] hm=entry.trim().split(":",-1);if(hm.length!=2)continue;
+                int hour=Integer.parseInt(hm[0]),minute=Integer.parseInt(hm[1]);
+                if(hour<0||hour>23||minute<0||minute>59)continue;
+                java.time.ZonedDateTime candidate=now.toLocalDate().atTime(hour,minute).atZone(now.getZone());
+                if(!candidate.isAfter(now))candidate=candidate.plusDays(1);
+                if(next==null||candidate.isBefore(next))next=candidate;
+            }
+            return next==null?-1:Math.max(1000,java.time.Duration.between(now,next).toMillis());
+        }catch(Exception ex){return -1;}
+    }
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}

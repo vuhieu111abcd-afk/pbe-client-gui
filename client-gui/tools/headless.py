@@ -81,6 +81,7 @@ class ClassFile:
   if name=='bD':
    patches[('a','(Lby;)V')]=hook('send','(Ljava/lang/Object;)V',b'\x2b')
    patches[('a','(Ljava/lang/String;)V')]=b'\xb1'
+   patches[('b','()V')]=hook('scheduledDisconnect','(Ljava/lang/Object;)V',b'\x2a')
   if name=='ci':patches[('a','(Lcv;)V')]=hook('menu','(Ljava/lang/Object;)V',b'\x2b')
   if name=='ch':
    for m in ('a','b'):patches[(m,'(Ljava/lang/String;LbZ;I)V')]=hook('input','(Ljava/lang/Object;Ljava/lang/String;Ljava/lang/Object;I)V',b'\x2a\x2b\x2c\x1d')
