@@ -375,7 +375,7 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public long nextScheduledOnDelayMillis(){
         try{
-            byte[] bytes=record("autoOnOff");if(bytes==null)return -1;
+            byte[] bytes=record("vjautoOnOff");if(bytes==null)return -1;
             String[] fields=new String(bytes,java.nio.charset.StandardCharsets.UTF_8).split(";",-1);
             if(fields.length<4||!fields[0].equals("v2")||!fields[1].equals("1"))return -1;
             java.time.ZonedDateTime now=java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Bangkok"));
