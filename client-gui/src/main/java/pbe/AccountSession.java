@@ -268,15 +268,20 @@ public final class AccountSession implements AutoCloseable {
     }
     private void fail(Run c, String reason, boolean recoverable) {
         if (!current(c)) return;
-        resumeAuto50=recoverable&&profile.character().equals(c.profile.character())
+        boolean autoWasRunning=resumeAuto50||!resumeTaskCommand.isEmpty()||c.legacy!=null
+            &&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()||c.legacy.autoTaskRunning());
+        boolean shouldReconnect=recoverable||autoWasRunning;
+        resumeAuto50=shouldReconnect&&profile.character().equals(c.profile.character())
             &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()));
-        if(recoverable&&c.legacy!=null&&!c.legacy.auto50Running())resumeTaskCommand=c.legacy.autoTaskCommand();
-        if(recoverable)captureResumeLocation(c);
+        if(shouldReconnect&&c.legacy!=null&&!c.legacy.auto50Running()){
+            String task=c.legacy.autoTaskCommand();if(!task.isEmpty())resumeTaskCommand=task;
+        }
+        if(shouldReconnect)captureResumeLocation(c);
         if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
             && profile.port() == c.profile.port() && profile.serverId() == c.profile.serverId();
-        if (recoverable && sameIdentity && profile.reconnect() && attempts < profile.retries() && password.length > 0) {
+        if (shouldReconnect && sameIdentity && profile.reconnect() && attempts < profile.retries() && password.length > 0) {
             int delay = Math.min(30, 2 << attempts++);
             setState(State.RETRY_WAIT, reason + " · thử lại sau " + delay + "s");
             retry = scheduler.schedule(() -> {

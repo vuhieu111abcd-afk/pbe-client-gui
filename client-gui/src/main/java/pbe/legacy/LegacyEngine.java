@@ -229,6 +229,10 @@ public final class LegacyEngine implements AutoCloseable {
     public void scheduledReconnect(Runnable callback){scheduledReconnect=callback;}
     void scheduledDisconnect(){Runnable callback=scheduledReconnect;if(callback!=null)callback.run();}
     public String autoTaskCommand(){return resumeTaskCommand;}
+    public boolean autoTaskRunning(){
+        if(closed||!ready)return false;
+        try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
+    }
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
     public int resumeMapId(){return resumeMapId;}
