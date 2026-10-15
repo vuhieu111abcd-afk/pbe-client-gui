@@ -77,7 +77,12 @@ class ClassFile:
     target=targets[owner,mn,desc];new=self.method(*target)
     replacements.append((bytes([182 if owner=='java/lang/Class' else 184])+U2(idx),b'\xb8'+U2(new)))
   def hook(n,d,args):return args+b'\xb8'+U2(self.method(n,d))+b'\xb1'
-  patches={}
+  patches={};originals={}
+  if name=='s':
+   patches[('m','()V')]=hook('pkNegativeTick','(Ljava/lang/Object;)V',b'\x2a')
+   originals[('m','()V')]='pbeOriginalTick'
+   patches[('n','()V')]=hook('pkNegativeStart','(Ljava/lang/Object;)V',b'\x2a')
+   originals[('n','()V')]='pbeOriginalStart'
   if name=='bD':
    patches[('a','(Lby;)V')]=hook('send','(Ljava/lang/Object;)V',b'\x2b')
    patches[('a','(Ljava/lang/String;)V')]=b'\xb1'
@@ -94,9 +99,13 @@ class ClassFile:
   self.i=self.end;out=self.take(6);n=self.u2();out+=U2(n)+self.take(2*n)
   n=self.u2();out+=U2(n)
   for _ in range(n):out+=self.take(6)+self.attrs()
-  n=self.u2();out+=U2(n);found=set()
+  n=self.u2();out+=U2(n+len(originals));found=set()
   for _ in range(n):
    header=self.take(6);_,ni,di=struct.unpack('>HHH',header);key=(self.cp[ni],self.cp[di]);patch=patches.get(key)
+   if key in originals:
+    start=self.i
+    out+=header[:2]+U2(self.utf(originals[key]))+header[4:]+self.attrs(replace=replacements)
+    self.i=start
    if patch is not None:found.add(key)
    out+=header+self.attrs(patch,replacements)
   assert found==set(patches),(name,set(patches)-found)

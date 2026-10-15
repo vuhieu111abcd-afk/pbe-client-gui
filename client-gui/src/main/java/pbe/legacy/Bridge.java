@@ -23,6 +23,14 @@ public final class Bridge {
         engine().checkAuto50();
     }
     public static void gc() {} // Original invokes global GC during rendering; never stop all accounts for it.
+    public static void pkNegativeTick(Object task)throws Exception {
+        engine().pkNegative().tick(task);
+    }
+    public static void pkNegativeStart(Object task)throws Exception {
+        LegacyEngine e=engine();
+        e.call(task,"s","pbeOriginalStart",void.class,new Class<?>[0]);
+        e.pkNegative().reset(task);
+    }
     private static Object filter(String name,Class<?> result)throws Exception{return engine().call(null,"G",name,result,new Class<?>[0]);}
     private static boolean ownsGear()throws Exception{return engine().gear()!=null&&engine().gear().ownsFilters();}
     public static boolean gearTick(){try{return ownsGear()?engine().gear().tick():(Boolean)filter("b",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}

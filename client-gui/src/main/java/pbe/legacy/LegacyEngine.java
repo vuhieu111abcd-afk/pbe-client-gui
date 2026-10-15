@@ -44,6 +44,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile IOException settingFailure;
     private volatile Auto50Runtime auto50;
     private volatile GearRuntime gear;
+    private final PkNegativeRuntime pkNegative=new PkNegativeRuntime(this);
     private Runnable auto50Reconnect;
     private volatile boolean resumeAuto50;
     private volatile Runnable scheduledReconnect;
@@ -223,6 +224,7 @@ public final class LegacyEngine implements AutoCloseable {
         catch(RuntimeException ex){throw ex;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được đồ mồi",ex);}
     }
     GearRuntime gear(){return gear;}
+    PkNegativeRuntime pkNegative(){return pkNegative;}
     public boolean auto50Running(){return auto50!=null&&auto50.running();}
     public boolean auto50ResumePending(){return resumeAuto50;}
     public void auto50Reconnect(Runnable callback,boolean resume){auto50Reconnect=callback;resumeAuto50=resume;}
