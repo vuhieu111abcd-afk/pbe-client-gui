@@ -1,5 +1,23 @@
 # Kết quả xác minh
 
+## Mồi và tìm seed thử nghiệm — 14/10/2026
+
+- Thêm `c2` riêng từng account: giữ một đồ rác +0, đá mồi cấp 1–4 (ID 0–3) tách khỏi phần giữ cho món chính, nhận kết quả nâng rồi tách về +0.
+- Tính tỷ lệ từ dữ liệu trang bị/đá, lọc từ 15 kết quả trong 10 triệu seed đầu; nhiều ứng viên thì lấy thêm kết quả, sai/không khớp thì xét khoảng cao hơn rộng 5 triệu. Một luồng nền chung, không giữ mảng hàng triệu ứng viên theo account. Lưu nhật ký CSV trong record account, không mang mô hình RNG qua reconnect. Lượt luyện đá xen vào được ghi nhận như một quan sát bổ sung, không thay thế số lượt đập mồi tối thiểu.
+- Nhịp gửi nâng 5000 ms, cửa sổ tách 4000 ms; trễ/bất định thì dừng hoặc bỏ mốc, không gửi chồng. Chặn dùng/bán/bỏ món mồi và thao tác lò khác xen vào chuỗi.
+- Chỉ build Java 17 và rà soát diff. **Không chạy bộ test, mô phỏng hoặc live test cho thay đổi này theo yêu cầu người dùng.** Mốc 334 assertions dưới đây là kết quả của bản trước khi thêm mồi.
+- Chưa xác minh tăng tỷ lệ thành công, chưa commit/push.
+
+## Luyện 3 viên và giới hạn trang bị — 14/10/2026
+
+- Bỏ trần +4 của menu đập đồ riêng; dùng giới hạn thật do client trả về. Luyện đúng 3 viên cùng cấp, cần ô trống nhận kết quả; chọn/tiêu thụ đá theo mức nâng tiếp theo: +1–5 dùng tối đa đá 5, +6–8 đá 7, +9–12 đá 8, +13–14 đá 9, +15–16 đá 10. Giữ nguyên mức yên dự phòng và bảo vệ Item Nhặt.
+- Build Java 17 và toàn bộ bộ kiểm thử đạt **334 assertions** (47 giao thức/session, 29 proxy, 53 PBE, 34 Auto50, 130 đập đồ, 41 CLI).
+- Kiểm tra phản hồi luyện thành công và thất bại qua bộ giải mã PBE thật: tiêu thụ 3 viên, nhận đúng ID/cấp và ô túi server chỉ định. Khi trượt, giữ viên đá cùng cấp cũ; không tự giả định nhận đá cao hơn.
+- Đã mở rộng nâng sang mọi trang bị thường hợp lệ đang mặc, không giới hạn ID Wanted. Kiểm tra đồ ngoài Wanted, giới hạn +16, bỏ qua đồ tân thủ dưới cấp yêu cầu 10/nhóm đồ đặc biệt, không thay đồ đang mặc bằng Wanted 3x. Wanted chỉ còn giới hạn phần nhặt/mặc bổ sung.
+- Thêm `c1` cho phép nâng bình thường từ +9 lên +10 trở lên, mặc định bật theo lựa chọn mới của người dùng. Hồ sơ mới/cấu hình v1 dùng mặc định này; cấu hình v2 giữ nguyên giá trị đã lưu. Kiểm tra lựa chọn tắt chặn tháo/đập từ +9, lưu/đọc lại cả bật và tắt riêng từng tài khoản. Chuỗi phản hồi giả lập qua decoder thật kiểm tra món ngoài Wanted +9, gửi đá cấp 8, nhận trượt tụt +8 và mặc lại đúng món.
+- Chạy [bài thử RNG](../tools/RngBaitExperiment.java): đối chiếu 400.000 lượt với Java Random, chọn ứng viên trong 2 triệu trạng thái khớp 15 kết quả mồi và thử 500.000 lần/kịch bản. Với đập thật 40%, chênh lệch so với đập thường là −0,077 điểm % khi không xen lượt và +0,085 điểm % khi xen 0–5 lượt; cả hai khoảng 95% chứa 0. Chưa thấy lợi ích của chiến thuật chọn seed này; chưa đưa đồ mồi/tách tự động/dự đoán seed vào auto. Xem cách chạy và giới hạn mô phỏng trong [GEAR.md](GEAR.md#kết-quả-mô-phỏng-trước-khi-tích-hợp-mồi).
+- Chưa live test, chưa commit/push thay đổi này.
+
 ## Proxy SOCKS5 theo tài khoản — 13/10/2026
 
 - Thêm proxy vào hồ sơ GUI và CLI (`\add ... --proxy ...`, `\proxy`). Lưu qua lần mở app, dùng lại khi đăng nhập/reconnect, xóa cùng account. Hồ sơ cũ không có proxy tiếp tục kết nối trực tiếp.

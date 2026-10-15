@@ -1,6 +1,6 @@
 # PBE Client Manager
 
-Menu [Đập đồ riêng · Lọc rồi nâng +4](client-gui/docs/GEAR.md) lọc option trước khi chọn Wanted, chạy kèm auto PBE và giữ tối thiểu 10.000 yên cho đập/luyện đá. Mở bằng `dapdo` hoặc `\dapdo` sau khi vào nhân vật. Tính năng đã có trên `main`, mới kiểm thử offline, chưa live test.
+Menu [Đập đồ riêng · Lọc và nâng trang bị](client-gui/docs/GEAR.md) nâng mọi trang bị hợp lệ đang mặc, chạy kèm auto PBE và giữ tối thiểu 10.000 yên cho đập/luyện đá. Mở bằng `dapdo` hoặc `\dapdo` sau khi vào nhân vật. Luyện 3 viên cùng cấp, trần đá theo mức nâng tiếp theo, dừng ở giới hạn thật của trang bị. `c1` mặc định bật để nâng bình thường theo tỷ lệ game cả từ +9 lên +10 trở lên. `c2` bật mồi thử nghiệm: đá cấp 1–4 (ID 0–3), tách sau thành công, lọc seed từ 15 kết quả. Bản có mồi mới chỉ build, chưa chạy test hoặc live test.
 
 Quản lý nhiều tài khoản PBE trong một tiến trình, mỗi tài khoản có kết nối, trạng thái và cài đặt riêng. Mặc định chạy giao diện dòng lệnh để tiết kiệm RAM trên VPS; có thể bật Swing GUI với `--gui`. Không dựng đồ họa game. Mặc định không ghi log opcode; thêm `debug` khi mở để chẩn đoán.
 
@@ -58,7 +58,7 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Mở menu chính, NST, Auto 10/20 hoặc Auto50 |
-| `dapdo`, `\dapdo` | Mở cài đặt lọc đồ → chọn Wanted → nâng tối đa +4, chạy kèm auto |
+| `dapdo`, `\dapdo` | Mở cài đặt lọc đồ, nâng trang bị đang mặc theo giới hạn thật, chạy kèm auto |
 | `cd50`, `as50`, `auto50 on`, `auto50 off`, `\messages` | Cài đặt, bật/tắt và xem thông báo Auto50 |
 | `\choose <số>`, `\form`, `\set t0 <giá trị>`, `\save`, `\cancel` | Chọn menu, chỉnh và lưu form |
 | `\chat map <nội dung>`, `\chat pm <tên> <nội dung>` | Chat map hoặc chat riêng |

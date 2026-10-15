@@ -244,6 +244,7 @@ public final class Tests {
         static Protocol.Packet templates(int sub) throws IOException {
             return Protocol.sub(-28,sub,o -> {
                 o.writeByte(1);
+                if(sub==-122){for(int i=0;i<5;i++)o.writeInt(0);o.writeByte(0);o.writeByte(2);o.writeLong(100);o.writeLong(2000);}
                 if(sub==-121){o.writeByte(1);o.writeUTF("Làng");o.writeByte(0);o.writeShort(0);}
                 if(sub==-119){o.writeByte(0);o.writeShort(1);o.writeByte(16);o.writeByte(2);o.writeUTF("Bình HP");o.writeUTF("Hồi HP");o.writeByte(1);o.writeShort(0);o.writeShort(0);o.writeBoolean(false);}
                 if(sub==-120){o.writeByte(0);o.writeByte(0);}

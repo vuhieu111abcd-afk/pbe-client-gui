@@ -17,10 +17,37 @@ public final class HeadlessCliTests {
 
     public static void main(String[] args) throws Exception {
         testStatusOutput();
+        testMapTransitionsAndExperience();
         testMenuAndFormPrinting();
         testAuto50FormEditing();
         testCliInteraction();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
+    }
+
+    private static void testMapTransitionsAndExperience() throws Exception {
+        GameState game = new GameState();
+        ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        DataOutputStream data = new DataOutputStream(bytes);
+        data.writeByte(1);
+        for (int i=0;i<5;i++) { data.writeInt(3); data.write(new byte[3]); }
+        data.writeByte(1); data.writeByte(2); data.writeInt(0);
+        data.writeByte(3); data.writeLong(0); data.writeLong(100); data.writeLong(200);
+        game.readExperienceRequirements(new DataInputStream(new ByteArrayInputStream(bytes.toByteArray())));
+        check(game.experiencePercent(150)==25.0, "Experience subtracts earlier levels before computing percent");
+        check(game.experiencePercent(100)==0.0, "New level starts at zero percent");
+        check(Double.isNaN(game.experiencePercent(300)), "Missing next level is not a fabricated percent");
+        check(Profile.blank().reconnect(), "New GUI profiles reconnect by default");
+        Path root=Files.createTempDirectory("pbe-cli-transition-test");
+        try(SessionManager manager=new SessionManager(root)) {
+            HeadlessCli cli=new HeadlessCli(manager,new ProfileStore(root),root);
+            var filter=HeadlessCli.class.getDeclaredMethod("shouldPrintTransition",AccountSession.Snapshot.class);
+            filter.setAccessible(true);
+            Profile profile=Profile.blank();
+            check((boolean)filter.invoke(cli,new AccountSession.Snapshot(profile,1,AccountSession.State.ONLINE,"",game.view(),0,0,0)), "First ONLINE is shown");
+            check(!(boolean)filter.invoke(cli,new AccountSession.Snapshot(profile,1,AccountSession.State.ENTERING,"Đang chuyển bản đồ",game.view(),0,0,0)), "Map transition is silent");
+            check(!(boolean)filter.invoke(cli,new AccountSession.Snapshot(profile,1,AccountSession.State.ONLINE,"",game.view(),0,0,0)), "Map arrival is silent");
+            check((boolean)filter.invoke(cli,new AccountSession.Snapshot(profile,2,AccountSession.State.ONLINE,"",game.view(),0,0,0)), "Reconnected ONLINE is shown");
+        } finally { deleteRecursive(root); }
     }
 
     private static void testStatusOutput() throws Exception {
@@ -222,7 +249,7 @@ public final class HeadlessCliTests {
             // Feed commands via simulated stdin
             String inputLines = String.join("\n",
                 "\\add Bot1 testuser1 secret123 --proxy 127.0.0.1:1080:proxy-test-secret",
-                "\\add Bot2 testuser2 secret456",
+                "\\add Bot2 testuser2 secret456 nj3.teamobi.com 14444 Hero2",
                 "\\proxy 127.0.0.1:1081:custom:second-proxy-secret",
                 "\\proxy",
                 "0",
@@ -250,6 +277,8 @@ public final class HeadlessCliTests {
                 check(output.contains("[TỔNG QUAN TÀI KHOẢN: Bot1]"), "CLI \\status ran for selected profile");
                 check(output.contains("DANH SÁCH LỆNH HEADLESS"), "CLI \\help displayed help text");
                 List<Profile> saved = store.load();
+                check(saved.stream().allMatch(Profile::reconnect), "New CLI profiles persist reconnect enabled");
+                check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.character().equals("Hero2") && p.host().equals("nj3.teamobi.com")), "Add persists preferred character alongside server and proxy");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot1") && p.proxy().username().equals("proxyuser") && p.proxy().password().equals("proxy-test-secret")), "Add command persists shorthand proxy");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.proxy().username().equals("custom") && p.proxy().port()==1081), "Proxy command edits only selected account");
                 check(!output.contains("proxy-test-secret") && !output.contains("second-proxy-secret"), "CLI status/help never prints proxy secrets");

@@ -208,20 +208,27 @@ public final class LegacyEngine implements AutoCloseable {
         call(null,"m","a",void.class,new Class<?>[0]);
         List<Option> options=new ArrayList<>(screen.options());
         options.add(new Option("Menu Auto50",(Throwing)()->auto50().menu()));
-        options.add(new Option("Đập đồ riêng · Lọc rồi nâng +4",(Throwing)()->gear.settings()));
+        options.add(new Option("Đập đồ riêng · Lọc và nâng trang bị",(Throwing)()->gear.settings()));
         customMenu("Menu client",options);
     }
     void customMenu(String title,List<Option> options){screen=new Screen(revision.incrementAndGet(),title,List.copyOf(options),null,null,0,"");}
     synchronized Auto50Runtime auto50()throws Exception {if(auto50==null)auto50=new Auto50Runtime(this);return auto50;}
     public CompletableFuture<Void> auto50Menu(){return submit(()->auto50().menu());}
     public CompletableFuture<Void> gearMenu(){return submit(()->gear.settings());}
+    public void checkItemUse(int slot){
+        try{if(gear!=null&&!gear.allowPacket(Protocol.packet(11,out->out.writeByte(slot))))throw new IllegalStateException("Đồ mồi đang được bảo vệ");}
+        catch(RuntimeException ex){throw ex;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được đồ mồi",ex);}
+    }
     GearRuntime gear(){return gear;}
     public boolean auto50Running(){return auto50!=null&&auto50.running();}
     public boolean auto50ResumePending(){return resumeAuto50;}
     public void auto50Reconnect(Runnable callback,boolean resume){auto50Reconnect=callback;resumeAuto50=resume;}
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}}
-    void sendAuto50(Protocol.Packet packet){if(!closed){if(auto50!=null)auto50.sending(packet);outgoing.accept(packet);}}
+    void sendAuto50(Protocol.Packet packet){if(!closed){
+        try{if(gear!=null&&!gear.allowPacket(packet))return;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được bảo vệ đồ mồi",ex);}
+        if(auto50!=null)auto50.sending(packet);if(gear!=null)gear.sending(packet);outgoing.accept(packet);
+    }}
     private Option option(Object command)throws Exception {return new Option((String)field(command,"bZ","a",String.class),command);}
     void menu(Object vector) {
         try {List<Option> items=new ArrayList<>();for(Object cmd:(Vector<?>)vector)items.add(option(cmd));screen=new Screen(revision.incrementAndGet(),"Menu client",List.copyOf(items),null,null,0,"");}
@@ -296,6 +303,7 @@ public final class LegacyEngine implements AutoCloseable {
         try { receiver.execute(()->{
             try {
                 if(closed)return;
+                if(gear!=null&&!gear.beforeReceive(packet))return;
                 Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)packet.command(),packet.bytes());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
                 if(auto50!=null)auto50.received(packet);
@@ -349,9 +357,9 @@ public final class LegacyEngine implements AutoCloseable {
         if(value==null)records.remove(name);else records.put(name,value.clone());
         if(persistent(name)) try {Files.createDirectories(root);Path path=recordPath(name);if(value==null)Files.deleteIfExists(path);else {Path temp=Files.createTempFile(root,"setting-",".tmp");try{Files.write(temp,value);Files.move(temp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}finally{Files.deleteIfExists(temp);}}}catch(IOException e){settingFailure=new IOException("Không lưu được cài đặt client: "+name,e);notice(settingFailure.getMessage());throw settingFailure;}
     }
-    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}
-    @Override public void close(){closed=true;ready=false;group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+    @Override public void close(){closed=true;ready=false;if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
 }

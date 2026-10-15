@@ -9,28 +9,46 @@ import javax.microedition.lcdui.*;
 /** A gear maintenance pass on the existing auto thread, never a second auto task. */
 final class GearRuntime {
     enum Verdict { KEEP, INFO, DROP, SELL }
-    private enum Action { INFO, DROP, SELL, UNEQUIP, EQUIP, OPEN_UPGRADE, OPEN_STONE, UPGRADE, STONE }
+    private enum Action { INFO, DROP, SELL, UNEQUIP, EQUIP, OPEN_UPGRADE, OPEN_STONE, OPEN_SPLIT, UPGRADE, STONE, SPLIT }
     private static final String RECORD="GearSettings";
     private final LegacyEngine e;
-    private volatile boolean enabled,blocked;
+    private volatile boolean enabled,blocked,normalHighUpgrades=true;
+    private volatile boolean baitEnabled;
+    private volatile Object baitItem;
+    private volatile GearSeedSearch seeds=new GearSeedSearch();
+    private final ThreadLocal<Boolean> ownSend=ThreadLocal.withInitial(()->false);
+    private final ArrayDeque<String> baitHistory=new ArrayDeque<>();
+    private final String baitRunId=UUID.randomUUID().toString();
+    private static final String BAIT_HEADER="run_id,sent_ms,kind,item_id,from,stone_ids,client_percent,success,candidate_seed,predicted_roll";
+    private volatile long lastUpgradeNanos,nextUpgradeNanos,splitDeadline;
+    private long baitNoticeAt;
     private volatile int reserve=10000;
     private volatile Pending pending;
     private Object toWear;
     private long nextTick;
     private boolean returning;
+    private boolean waitingForBait;
     private int dropMap=-1;
     private final Set<Object> dropped=Collections.newSetFromMap(new IdentityHashMap<>());
     private final ThreadLocal<Object> executing=new ThreadLocal<>();
     private static final class Pending {
         final Action action;final Object item;final int slot;final long since=System.currentTimeMillis();
         List<Object> consumed=List.of();volatile boolean ack;
+        int percent,fromUpgrade,prediction=-1;long seed=-1,sentNanos,sentMillis;
+        boolean track;
         Pending(Action action,Object item,int slot){this.action=action;this.item=item;this.slot=slot;}
     }
     GearRuntime(LegacyEngine e)throws Exception {
         this.e=e;byte[] saved=e.record(RECORD);
         if(saved!=null)try(var in=new DataInputStream(new ByteArrayInputStream(saved))){
-            if(in.readInt()!=1)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
+            int version=in.readInt();if(version<1||version>3)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
             enabled=in.readBoolean();reserve=Math.max(10000,in.readInt());
+            normalHighUpgrades=version<2||in.readBoolean();
+            baitEnabled=version>=3&&in.readBoolean();
+        }
+        byte[] audit=e.record("GearBaitHistory");
+        if(audit!=null){String[] lines=new String(audit,java.nio.charset.StandardCharsets.UTF_8).split("\n");
+            if(lines.length>0&&lines[0].equals(BAIT_HEADER))for(int i=Math.max(1,lines.length-512);i<lines.length;i++)if(!lines[i].isBlank())baitHistory.addLast(lines[i]);
         }
     }
     boolean enabled(){return enabled;}
@@ -54,6 +72,7 @@ final class GearRuntime {
     boolean allowSale(int slot)throws Exception{Object[] bag=items(player(),"a");return !blocked&&pending==null&&slot>=0&&slot<bag.length&&bag[slot]!=null&&classify(bag[slot])==Verdict.SELL;}
     Verdict classify(Object item)throws Exception {
         if(item==null||template(item)==null)return Verdict.KEEP;
+        if(item==baitItem)return Verdict.KEEP;
         int type=kind(item);
         if(listed(item)||number(item,"aS","f")>0)return Verdict.KEEP;
         if(type<0||type>9&&(type<29||type>32))return Verdict.KEEP;
@@ -79,59 +98,105 @@ final class GearRuntime {
     }
     private boolean wanted(Object me,Object item)throws Exception{for(int id:wanted(me))if(id==id(item))return true;return false;}
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}
+    private boolean upgradeable(Object item)throws Exception{
+        return item!=null&&template(item)!=null&&kind(item)>=0&&kind(item)<=9
+            &&(Byte)get(template(item),"aV","c",byte.class)>=10&&maxUpgrade(item)>0;
+    }
     Object target(Object me)throws Exception {
         Object best=null;Object[] worn=items(me,"c");if(worn==null)return null;
         for(Object item:worn){
-            if(item==null||!wanted(me,item)||!acceptable(item))continue;
+            if(item==baitItem||!upgradeable(item)||!acceptable(item))continue;
             int upgrade=number(item,"aS","f");
-            int max=(Integer)e.call(item,"aS","a",int.class,new Class<?>[0]);
-            if(upgrade>=Math.min(4,max))continue;
+            if(upgrade>=maxUpgrade(item))continue;
             if(best==null||upgrade<number(best,"aS","f"))best=item;
         }return best;
     }
     private int score(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_a",int.class,new Class<?>[]{e.type("aS")},item);}
     private int fee(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_b",int.class,new Class<?>[]{e.type("aS")},item);}
+    private int maxUpgrade(Object item)throws Exception{return (Integer)e.call(item,"aS","a",int.class,new Class<?>[0]);}
+    static int stoneCapForUpgrade(int nextUpgrade){
+        if(nextUpgrade<=5)return 5;
+        if(nextUpgrade<=8)return 7;
+        if(nextUpgrade<=12)return 8;
+        if(nextUpgrade<=14)return 9;
+        return 10;
+    }
+    private int stoneCap(Object item)throws Exception{return stoneCapForUpgrade(number(item,"aS","f")+1);}
     private int[] table(String name)throws Exception{return (int[])get(null,"bP",name,int[].class);}
-    private List<Object> stones(Object me,int need,int limit)throws Exception {
+    private List<Object> stones(Object me,int need,int limit,int maxId)throws Exception {
         List<Object> chosen=new ArrayList<>();long total=0;int[] power=table("a");
-        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=4&&!listed(item)){
-            int id=id(item);if(power==null||id>=power.length)continue;
-            chosen.add(item);total+=power[id];if(total>=need)return chosen;if(chosen.size()==limit)break;
+        List<Object> available=new ArrayList<>();
+        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=maxId&&!listed(item)){
+            int id=id(item);if(power==null||id>=power.length||power[id]<=0)continue;
+            available.add(item);
+        }
+        while(!available.isEmpty()&&chosen.size()<limit){
+            Object best=null;int bestPower=0;long remaining=need-total;
+            for(Object item:available){int value=power[id(item)];
+                if(chosen.size()==limit-1&&value<remaining)continue;
+                boolean fits=value<=remaining,bestFits=bestPower<=remaining;
+                if(best==null||fits&&!bestFits||fits==bestFits&&(fits?value>bestPower:value<bestPower)){best=item;bestPower=value;}
+            }
+            if(best==null)return List.of();
+            chosen.add(best);available.remove(best);total+=bestPower;if(total>=need)return chosen;
         }return List.of();
     }
     boolean canUpgrade(Object me,Object item)throws Exception {
+        if(!upgradeable(item)||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item))return false;
+        if(number(item,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled)return false;
         int cost=fee(item),need=score(item);
-        return number(item,"aS","f")<4&&cost>0&&need>0&&(long)number(me,"aL","X")-2L*cost>=reserve&&!stones(me,need,18).isEmpty()
-            &&stoneTotal(me)>=2L*need;
+        int maxId=stoneCap(item)-1;
+        return cost>0&&need>0&&(long)number(me,"aL","X")-2L*cost>=reserve&&!stones(me,need,18,maxId).isEmpty()
+            &&(baitEnabled&&number(item,"aS","f")>=9||stoneTotal(me,maxId)>=2L*need);
     }
-    private long stoneTotal(Object me)throws Exception {
+    private long stoneTotal(Object me,int maxId)throws Exception {
         long total=0;int[] power=table("a");if(power==null)return 0;
-        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=4&&!listed(item)&&id(item)<power.length)total+=power[id(item)];
+        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=maxId&&!listed(item)&&id(item)<power.length)total+=power[id(item)];
         return total;
     }
     int stoneLevel(Object me)throws Exception {
-        int[] costs=table("e");if(costs==null)return -1;
-        for(int level=0;level<4;level++){
+        int[] costs=table("e");if(costs==null||free(me)==0)return -1;
+        Object target=target(me);int maxId=(target==null?5:stoneCap(target))-1;
+        List<Object> reserved=reservedStones(me);
+        for(int level=0;level<maxId;level++){
             if(level+1>=costs.length||costs[level+1]<=0||(long)number(me,"aL","X")-costs[level+1]<reserve)continue;
-            int count=0;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item))count++;
-            if(count>=4)return level;
+            if(!reserved.isEmpty()&&(long)number(me,"aL","X")-costs[level+1]-2L*fee(target)<reserve)continue;
+            int count=0;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item))count++;
+            if(count>=3)return level;
         }return -1;
     }
     void settings() {
-        Form f=new Form("Đập đồ riêng · Lọc rồi nâng +4");
+        Form f=new Form("Đập đồ riêng · Lọc và nâng trang bị");
         ChoiceGroup flags=new ChoiceGroup("Kích hoạt",2,new String[]{"Chạy kèm auto đang bật"},null);flags.setSelectedIndex(0,enabled);f.append(flags);
         TextField money=new TextField("Yên giữ lại (tối thiểu 10000)",String.valueOf(reserve),10,2);f.append(money);
-        f.append("Lọc option trước khi chọn bộ Wanted 3x theo phái/giới tính hiện tại. Không có điều kiện cấp 30 để bật; mặc đồ vẫn theo cấp yêu cầu của server.");
-        f.append("Giữ Option 85 và Item Nhặt. Bỏ đồ rác giá 5 yên nếu không khóa; bán đồ rác còn lại ở làng. Đập tối đa +4. Luyện đá cũng giữ mức yên dự phòng.");
+        ChoiceGroup high=new ChoiceGroup("Nâng từ +9 lên +10 trở lên",2,new String[]{"Cho phép nâng bình thường theo tỷ lệ game, không dùng mồi"},null);
+        high.setSelectedIndex(0,normalHighUpgrades);f.append(high);
+        ChoiceGroup bait=new ChoiceGroup("Mồi từ +9 lên +10 trở lên · thử nghiệm",2,new String[]{"Mồi 15 lượt rồi lọc seed, nhịp gửi 5000 ms"},null);
+        bait.setSelectedIndex(0,baitEnabled);f.append(bait);
+        f.append("Nâng mọi trang bị đang mặc hợp lệ, không giới hạn ID Wanted 3x. Wanted chỉ dùng để nhặt/mặc bổ sung sau lọc; không thay đồ tốt đang mặc bằng Wanted. Không có điều kiện cấp 30 để bật.");
+        f.append("Giữ Option 85 và Item Nhặt. Bỏ đồ rác giá 5 yên nếu không khóa; bán đồ rác còn lại ở làng. Nâng đến giới hạn của trang bị. Luyện 3 viên cùng cấp, giữ mức yên dự phòng.");
+        f.append("Mức nâng đích +1–5: đá tối đa cấp 5; +6–8: cấp 7; +9–12: cấp 8; +13–14: cấp 9; +15–16: cấp 10. Luyện 3 viên có thể trượt; nâng đồ cao có thể tụt cấp khi trượt.");
+        f.append("Khi bật mồi, ưu tiên chế độ mồi ở mốc +9 trở lên. Chọn một đồ rác +0, dùng một đá cấp 1→4 (ID 0→3), giữ riêng đá đập món chính. Mồi thành công thì tách. Quá hạn tách 4000 ms sẽ dừng, không gửi chồng lượt đập.");
+        f.append("Seed chỉ khớp mô hình bỏ qua RNG xen ngang; không xác nhận seed server hoặc tăng tỷ lệ. Nhịp 5000 ms là lịch gửi phía client, không bảo đảm thời điểm server xử lý.");
+        f.append("Mồi: "+seeds.status()+". Cờ món mồi theo phiên đăng nhập; lịch sử kết quả lưu riêng account.");
         if(blocked)f.append("Đã tạm dừng vì chưa xác nhận được thao tác. Xem thông báo và đăng nhập lại để đồng bộ túi đồ.");
         Command save=new Command("Lưu",4,0),back=new Command("Quay lại",2,0);f.addCommand(save);f.addCommand(back);
-        f.setCommandListener((c,d)->{try{if(c==save)configure(flags.isSelected(0),Integer.parseInt(money.getString().trim()));e.rootMenu();}catch(Exception ex){throw new IllegalArgumentException(ex.getMessage(),ex);}});e.display(f);
+        f.setCommandListener((c,d)->{try{if(c==save)configure(flags.isSelected(0),Integer.parseInt(money.getString().trim()),high.isSelected(0),bait.isSelected(0));e.rootMenu();}catch(Exception ex){throw new IllegalArgumentException(ex.getMessage(),ex);}});e.display(f);
     }
     void configure(boolean on,int keep)throws Exception {
+        configure(on,keep,normalHighUpgrades);
+    }
+    void configure(boolean on,int keep,boolean allowHigh)throws Exception {
+        configure(on,keep,allowHigh,baitEnabled);
+    }
+    void configure(boolean on,int keep,boolean allowHigh,boolean useBait)throws Exception {
         if(keep<10000)throw new IllegalArgumentException("Yên giữ lại phải từ 10000 trở lên");
         if(!on&&(pending!=null||toWear!=null))throw new IllegalStateException("Đang chờ kết quả/mặc lại đồ. Dùng p để dừng ngay; kết thúc thao tác hoặc đăng nhập lại trước khi tắt menu");
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(var out=new DataOutputStream(bytes)){out.writeInt(1);out.writeBoolean(on);out.writeInt(keep);}
-        e.record(RECORD,bytes.toByteArray());reserve=keep;enabled=on;
+        if(useBait!=baitEnabled&&(pending!=null||toWear!=null))throw new IllegalStateException("Chờ kết thúc thao tác đồ trước khi đổi chế độ mồi");
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(var out=new DataOutputStream(bytes)){out.writeInt(3);out.writeBoolean(on);out.writeInt(keep);out.writeBoolean(allowHigh);out.writeBoolean(useBait);}
+        e.record(RECORD,bytes.toByteArray());reserve=keep;normalHighUpgrades=allowHigh;enabled=on;waitingForBait=false;
+        if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();}
+        baitEnabled=useBait;
         e.notice(on?"Đập đồ riêng: đã bật, sẽ chạy khi có tác vụ auto":"Đập đồ riêng: đã tắt");
     }
     void checkActive()throws Exception {Object task=executing.get();if(task!=null&&(!enabled||task!=active()))throw new Auto50Bridge.Cancelled();}
@@ -154,8 +219,8 @@ final class GearRuntime {
     private int bagSlot(Object me,Object item)throws Exception{Object[] bag=items(me,"a");for(int i=0;i<bag.length;i++)if(bag[i]==item&&number(item,"aS","c")==i)return i;return -1;}
     private boolean worn(Object me,Object item)throws Exception{for(Object equipped:items(me,"c"))if(equipped==item)return true;return false;}
     private void request(Action action,Object item,int slot,LegacyEngine.Throwing send)throws Exception{
-        checkActive();pending=new Pending(action,item,slot);send.run();
-        String label=switch(action){case DROP->"bỏ đồ rác";case SELL->"bán đồ rác/đá thấp";case UNEQUIP->"tháo đồ để nâng";case EQUIP->"mặc đồ";case UPGRADE->"nâng trang bị";case STONE->"luyện 4 viên đá";default->null;};
+        checkActive();pending=new Pending(action,item,slot);ownSend.set(true);try{send.run();}finally{ownSend.remove();}
+        String label=switch(action){case DROP->"bỏ đồ rác";case SELL->"bán đồ rác/đá thấp";case UNEQUIP->"tháo đồ để nâng";case EQUIP->"mặc đồ";case UPGRADE->item==baitItem?"nâng đồ mồi":"nâng trang bị";case STONE->"luyện 3 viên đá";case SPLIT->"tách đồ mồi";default->null;};
         if(label!=null)e.notice("Đập đồ riêng: "+label+(item==null?"":" · ID "+id(item))+" · chờ server");
     }
     private void info(Object item)throws Exception{int slot=number(item,"aS","c");request(Action.INFO,item,slot,()->e.call(service(),"bK","c",void.class,new Class<?>[]{int.class,int.class},number(item,"aS","k"),slot));}
@@ -172,6 +237,12 @@ final class GearRuntime {
         if(pending!=null)return finish(me);
         if(number(me,"aL","q")<=0)return false; // Let the original auto perform its respawn.
         if(toWear!=null){equip(me,toWear);return true;}
+        if(baitEnabled){
+            chooseBait(me);
+            if(baitItem!=null&&bagSlot(me,baitItem)<0){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
+            if(baitItem!=null&&!flag(baitItem,"aS","c")){info(baitItem);return true;}
+            if(baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
+        }
         boolean safe=village(),trash=false;
         for(Object item:items(me,"a")){
             if(item==null)continue;Verdict decision=classify(item);
@@ -184,16 +255,20 @@ final class GearRuntime {
                 return true;
             }
         }
-        for(Object item:items(me,"c"))if(item!=null&&wanted(me,item)&&!flag(item,"aS","c")){info(item);return true;}
+        for(Object item:items(me,"c"))if(upgradeable(item)&&!flag(item,"aS","c")){info(item);return true;}
         // Never equip an item merely because the template ID matches.
-        for(Object item:items(me,"a"))if(item!=null&&wanted(me,item)&&acceptable(item)){
+        for(Object item:items(me,"a"))if(item!=null&&item!=baitItem&&wanted(me,item)&&acceptable(item)){
             int type=kind(item);Object[] worn=items(me,"c");
-            if(type<0||type>=worn.length||worn[type]!=null&&wanted(me,worn[type])&&acceptable(worn[type]))continue;
+            if(type<0||type>=worn.length||worn[type]!=null&&acceptable(worn[type]))continue;
             int level=(Byte)get(template(item),"aV","c",byte.class);
             if(number(me,"aL","n")<level)continue;
             equip(me,item);return true;
         }
         Object target=target(me);boolean upgrade=target!=null&&canUpgrade(me,target);int stone=stoneLevel(me);
+        boolean useBait=baitEnabled&&target!=null&&number(target,"aS","f")>=9;
+        boolean needsBait=target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
+        if(needsBait&&!waitingForBait)e.notice("Đập đồ riêng: bỏ qua nâng từ +9 lên +10 trở lên; cả nâng thường c1 và mồi c2 đều tắt trong dapdo.");
+        waitingForBait=needsBait;
         boolean stoneTrash=free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
         boolean need=upgrade||stone>=0||stoneTrash||trash;
         if(!safe&&free(me)<=5&&need){returning=true;Auto50Bridge.returnHome();return true;}
@@ -204,6 +279,8 @@ final class GearRuntime {
             returning=false;
             if(upgrade){
                 if(free(me)==0)return false;
+                if(baitEnabled&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return true;}
+                if(useBait)return baitTurn(me,target);
                 toWear=target;Object item=target;
                 request(Action.UNEQUIP,item,kind(item),()->service("b",kind(item)));return true;
             }
@@ -217,7 +294,7 @@ final class GearRuntime {
                 Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
                 boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
                 if(wanted){
-                    boolean found=false;for(String where:new String[]{"a","c"})for(Object item:items(me,where))if(item!=null&&id(item)==id&&acceptable(item))found=true;
+                    boolean found=false;for(String where:new String[]{"a","c"})for(Object item:items(me,where))if(item!=null&&item!=baitItem&&id(item)==id&&acceptable(item))found=true;
                     if(found)continue;
                 }
                 if(!wanted&&(Byte)get(tpl,"aV","a",byte.class)!=26)continue;
@@ -229,11 +306,162 @@ final class GearRuntime {
     private Object lowestDisposableStone(Object me)throws Exception{
         Object best=null;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=1&&!listed(item)&&(best==null||id(item)<id(best)))best=item;return best;
     }
+    private void chooseBait(Object me)throws Exception{
+        if(baitItem!=null)return;
+        Object chosen=null;int count=0;
+        for(Object item:items(me,"a")){
+            if(!upgradeable(item)||number(item,"aS","f")!=0||!flag(item,"aS","c")||listed(item))continue;
+            int id=id(item);if(id==1117||id==2012||id==2013)continue;
+            Verdict verdict=classify(item);
+            if(verdict!=Verdict.DROP&&verdict!=Verdict.SELL)continue;
+            if(java.util.concurrent.ThreadLocalRandom.current().nextInt(++count)==0)chosen=item;
+        }
+        if(chosen!=null){baitItem=chosen;e.notice("Mồi thử nghiệm: giữ riêng đồ rác ID "+id(chosen)+" · ô "+bagSlot(me,chosen)+"; không bán/bỏ/mặc");}
+    }
+    private int requiredScore(Object item,int upgrade)throws Exception{
+        String[] methods={"m","n","o"},tables={"b","c","d"};
+        for(int i=0;i<methods.length;i++)if((Boolean)e.call(item,"aS",methods[i],boolean.class,new Class<?>[0])){
+            int[] scores=table(tables[i]);
+            if(scores!=null&&upgrade>=0&&upgrade<scores.length&&scores[upgrade]>0)return scores[upgrade];
+        }
+        throw new IllegalStateException("Thiếu bảng điểm nâng trang bị");
+    }
+    private int percent(Object item,List<Object> materials)throws Exception{
+        int from=number(item,"aS","f"),required=requiredScore(item,from);int[] powers=table("a"),caps=table("i");
+        if(caps==null||from<0||from>=caps.length)throw new IllegalStateException("Thiếu bảng tỷ lệ nâng");
+        long points=0;
+        for(Object stone:materials){int id=id(stone);if(powers==null||id<0||id>=powers.length||powers[id]<=0)throw new IllegalStateException("Thiếu điểm đá");points+=powers[id];}
+        // Server sends MAX_PERCENT with its configured modifier; source subtracts one at +14/+15.
+        int cap=Math.max(0,caps[from]-(from>=14?1:0));
+        return (int)Math.min(100,Math.min(cap,points*100/required));
+    }
+    private int splitSpace(Object item)throws Exception{
+        int[] powers=table("a");long points=requiredScore(item,0)/2;int count=0;
+        if(powers==null||powers.length==0)throw new IllegalStateException("Thiếu bảng đá để tách");
+        for(int i=Math.min(11,powers.length-1);i>=0;i--)if(powers[i]>0){count+=points/powers[i];points%=powers[i];}
+        if(points!=0||count<=0)throw new IllegalStateException("Không xác định được ô nhận đá tách");
+        return count;
+    }
+    private List<Object> baitStone(Object me,Object main)throws Exception{
+        if(baitItem==null||bagSlot(me,baitItem)<0||number(baitItem,"aS","f")!=0||main==null||!canUpgrade(me,main))return List.of();
+        List<Object> reserved=stones(me,score(main),18,stoneCap(main)-1);
+        if(reserved.isEmpty()||free(me)<splitSpace(baitItem)+1)return List.of();
+        if(fee(baitItem)<=0||(long)number(me,"aL","X")-fee(baitItem)-2L*fee(main)<reserve)return List.of();
+        for(int id=0;id<=3;id++)for(Object item:items(me,"a"))
+            if(item!=null&&kind(item)==26&&id(item)==id&&!listed(item)&&!reserved.contains(item))return List.of(item);
+        return List.of();
+    }
+    private List<Object> reservedStones(Object me)throws Exception{
+        if(!baitEnabled)return List.of();
+        Object main=target(me);
+        return main!=null&&number(main,"aS","f")>=9&&canUpgrade(me,main)?stones(me,score(main),18,stoneCap(main)-1):List.of();
+    }
+    private void baitNotice(String text){
+        if(System.currentTimeMillis()-baitNoticeAt<10000)return;
+        baitNoticeAt=System.currentTimeMillis();e.notice("Mồi thử nghiệm: "+text);
+    }
+    private boolean baitTurn(Object me,Object target)throws Exception{
+        if(seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return true;}
+        if(baitItem==null){baitNotice("chưa có đồ rác +0 đủ thông tin để gắn cờ; tiếp tục tác vụ auto");return false;}
+        if(!seeds.ready()){String status=seeds.takeUpdate();if(!status.isEmpty())e.notice("Mồi thử nghiệm: "+status);return true;}
+        String status=seeds.takeUpdate();if(!status.isEmpty())e.notice("Mồi thử nghiệm: "+status);
+        List<Object> realStones=stones(me,score(target),18,stoneCap(target)-1);
+        if(realStones.isEmpty())return true;
+        int predicted=seeds.prediction(),chance=percent(target,realStones);
+        if(predicted>=0&&predicted<chance){
+            e.notice("Seed ứng viên "+seeds.candidate()+": dự đoán "+predicted+" < "+chance+"%; chuẩn bị đập món chính");
+            toWear=target;request(Action.UNEQUIP,target,kind(target),()->service("b",kind(target)));return true;
+        }
+        List<Object> material=baitStone(me,target);
+        if(material.isEmpty()){
+            baitNotice("thiếu đá cấp 1–4 (ID 0–3) ngoài phần giữ cho đồ chính, yên hoặc ô nhận đá tách; không gửi lượt mồi");
+            int level=stoneLevel(me);if(level>=0){open(false,null,level);return true;}
+            return false;
+        }
+        open(true,baitItem,0);return true;
+    }
+    private void awaitUpgradeSlot()throws Exception{
+        long now=System.nanoTime(),due=nextUpgradeNanos;
+        if(due==0)return;
+        // Keep the planned grid. A missed slot is skipped; never send a catch-up burst.
+        if(now>due){due+=((now-due)/5_000_000_000L+1)*5_000_000_000L;nextUpgradeNanos=due;}
+        due=Math.max(due,lastUpgradeNanos+5_000_000_000L);
+        while((now=System.nanoTime())<due){Bridge.sleep(Math.max(1,(due-now)/1_000_000L));}
+        checkActive();
+    }
+    boolean allowPacket(Protocol.Packet packet)throws Exception{
+        if(baitItem==null&&!baitEnabled)return true;
+        int cmd=packet.command();byte[] data=packet.bytes();
+        if(baitItem!=null&&data.length>0){
+            int slot=bagSlot(player(),baitItem),index=data[0]&255;
+            if(slot>=0&&(cmd==11||cmd==14||cmd==-12)&&index==slot){e.notice("Đồ mồi đang được bảo vệ; không dùng/bán/bỏ");return false;}
+            if(!ownSend.get()&&slot>=0&&(cmd==22&&index==slot||cmd==21&&data.length>1&&(data[1]&255)==slot))return false;
+        }
+        if(baitEnabled&&(pending!=null||seeds.size()>0)&&!ownSend.get()&&(cmd==19||cmd==20||cmd==21||cmd==22)){
+            e.notice("Đang chạy chuỗi mồi; không gửi thao tác lò khác xen vào");return false;
+        }
+        return true;
+    }
+    void sending(Protocol.Packet packet){
+        Pending p=pending;
+        if(ownSend.get()&&p!=null&&(packet.command()==21&&p.action==Action.UPGRADE||packet.command()==20&&p.action==Action.STONE)){
+            long now=System.nanoTime();p.sentNanos=now;p.sentMillis=System.currentTimeMillis();
+            if(p.action==Action.STONE)return;
+            long gap=lastUpgradeNanos==0?0:(now-lastUpgradeNanos)/1_000_000L;
+            lastUpgradeNanos=now;nextUpgradeNanos=now+5_000_000_000L;
+            if(p.track)e.notice("Mồi/đập: gửi lúc "+p.sentMillis+" · cách lượt trước "+gap+" ms · tỷ lệ tính "+p.percent+"% · dự đoán "+p.prediction);
+        }
+    }
+    private void openSplit(Object me)throws Exception{
+        if(!village()||bagSlot(me,baitItem)<0||number(baitItem,"aS","f")!=1){halt("Đồ mồi cần tách không ở trạng thái +1 trong túi tại làng");return;}
+        if(splitDeadline==0)splitDeadline=System.nanoTime()+4_000_000_000L;
+        if(System.nanoTime()>=splitDeadline){halt("Quá cửa sổ tách 4000 ms; bỏ lượt đập kế tiếp");return;}
+        if(free(me)<splitSpace(baitItem)){halt("Không đủ ô nhận đá tách; không gửi tiếp");return;}
+        request(Action.OPEN_SPLIT,baitItem,bagSlot(me,baitItem),()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,2,0));
+    }
+    private void split(Object me,Object item)throws Exception{
+        if(System.nanoTime()>=splitDeadline||bagSlot(me,item)<0||item!=baitItem||number(item,"aS","f")!=1||free(me)<splitSpace(item)){
+            halt("Không còn đủ điều kiện hoặc thời gian tách đồ mồi");return;
+        }
+        e.set(null,"bP","b",e.type("aS"),item);
+        e.set(null,"bP","A",e.type("[LaS;"),Array.newInstance(e.type("aS"),24));
+        request(Action.SPLIT,item,bagSlot(me,item),()->e.call(service(),"bK","a",void.class,new Class<?>[]{e.type("aS")},item));
+    }
+    // Validate split slots before the original decoder can overwrite bag entries.
+    boolean beforeReceive(Protocol.Packet packet)throws Exception{
+        Pending p=pending;if(packet.command()!=22||p==null||p.action!=Action.SPLIT)return true;
+        if(p.ack)return false;
+        if(get(null,"bP","b",e.type("aS"))!=p.item){halt("Món trong khay tách đã thay đổi");return false;}
+        if(packet.size()<1){halt("Phản hồi tách thiếu dữ liệu");return false;}
+        var in=packet.reader();int count=in.readUnsignedByte();Object[] bag=items(player(),"a");
+        if(packet.size()!=1+count*3||count!=splitSpace(p.item)||bagSlot(player(),p.item)!=p.slot){halt("Phản hồi tách không khớp món/ô đang chờ");return false;}
+        Set<Integer> slots=new HashSet<>();long points=0;int[] powers=table("a");
+        for(int i=0;i<count;i++){
+            int slot=in.readUnsignedByte(),id=in.readUnsignedShort();
+            if(slot>=bag.length||bag[slot]!=null||!slots.add(slot)||id>=powers.length||id>11||powers[id]<=0){halt("Ô/đá trả về từ tách không hợp lệ");return false;}
+            points+=powers[id];
+        }
+        if(points!=requiredScore(p.item,0)/2){halt("Điểm đá tách khác bảng dữ liệu client");return false;}
+        return true;
+    }
+    private void recordBait(Pending p,boolean success)throws Exception{
+        boolean bait=p.item!=null&&p.item==baitItem;
+        seeds.observe(p.percent,success,bait);
+        StringJoiner ids=new StringJoiner("|");for(Object stone:p.consumed)ids.add(Integer.toString(id(stone)));
+        String row=baitRunId+","+p.sentMillis+","+(p.action==Action.STONE?"refine":bait?"bait":"main")+","+(p.item==null?p.slot:id(p.item))+","+p.fromUpgrade+","+ids+","+p.percent+","+success+","+p.seed+","+p.prediction;
+        synchronized(baitHistory){
+            baitHistory.addLast(row);while(baitHistory.size()>512)baitHistory.removeFirst();
+            e.record("GearBaitHistory",(BAIT_HEADER+"\n"+String.join("\n",baitHistory)+"\n").getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        }
+        e.notice("Quan sát RNG #"+seeds.size()+" · "+(p.action==Action.STONE?"luyện đá":bait?"mồi":"đồ chính")+": "+p.percent+"% · "+(success?"thành công":"thất bại")+" · "+seeds.status());
+    }
+    void close(){seeds.close();}
     private void open(boolean upgrade,Object item,int stone)throws Exception{
         request(upgrade?Action.OPEN_UPGRADE:Action.OPEN_STONE,item,stone,()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,upgrade?0:1,0));
     }
     private boolean finish(Object me)throws Exception{
         Pending p=pending;
+        if((p.action==Action.OPEN_SPLIT||p.action==Action.SPLIT)&&System.nanoTime()>=splitDeadline){halt("Tách chưa hoàn tất trong 4000 ms; bỏ lượt đập kế tiếp, vẫn nhận phản hồi muộn");return true;}
         if(!p.ack){if(System.currentTimeMillis()-p.since>10000)halt("Chưa xác nhận "+p.action+", không gửi lặp");return true;}
         pending=null;
         switch(p.action){
@@ -241,27 +469,64 @@ final class GearRuntime {
             case DROP,SELL -> {if(bagSlot(me,p.item)>=0)halt("Túi đồ chưa xác nhận xóa vật phẩm");}
             case UNEQUIP -> {if(bagSlot(me,p.item)<0){halt("Chưa xác nhận tháo đồ");break;}open(true,p.item,0);}
             case EQUIP -> {if(!worn(me,p.item)){halt("Chưa xác nhận mặc đồ");break;}toWear=null;}
-            case OPEN_UPGRADE -> {if(!canUpgrade(me,p.item)){equip(me,p.item);break;}upgrade(me,p.item);}
+            case OPEN_UPGRADE -> upgrade(me,p.item);
             case OPEN_STONE -> combine(me,p.slot);
-            case UPGRADE -> {e.set(null,"bP","a",e.type("aS"),null);equip(me,p.item);nextTick=System.currentTimeMillis()+3000;}
+            case OPEN_SPLIT -> split(me,p.item);
+            case SPLIT -> {e.set(null,"bP","b",e.type("aS"),null);splitDeadline=0;}
+            case UPGRADE -> {
+                e.set(null,"bP","a",e.type("aS"),null);
+                if(p.item==baitItem){if(number(p.item,"aS","f")>0)openSplit(me);}
+                else equip(me,p.item);
+            }
             case STONE -> {
                 // Bag reconciliation is performed on receipt, also when the user has stopped auto.
             }
         }return true;
     }
     private void upgrade(Object me,Object item)throws Exception{
-        if(bagSlot(me,item)<0||!acceptable(item)||number(item,"aS","f")>=4){halt("Món đập không còn hợp lệ");return;}
-        List<Object> chosen=stones(me,score(item),18);if(chosen.isEmpty()){equip(me,item);return;}
+        if(bagSlot(me,item)<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){halt("Món đập không còn hợp lệ");return;}
+        awaitUpgradeSlot();
+        boolean bait=item==baitItem;
+        if(bait&&!baitEnabled)return;
+        if(bagSlot(me,item)<0){halt("Món đập đã đổi ô trong lúc chờ nhịp");return;}
+        Object main=bait?target(me):item;
+        List<Object> chosen=bait?baitStone(me,main):stones(me,score(item),18,stoneCap(item)-1);
+        if(chosen.isEmpty()||!bait&&!canUpgrade(me,item)){
+            if(!bait)equip(me,item);else baitNotice("tài nguyên đã đổi trong lúc chờ, bỏ lượt mồi");return;
+        }
+        boolean track=baitEnabled&&(bait||seeds.size()>0);
+        if(track&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return;}
+        int chance=track?percent(item,chosen):0;
+        // Re-check the actual material selection at send time, after unequip and waiting.
+        if(!bait&&baitEnabled&&number(item,"aS","f")>=9&&(seeds.prediction()<0||seeds.prediction()>=chance)){
+            equip(me,item);return;
+        }
         Object[] tray=(Object[])Array.newInstance(e.type("aS"),18);
         e.set(null,"bP","a",e.type("aS"),item);stage(me,chosen,tray,"z");
-        request(Action.UPGRADE,item,bagSlot(me,item),()->{pending.consumed=List.copyOf(chosen);e.call(service(),"bK","a",void.class,new Class<?>[]{e.type("aS"),tray.getClass(),boolean.class},item,tray,false);});
+        request(Action.UPGRADE,item,bagSlot(me,item),()->{
+            pending.consumed=List.copyOf(chosen);pending.track=track;pending.percent=chance;pending.fromUpgrade=number(item,"aS","f");
+            pending.prediction=seeds.prediction();pending.seed=seeds.candidate();
+            e.call(service(),"bK","a",void.class,new Class<?>[]{e.type("aS"),tray.getClass(),boolean.class},item,tray,false);
+        });
     }
     private void combine(Object me,int level)throws Exception{
         if(stoneLevel(me)!=level)return;
-        List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)){chosen.add(item);if(chosen.size()==4)break;}
-        if(chosen.size()!=4)return;
+        List<Object> reserved=reservedStones(me);
+        List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)){chosen.add(item);if(chosen.size()==3)break;}
+        if(chosen.size()!=3)return;
+        boolean track=baitEnabled&&seeds.size()>0;
+        if(track&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return;}
+        int[] powers=table("a");
+        if(track&&(powers==null||level+1>=powers.length||powers[level]<=0||powers[level+1]<=0)){
+            halt("Thiếu bảng điểm đá để ghi tỷ lệ luyện vào chuỗi RNG");return;
+        }
+        int chance=track?(int)Math.min(100,3L*powers[level]*100/powers[level+1]):0;
         Object[] tray=(Object[])Array.newInstance(e.type("aS"),24);stage(me,chosen,tray,"y");
-        request(Action.STONE,null,level,()->{pending.consumed=List.copyOf(chosen);e.call(service(),"bK","b",void.class,new Class<?>[]{tray.getClass()},(Object)tray);});
+        request(Action.STONE,null,level,()->{
+            pending.consumed=List.copyOf(chosen);pending.track=track;pending.percent=chance;pending.fromUpgrade=level;
+            pending.prediction=seeds.prediction();pending.seed=seeds.candidate();
+            e.call(service(),"bK","b",void.class,new Class<?>[]{tray.getClass()},(Object)tray);
+        });
     }
     private void stage(Object me,List<Object> chosen,Object[] tray,String name)throws Exception{
         checkActive();for(Object item:chosen)if(bagSlot(me,item)<0)throw new IllegalStateException("Đá đã đổi ô");
@@ -279,6 +544,8 @@ final class GearRuntime {
             case EQUIP -> cmd==11&&bagSlot(player(),p.item)<0&&worn(player(),p.item);
             case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==10;
             case OPEN_STONE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==12;
+            case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
+            case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
             case UPGRADE -> cmd==21&&packet.size()>=14&&(packet.bytes()[0]==0||packet.bytes()[0]==1)&&number(p.item,"aS","f")==packet.bytes()[13];
             case STONE -> cmd==20&&packet.size()>=10;
         };
@@ -296,6 +563,17 @@ final class GearRuntime {
             if(p.action==Action.DROP){
                 var input=packet.reader();input.readByte();int groundId=input.readUnsignedShort();
                 for(Object drop:((Vector<?>)get(null,"bP","k",e.type("cv"))).toArray())if(number(drop,"cB","g")==groundId){synchronized(dropped){if(dropped.size()<256)dropped.add(drop);}skipDropped(drop);}
+            }
+            if(p.action==Action.UPGRADE&&p.track){
+                boolean success=packet.bytes()[0]==1;
+                if(success!=(number(p.item,"aS","f")>p.fromUpgrade)){halt("Trạng thái thành công/cấp nâng không khớp");return;}
+                if(p.item==baitItem&&success)splitDeadline=p.sentNanos+4_000_000_000L;
+                try{recordBait(p,success);}catch(Exception ex){halt("Không ghi được lịch sử mồi: "+ex.getMessage());}
+            }
+            if(p.action==Action.STONE&&p.track){
+                int result=packet.bytes()[0];
+                if(result!=0&&result!=1){halt("Mã kết quả luyện đá không hợp lệ cho chuỗi RNG");return;}
+                try{recordBait(p,result==1);}catch(Exception ex){halt("Không ghi được kết quả luyện đá vào chuỗi RNG: "+ex.getMessage());}
             }
             p.ack=true;
         }

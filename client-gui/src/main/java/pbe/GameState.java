@@ -30,6 +30,7 @@ final class GameState {
     String name = "", clan = "", map = "", notice = "";
     int hp, maxHp, mp, maxMp, coin, yen, gold, zone, x, y, bagCapacity, charId;
     long exp, inventoryRevision, menuRevision;
+    private long[] experienceRequirements = new long[0];
     boolean characterReady, mapReady, inventoryReady;
 
     View view() {
@@ -40,6 +41,34 @@ final class GameState {
     static void end(DataInputStream in) throws IOException {
         if (in.available() != 0) throw new IOException("Schema còn " + in.available() + " byte chưa hiểu");
     }
+    void readExperienceRequirements(DataInputStream in) throws IOException {
+        in.readUnsignedByte(); // Data version.
+        for (int i = 0; i < 5; i++) {
+            int size = in.readInt();
+            if (size < 0 || size > in.available()) throw new IOException("Invalid resource size");
+            in.skipNBytes(size);
+        }
+        int groups = in.readUnsignedByte();
+        for (int i = 0; i < groups; i++) in.skipNBytes(in.readUnsignedByte() * 2L);
+        long[] requirements = new long[in.readUnsignedByte()];
+        for (int i = 0; i < requirements.length; i++) {
+            requirements[i] = in.readLong();
+            if (requirements[i] < 0) throw new IOException("Invalid experience requirement");
+        }
+        experienceRequirements = requirements;
+        // Remaining upgrade tables are consumed by the legacy engine.
+    }
+
+    double experiencePercent(long total) {
+        if (total < 0) return Double.NaN;
+        long remaining = total;
+        for (long required : experienceRequirements) {
+            if (remaining < required) return remaining * 100.0 / required;
+            remaining -= required;
+        }
+        return Double.NaN;
+    }
+
     void readItems(DataInputStream in) throws IOException {
         in.readUnsignedByte();
         int options = in.readUnsignedByte();

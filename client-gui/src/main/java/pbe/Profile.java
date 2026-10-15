@@ -19,6 +19,6 @@ public record Profile(UUID id, String label, String username, String host, int p
             throw new IllegalArgumentException("Port / số lần thử / server ID không hợp lệ");
     }
     public static Profile blank() {
-        return new Profile(UUID.randomUUID(), "Tài khoản mới", "", "nj4.teamobi.com", 14444, "", false, 3, 0);
+        return new Profile(UUID.randomUUID(), "Tài khoản mới", "", "nj4.teamobi.com", 14444, "", true, 3, 0);
     }
 }

@@ -27,6 +27,10 @@ java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 
 Bỏ mật khẩu khỏi lệnh `\add`; CLI hỏi mật khẩu lúc đăng nhập. Nếu đang ở SSH/tmux có terminal tương tác, Java `Console.readPassword` che ký tự nhập. Hồ sơ tài khoản lưu ở `~/.pbe-client`; mật khẩu không lưu vào file. Khởi động lại CLI chỉ tự chọn hồ sơ đầu tiên, không tự đăng nhập.
 
+Cú pháp đầy đủ: `\add <tên> <username> [password] [host] [port] [nhân_vật] [--proxy host:port:user:pass]`. Ví dụ lưu nhân vật ưu tiên: `\add Acc4 username4 - nj4.teamobi.com 14444 lv20full4`. Dấu `-` bỏ qua mật khẩu để CLI hỏi khi login; tên nhân vật phải khớp tên trên server. Hồ sơ mới mặc định bật reconnect, tối đa 3 lần thử; hồ sơ cũ giữ cài đặt đã lưu. Nhân vật ưu tiên được tự chọn sau đăng nhập, kể cả reconnect.
+
+Chuyển map không in thông báo hoặc lặp lại dòng ONLINE. `\status` hiển thị phần trăm kinh nghiệm đã đạt trong cấp hiện tại theo bảng server; nếu chưa có mốc cấp tiếp theo sẽ ghi rõ thay vì đoán phần trăm.
+
 `\login all` đăng nhập từng tài khoản và hỏi mật khẩu cho tài khoản chưa có mật khẩu trong RAM. Chọn nhân vật theo số được in, thường là `0`. Đổi tài khoản điều khiển bằng `\select <tên/số>`; kết nối của tài khoản khác vẫn chạy. Thoát bằng `\exit` để ngắt các phiên gọn gàng.
 
 Mở `\help` trong CLI để xem tất cả lệnh. Các lệnh chính:
@@ -74,8 +78,8 @@ Cài đặt lưu tại thư mục .pbe-client trong home của người dùng, m
 
 ## Menu và lệnh
 
-- Menu chính: 16 mục gốc, **Menu Auto50** và **Đập đồ riêng · Lọc rồi nâng +4**; NST: 13 mục; Auto 10/20: 8 mục.
-- `dapdo` / `\dapdo` mở [đập đồ riêng](docs/GEAR.md). Bật cờ trong form rồi bật auto; chọn Wanted sau khi lọc option, không yêu cầu đang chạy Auto50. Yên giữ lại tối thiểu 10.000, lưu riêng từng tài khoản.
+- Menu chính: 16 mục gốc, **Menu Auto50** và **Đập đồ riêng · Lọc và nâng trang bị**; NST: 13 mục; Auto 10/20: 8 mục.
+- `dapdo` / `\dapdo` mở [đập đồ riêng](docs/GEAR.md). Bật cờ trong form rồi bật auto; nâng mọi trang bị hợp lệ đang mặc, không yêu cầu đang chạy Auto50. Wanted chỉ dùng để nhặt/mặc bổ sung sau lọc. `c1` cho phép nâng bình thường từ +9 lên +10 trở lên, mặc định bật. `c2` bật mồi thử nghiệm (mặc định tắt): giữ đồ rác, đá cấp 1–4 (ID 0–3), tách sau thành công và lọc seed. Bản có mồi mới chỉ build, chưa chạy test/live test. Yên giữ lại tối thiểu 10.000, lưu riêng từng tài khoản.
 - Các form PK âm, PK người, list PK/không PK, kích yên, skill, nhóm, buff, ON/OFF, hang động, chặn spam, ưu tiên dùng callback của JAR gốc.
 - “Tự động” chuyển thành form gồm 28 tùy chọn và 7 thông số; reconnect đặt trong **Cài đặt hồ sơ** để dùng cơ chế thử lại có giới hạn của GUI.
 - Item Nhặt / Item Del chuyển thành danh sách ID, lưu bằng định dạng cài đặt gốc. Đây là ID template, không phải số ô túi.

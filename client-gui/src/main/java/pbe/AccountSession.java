@@ -300,6 +300,10 @@ public final class AccountSession implements AutoCloseable {
         retry=scheduler.schedule(()->{synchronized(this){if(!closed&&run==c&&state==State.RETRY_WAIT)start();}},3,TimeUnit.SECONDS);
     }
 
+    public synchronized double experiencePercent(long total) {
+        return run == null ? Double.NaN : run.game.experiencePercent(total);
+    }
+
     private void receive(Run c, Protocol.Packet packet) throws IOException {
         DataInputStream in = packet.reader();
         int cmd = packet.command(), sub = Protocol.grouped(cmd) ? in.readByte() : 256;
@@ -318,7 +322,7 @@ public final class AccountSession implements AutoCloseable {
             int version = in.readUnsignedByte(); in.reset();
             if (version != c.versions.get(sub)) throw new IOException("Data version mismatch");
             switch (sub) {
-                case -122 -> { if (in.available() < 1) throw new IOException("Empty data"); /* Rendering data is unused. */ }
+                case -122 -> g.readExperienceRequirements(in);
                 case -121 -> g.readMaps(in);
                 case -120 -> g.readSkills(in);
                 case -119 -> g.readItems(in);
@@ -428,6 +432,7 @@ public final class AccountSession implements AutoCloseable {
             if (state != State.ONLINE || !game.inventoryReady || game.inventoryRevision != revision || !game.bag.containsKey(slot))
                 throw new IllegalStateException("Túi đồ đã đổi; hãy chọn lại vật phẩm");
             if (c.itemPending) throw new IllegalStateException("Đang chờ phản hồi dùng vật phẩm trước đó");
+            if (c.legacy != null) c.legacy.checkItemUse(slot);
             c.itemPending = true; game.inventoryRevision++;
             return Protocol.packet(11, out -> out.writeByte(slot));
         });

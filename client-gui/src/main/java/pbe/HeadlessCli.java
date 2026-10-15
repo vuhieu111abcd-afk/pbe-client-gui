@@ -25,6 +25,7 @@ public final class HeadlessCli {
     // Per-account tracking for asynchronous events, notices, and menu popups
     private final Map<UUID, AccountSession.State> lastStates = new ConcurrentHashMap<>();
     private final Map<UUID, String> lastNotices = new ConcurrentHashMap<>();
+    private final Map<UUID, Long> onlineGenerations = new ConcurrentHashMap<>();
     private final Map<UUID, Boolean> everOnline = new ConcurrentHashMap<>();
     private volatile long lastScreenRevision = -1;
     private volatile long lastMenuRevision = -1;
@@ -149,7 +150,7 @@ public final class HeadlessCli {
 
                     if (prevState != snap.state()) {
                         lastStates.put(id, snap.state());
-                        if (prevState != null) {
+                        if (prevState != null && shouldPrintTransition(snap)) {
                             out.println();
                             printStateTransition(session, snap);
                             reprintPrompt = true;
@@ -196,6 +197,15 @@ public final class HeadlessCli {
                 break;
             } catch (Exception ignored) {}
         }
+    }
+
+    private boolean shouldPrintTransition(AccountSession.Snapshot snap) {
+        if (snap.state() == AccountSession.State.ENTERING && snap.status().equals("Đang chuyển bản đồ")) return false;
+        if (snap.state() == AccountSession.State.ONLINE) {
+            Long previous = onlineGenerations.put(snap.profile().id(), snap.generation());
+            return previous == null || previous.longValue() != snap.generation();
+        }
+        return true;
     }
 
     private void printStateTransition(AccountSession session, AccountSession.Snapshot snap) {
@@ -380,7 +390,7 @@ public final class HeadlessCli {
             LỆNH QUẢN LÝ TÀI KHOẢN:
               \\acc                    : Xem danh sách tất cả tài khoản và trạng thái tóm tắt.
               \\select <tên/số>        : Chọn tài khoản để điều khiển (ví dụ: \\select 0 hoặc \\select Acc1).
-              \\add <tên> <user> [pass] [--proxy host:port:user:pass]: Thêm hồ sơ, lưu proxy.
+              \\add <tên> <user> [pass] [host] [port] [nhân_vật] [--proxy host:port:user:pass]: Thêm hồ sơ, tự reconnect.
               \\proxy [host:port:user:pass|off]: Xem/đổi proxy tài khoản đang chọn; lưu qua lần mở app.
               \\del <tên/số>           : Xóa hồ sơ tài khoản.
               \\login [tên/số/all]     : Đăng nhập tài khoản (tự động chuyển sang điều khiển tài khoản đó).
@@ -399,7 +409,7 @@ public final class HeadlessCli {
               \\menu                   : Mở Menu chính client (A.a).
               \\nst                    : Mở Menu NST (A.h).
               \\auto50                 : Mở Menu Auto50 trong cùng phiên PBE.
-              \\dapdo                  : Lọc đồ rồi nâng +4, chạy kèm auto hiện tại.
+              \\dapdo                  : Lọc đồ, nâng theo giới hạn trang bị và luyện 3 viên đá.
               \\messages               : Xem thông báo gần nhất của client đang chọn.
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
               \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.
@@ -465,8 +475,11 @@ public final class HeadlessCli {
 
             out.printf(" Nhân vật    : %-16s | Cấp độ: Lv %-3d | Phái: %s%n",
                 name, level, school);
-            out.printf(" Gia tộc     : %-16s | Kinh nghiệm: %,d%n",
-                clan.isEmpty() ? "Không có" : clan, exp);
+            double progress = target.experiencePercent(exp);
+            String progressText = Double.isNaN(progress) ? "chưa có mốc cấp kế tiếp"
+                : String.format(Locale.ROOT, "%.2f%% lên cấp", progress);
+            out.printf(" Gia tộc     : %-16s | Kinh nghiệm: %,d (%s)%n",
+                clan.isEmpty() ? "Không có" : clan, exp, progressText);
             out.printf(" Vị trí      : Map: %s (Khu: %d) | Tọa độ: (X: %d, Y: %d)%n",
                 mapDisplay, zone, x, y);
             out.printf(" Sinh lực    : HP: %,d / %,d (%d%%) | MP: %,d / %,d (%d%%)%n",
@@ -633,12 +646,12 @@ public final class HeadlessCli {
             args = args.substring(0, proxyFlag);
         }
         if (args.isBlank()) {
-            out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port]");
+            out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port] [nhân_vật]");
             return;
         }
         String[] parts = args.split("\\s+");
-        if (parts.length > 5 || Arrays.asList(parts).contains("--proxy")) {
-            out.println("Cú pháp: \\add <tên> <user> [pass] [host] [port] [--proxy host:port:user:pass]"); return;
+        if (parts.length > 6 || Arrays.asList(parts).contains("--proxy")) {
+            out.println("Cú pháp: \\add <tên> <user> [pass] [host] [port] [nhân_vật] [--proxy host:port:user:pass]"); return;
         }
         if (parts.length < 2) {
             out.println("Cần ít nhất tên hồ sơ và username. Cú pháp: \\add <tên> <username>");
@@ -654,7 +667,8 @@ public final class HeadlessCli {
         }
 
         try {
-            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, "", false, 3, 0, proxy);
+            String character = parts.length > 5 && !parts[5].equals("-") ? parts[5] : "";
+            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, character, true, 3, 0, proxy);
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
@@ -694,6 +708,7 @@ public final class HeadlessCli {
             lastStates.remove(id);
             lastNotices.remove(id);
             everOnline.remove(id);
+            onlineGenerations.remove(id);
             if (selected == target) {
                 List<AccountSession> remain = manager.all();
                 selected = remain.isEmpty() ? null : remain.get(0);

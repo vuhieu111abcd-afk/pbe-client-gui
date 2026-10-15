@@ -34,6 +34,7 @@ public final class GearTests {
     public static void main(String[] args)throws Exception {
         Path root=Files.createTempDirectory("pbe-gear-test");List<Protocol.Packet> sent=new CopyOnWriteArrayList<>();
         try(LegacyEngine a=new LegacyEngine(root.resolve("A"),sent::add,s->{});LegacyEngine b=new LegacyEngine(root.resolve("B"),p->{},s->{})){
+            a.record("GearSettings",java.nio.ByteBuffer.allocate(9).putInt(1).put((byte)1).putInt(10000).array());
             a.initialize().get();b.initialize().get();
             run(a,()->{
                 Object me=me(a),school=make(a,"bd");a.set(school,"bd","a",int.class,1);a.set(me,"aL","a",a.type("bd"),school);
@@ -62,17 +63,60 @@ public final class GearTests {
                 Object[] worn=(Object[])a.field(me,"aL","c",a.type("[LaS;"));worn[0]=bad;worn[1]=weapon;
                 a.set(bad,"aS","f",int.class,3);a.set(weapon,"aS","f",int.class,2);
                 check(a.gear().target(me)==weapon,"Lowest upgrade selected even when character level is below 30");
-                a.set(weapon,"aS","f",int.class,4);check(a.gear().target(me)==bad,"A +4 item cannot be selected again");
-                a.set(bad,"aS","f",int.class,4);check(a.gear().target(me)==null,"Stop upgrading when the whole accepted set reaches +4");
+                a.set(weapon,"aS","f",int.class,4);check(a.gear().target(me)==bad,"Lower upgrade still selected before a +4 item");
+                a.set(bad,"aS","f",int.class,4);check(a.gear().target(me)!=null,"A +4 item remains eligible up to its real maximum");
+                a.set(bad,"aS","f",int.class,8);a.set(weapon,"aS","f",int.class,8);
+                check(a.gear().target(me)==null&&!a.gear().canUpgrade(me,bad),"3x items stop at native +8 without indexing past tables");
+                Object outsideWanted=item(a,990,2,2,100);goodArmor(a,outsideWanted);
+                a.set(a.field(outsideWanted,"aS","a",a.type("aV")),"aV","c",byte.class,(byte)60);worn[2]=outsideWanted;
+                check(a.gear().target(me)==outsideWanted,"Equipped valid non-Wanted equipment is selected");
+                a.set(outsideWanted,"aS","c",boolean.class,false);check(a.gear().target(me)==null,"Unknown non-Wanted options wait for item information");
+                a.set(outsideWanted,"aS","c",boolean.class,true);
+                a.set(outsideWanted,"aS","f",int.class,15);check(a.gear().target(me)==outsideWanted,"Native +16 limit permits the +15 to +16 target");
+                a.set(outsideWanted,"aS","f",int.class,16);check(a.gear().target(me)==null,"Native +16 maximum is respected");
+                a.set(outsideWanted,"aS","f",int.class,0);a.set(a.field(outsideWanted,"aS","a",a.type("aV")),"aV","c",byte.class,(byte)5);
+                check(a.gear().target(me)==null,"Novice equipment below level 10 is not sent to upgrade");worn[2]=null;
+                worn[10]=item(a,991,29,10,100);check(a.gear().target(me)==null,"Priced divine equipment is kept but excluded from normal upgrades");worn[10]=null;
+                for(int next=1;next<=16;next++)check(GearRuntime.stoneCapForUpgrade(next)==(next<=5?5:next<=8?7:next<=12?8:next<=14?9:10),"Stone cap follows next upgrade +"+next);
                 a.set(bad,"aS","f",int.class,0);
                 int[] cost=new int[16],power=new int[16],score=new int[16];Arrays.fill(cost,100);Arrays.fill(power,100);Arrays.fill(score,100);
                 for(String name:new String[]{"f","g","h","e"})a.set(null,"bP",name,int[].class,cost.clone());
                 for(String name:new String[]{"b","c","d"})a.set(null,"bP",name,int[].class,score.clone());a.set(null,"bP","a",int[].class,power);
-                Object[] bag=(Object[])a.field(me,"aL","a",a.type("[LaS;"));for(int i=0;i<4;i++)bag[i]=item(a,0,26,i,5);
+                Object[] bag=(Object[])a.field(me,"aL","a",a.type("[LaS;"));for(int i=0;i<3;i++)bag[i]=item(a,0,26,i,5);
                 a.set(me,"aL","X",int.class,10199);check(!a.gear().canUpgrade(me,bad),"Upgrade reserves money for both possible attempts");
                 a.set(me,"aL","X",int.class,10200);check(a.gear().canUpgrade(me,bad),"Upgrade allows exact reserve boundary");
                 a.set(me,"aL","X",int.class,10099);check(a.gear().stoneLevel(me)==-1,"Stone combining respects reserve");
-                a.set(me,"aL","X",int.class,10100);check(a.gear().stoneLevel(me)==0,"Four equal stones and exact money boundary combine");
+                a.set(me,"aL","X",int.class,10100);check(a.gear().stoneLevel(me)==0,"Three equal stones and exact money boundary combine");
+                bag[2]=null;check(a.gear().stoneLevel(me)==-1,"Two stones never trigger combining");
+                bag[2]=item(a,1,26,2,5);check(a.gear().stoneLevel(me)==-1,"Mixed stone levels are not grouped together");
+                a.set(bad,"aS","f",int.class,9);a.set(a.field(bad,"aS","a",a.type("aV")),"aV","c",byte.class,(byte)60);
+                a.set(me,"aL","X",int.class,10200);
+                check(a.gear().canUpgrade(me,bad),"Old settings default to ordinary +9 to +10 upgrades");
+                a.gear().configure(true,10000,false);
+                check(!a.gear().canUpgrade(me,bad),"Explicitly disabling high upgrades prevents +9 to +10");
+                a.gear().configure(true,10000,true);
+                check(a.gear().canUpgrade(me,bad),"Explicit normal-upgrade setting allows +9 to +10");
+                a.set(me,"aL","X",int.class,10100);
+                for(int from:new int[]{4,5,7,8,11,12,13,14,15}){
+                    a.set(bad,"aS","f",int.class,from);a.set(a.field(bad,"aS","a",a.type("aV")),"aV","c",byte.class,(byte)60);
+                    int cap=GearRuntime.stoneCapForUpgrade(from+1);
+                    Arrays.fill(bag,null);for(int i=0;i<3;i++)bag[i]=item(a,cap-2,26,i,5);
+                    check(a.gear().stoneLevel(me)==cap-2,"Can combine up to stone cap for +"+(from+1));
+                    for(int i=0;i<3;i++)bag[i]=item(a,cap-1,26,i,5);
+                    check(a.gear().stoneLevel(me)==-1,"Never combines past stone cap for +"+(from+1));
+                    a.set(me,"aL","X",int.class,10200);check(a.gear().canUpgrade(me,bad),"Higher-tier stones usable for +"+(from+1));
+                    for(int i=0;i<3;i++)bag[i]=item(a,cap,26,i,5);
+                    check(!a.gear().canUpgrade(me,bad),"Stones above target cap are preserved");
+                    a.set(me,"aL","X",int.class,10100);
+                }
+                a.set(bad,"aS","f",int.class,5);a.set(me,"aL","X",int.class,10200);
+                Arrays.fill(bag,null);for(int i=0;i<20;i++)bag[i]=item(a,0,26,i,5);
+                bag[20]=item(a,6,26,20,5);bag[21]=item(a,6,26,21,5);
+                power[0]=1;power[6]=256;a.set(null,"bP","a",int[].class,power);
+                check(a.gear().canUpgrade(me,bad),"Higher stones later in bag prevent 18-slot low-stone starvation");
+                a.set(null,"A","b",short[].class,new short[]{6});
+                check(!a.gear().canUpgrade(me,bad),"Protected high-tier stones are never counted as available materials");
+                a.set(null,"A","b",short[].class,new short[]{-1});
                 Arrays.fill(bag,null);Arrays.fill(worn,null);
                 Object task=make(a,"v");a.set(null,"A","a",a.type("c"),task);
                 a.set(null,"aL","N",boolean.class,true);
@@ -103,14 +147,26 @@ public final class GearTests {
             run(a,()->{
                 Object item=item(a,128,0,3,100);goodArmor(a,item);((Object[])a.field(me(a),"aL","a",a.type("[LaS;")))[3]=item;
                 a.set(me(a),"aL","n",int.class,30);
+                Object equipped=item(a,990,0,0,100);goodArmor(a,equipped);
+                ((Object[])a.field(me(a),"aL","c",a.type("[LaS;")))[0]=equipped;
+                a.set(me(a),"aL","X",int.class,0);
             });sent.clear();tick(a);
+            check(sent.isEmpty(),"A picked Wanted item does not replace valid non-Wanted equipment already worn");
+            run(a,()->((Object[])a.field(me(a),"aL","c",a.type("[LaS;")))[0]=null);tick(a);
             check(sent.size()==1&&sent.get(0).command()==11&&sent.get(0).bytes()[0]==3,"Only a filtered Wanted item is equipped");
             run(a,()->a.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p"));tick(a);check(sent.size()==1,"Stop auto prevents further gear actions");
             try(LegacyEngine restored=new LegacyEngine(root.resolve("A"),p->{},s->{})){
                 restored.initialize().get();check(restored.gear().enabled(),"Per-account gear switch survives reconnect");
                 restored.gearMenu().get();Form form=(Form)restored.screen().form();check(((TextField)form.items.get(1)).getString().equals("10000"),"Reserve persists separately from Auto50");
+                check(((ChoiceGroup)form.items.get(2)).isSelected(0),"Explicit high-upgrade choice persists per account");
             }
             check(!b.gear().enabled(),"Other account stays isolated after running A");
+            b.gearMenu().get();check(((ChoiceGroup)((Form)b.screen().form()).items.get(2)).isSelected(0),"New account defaults to normal high upgrades while gear remains disabled");
+            run(b,()->b.gear().configure(false,10000,false));
+            try(LegacyEngine restored=new LegacyEngine(root.resolve("B"),p->{},s->{})){
+                restored.initialize().get();restored.gearMenu().get();
+                check(!((ChoiceGroup)((Form)restored.screen().form()).items.get(2)).isSelected(0),"Explicit opt-out survives reconnect independently of account A");
+            }
             transactions(root);
             System.out.println("PASS · "+checks+" standalone gear assertions · filters, Wanted, reserve, lifecycle, protocol, isolation");
         }finally{try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}}
@@ -150,16 +206,46 @@ public final class GearTests {
             sent.clear();tick(e);check(sent.stream().noneMatch(p->p.command()==15||p.command()==21),"No further upgrade below two-fee reserve");
             run(e,()->{
                 Arrays.fill((Object[])e.field(me(e),"aL","c",e.type("[LaS;")),null);
-                Arrays.fill(bag,null);for(int i=0;i<4;i++)bag[i]=item(e,0,26,i,5);
+                Arrays.fill(bag,null);for(int i=0;i<3;i++)bag[i]=item(e,0,26,i,5);
                 // Native combine decoder resolves its resulting stone through this template table.
                 Object result=item(e,1,26,0,5);e.call(null,"aW","a",void.class,new Class<?>[]{e.type("aV")},e.field(result,"aS","a",e.type("aV")));
             });
             sent.clear();tick(e);receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
-            check(sent.stream().anyMatch(p->p.command()==20&&Arrays.equals(p.bytes(),new byte[]{0,1,2,3})),"Combine sends exactly four equal-level stone slots");
+            check(sent.stream().anyMatch(p->p.command()==20&&Arrays.equals(p.bytes(),new byte[]{0,1,2})),"Combine sends exactly three equal-level stone slots");
             run(e,()->e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p"));
             receive(e,Protocol.packet(20,o->{o.writeByte(1);o.writeByte(0);o.writeShort(1);o.writeBoolean(false);o.writeBoolean(false);o.writeInt(10000);o.writeInt(0);}));
             check(bag[0]!=null&&bag[1]==null&&bag[2]==null&&bag[3]==null,"Late combine reply after p still reconciles inventory");
             check((Short)e.field(e.field(bag[0],"aS","a",e.type("aV")),"aV","a",short.class)==1,"Correct resulting stone retained");
+            run(e,()->{
+                e.set(null,"A","a",e.type("c"),make(e,"v"));e.set(me(e),"aL","X",int.class,10100);
+                Arrays.fill(bag,null);for(int i=0;i<3;i++)bag[i]=item(e,0,26,i,5);
+                e.call(null,"aW","a",void.class,new Class<?>[]{e.type("aV")},e.field(bag[0],"aS","a",e.type("aV")));
+            });
+            tick(e);tick(e);receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==20&&p.size()==3),"Second combine also sends three stones");
+            receive(e,Protocol.packet(20,o->{o.writeByte(0);o.writeByte(3);o.writeShort(0);o.writeBoolean(true);o.writeBoolean(false);o.writeInt(10000);o.writeInt(0);}));
+            check(bag[0]==null&&bag[1]==null&&bag[2]==null&&bag[3]!=null,"Failed combine consumes three stones and preserves server result in its actual slot");
+            check((Short)e.field(e.field(bag[3],"aS","a",e.type("aV")),"aV","a",short.class)==0,"Failed combine keeps returned original-tier stone");
+            tick(e);
+            run(e,()->{
+                Arrays.fill(bag,null);for(int i=0;i<2;i++)bag[i]=item(e,7,26,i,5);
+                Object high=item(e,990,0,0,100);goodArmor(e,high);e.set(high,"aS","f",int.class,9);
+                e.set(high,"aS","k",int.class,5);e.set(e.field(high,"aS","a",e.type("aV")),"aV","c",byte.class,(byte)60);
+                ((Object[])e.field(me(e),"aL","c",e.type("[LaS;")))[0]=high;e.set(me(e),"aL","X",int.class,10200);
+                e.gear().configure(true,10000,false);
+            });sent.clear();tick(e);tick(e);
+            check(sent.stream().noneMatch(p->p.command()==15||p.command()==21),"High-upgrade opt-out never unequips or upgrades the +9 item");
+            run(e,()->e.gear().configure(true,10000,true));tick(e);
+            check(sent.stream().anyMatch(p->p.command()==15),"Explicit normal mode starts the non-Wanted +9 upgrade lifecycle");
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            tick(e);receive(e,Protocol.packet(30,o->o.writeByte(10)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==21&&Arrays.equals(p.bytes(),new byte[]{0,2,0})),"Normal +9 upgrade sends the real item with its eligible level-8 stone");
+            receive(e,Protocol.packet(21,o->{o.writeByte(0);o.writeInt(0);o.writeInt(0);o.writeInt(10100);o.writeByte(8);}));
+            check((Integer)e.field(bag[2],"aS","f",int.class)==8&&bag[0]==null&&bag[1]!=null,"Failed high upgrade uses server downgrade and consumes only acknowledged stone");
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Downgraded non-Wanted equipment is re-equipped immediately");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));tick(e);
+            check(bag[2]==null&&(Integer)e.field(((Object[])e.field(me(e),"aL","c",e.type("[LaS;")))[0],"aS","f",int.class)==8,"High upgrade cycle restores the item with actual server upgrade level");
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
