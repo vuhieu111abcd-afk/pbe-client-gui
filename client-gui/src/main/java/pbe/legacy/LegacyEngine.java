@@ -48,6 +48,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile boolean resumeAuto50;
     private volatile Runnable scheduledReconnect;
     private volatile String resumeTaskCommand = "";
+    private volatile int resumeMapId=-1,resumeZone=-1;
     private static final class LogicThreadGroup extends ThreadGroup {
         private volatile Consumer<String> handler;
         @SuppressWarnings("removal")
@@ -229,6 +230,9 @@ public final class LegacyEngine implements AutoCloseable {
     void scheduledDisconnect(){Runnable callback=scheduledReconnect;if(callback!=null)callback.run();}
     public String autoTaskCommand(){return resumeTaskCommand;}
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
+    public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
+    public int resumeMapId(){return resumeMapId;}
+    public int resumeZone(){return resumeZone;}
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}}
     void sendAuto50(Protocol.Packet packet){if(!closed){
@@ -245,13 +249,15 @@ public final class LegacyEngine implements AutoCloseable {
     void display(Displayable form) {screen=new Screen(revision.incrementAndGet(),form.title,List.of(),form,null,0,"");}
     public CompletableFuture<Void> choose(long rev,int index,String input) {return submit(()->{
         Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
+        Object previousTask=field(null,"A","a",type("c"));
         if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));call(text,"cn","a",void.class,new Class<?>[]{String.class},input);}
         Object selected=s.options().get(index).handle();
-        if(selected instanceof Throwing action){action.run();return;}
+        if(selected instanceof Throwing action){action.run();captureAutoStart(previousTask);return;}
         int code=(Integer)field(selected,"bZ","a",int.class);
         if(code==1100068){autoForm();return;}
         if(code==118||code==119){itemListForm(code==119);return;}
         call(selected,"bZ","a",void.class,new Class<?>[0]);
+        captureAutoStart(previousTask);
         if(screen.revision()==rev)rootMenuNow();saveExtras();
     });}
     private static final String[] AUTO_FIELDS={"k","l","m","n","M","K","L","N","O","P","Q","R","J","I","S","F","H","B","C","D","E","G","W","X","A","Y","T","U","V"};
@@ -289,19 +295,29 @@ public final class LegacyEngine implements AutoCloseable {
         if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
         String command=text.trim().toLowerCase(Locale.ROOT);
         if(command.equals("dapdo")){gear.settings();return;}
-        if(command.equals("as50")){auto50().toggle();return;}
+        if(command.equals("as50")){boolean wasRunning=auto50Running();auto50().toggle();if(!wasRunning&&auto50Running())captureAutoLocation();else if(wasRunning&&!auto50Running()&&field(null,"A","a",type("c"))==null){resumeMapId=-1;resumeZone=-1;}return;}
         if(command.equals("auto50")||command.equals("cd50")){auto50().settings();return;}
-        if(command.equals("auto50 on")){auto50().start();return;}
-        if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();return;}
+        if(command.equals("auto50 on")){boolean wasRunning=auto50Running();auto50().start();if(!wasRunning&&auto50Running())captureAutoLocation();return;}
+        if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();if(field(null,"A","a",type("c"))==null){resumeMapId=-1;resumeZone=-1;}return;}
         String commandText=text.trim();
         Object previous=field(null,"A","a",type("c"));
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
         if(current==null)resumeTaskCommand="";
-        else if(current!=previous)resumeTaskCommand=commandText;
+        else if(current!=previous){resumeTaskCommand=commandText;captureAutoLocation();}
+        if(current==null&&!auto50Running()){resumeMapId=-1;resumeZone=-1;}
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
+    private void captureAutoStart(Object previousTask)throws Exception{
+        Object current=field(null,"A","a",type("c"));
+        if(current!=null&&current!=previousTask)captureAutoLocation();
+        else if(current==null&&!auto50Running()){resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
+    }
+    private void captureAutoLocation(){
+        LiveStats current=liveStats();
+        if(current!=null&&current.mapId()>=0&&current.zone()>=0){resumeMapId=current.mapId();resumeZone=current.zone();}
+    }
     public CompletableFuture<Void> formAction(long rev, Displayable form, Command command, Runnable edit) {
         return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();form.listener.commandAction(command,form);if(screen.revision()==rev)display(form);});
     }
@@ -332,13 +348,51 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
-        if(resumeAuto50){auto50().start();resumeAuto50=false;}
-        if(!resumeTaskCommand.isEmpty()){
-            String command=resumeTaskCommand;resumeTaskCommand="";
-            boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},command);
-            if(!handled)notice("Không khôi phục được tác vụ auto đã lưu: "+command);
-        }
+        if(resumeAuto50||!resumeTaskCommand.isEmpty())resumeAutomation();
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
+    }
+    private void resumeAutomation(){
+        Thread thread=new Thread(group,()->{
+            try{
+                if(resumeMapId>=0&&resumeZone>=0){
+                    LiveStats current=liveStats();
+                    if(current==null){notice("Chưa khôi phục auto: không đọc được vị trí nhân vật sau đăng nhập lại");return;}
+                    if(current!=null&&current.mapId()!=resumeMapId){
+                        notice("Đang trở lại map "+resumeMapId+", khu "+resumeZone+" trước khi bật auto");
+                        if(!legacyCommand("gm "+resumeMapId)){notice("Không khôi phục được auto: client từ chối quay lại bản đồ "+resumeMapId);return;}
+                        if(!waitForLocation(resumeMapId,-1)){notice("Không khôi phục được auto: chưa quay lại được bản đồ "+resumeMapId);return;}
+                    }
+                    current=liveStats();
+                    if(current==null||current.mapId()!=resumeMapId){notice("Không khôi phục được auto: vị trí chưa ở map "+resumeMapId);return;}
+                    if(current.zone()!=resumeZone){
+                        notice("Đang trở lại khu "+resumeZone+" trước khi bật auto");
+                        if(!legacyCommand("k"+resumeZone)){notice("Không khôi phục được auto: client từ chối quay lại khu "+resumeZone);return;}
+                        if(!waitForLocation(resumeMapId,resumeZone)){notice("Không khôi phục được auto: chưa quay lại được khu "+resumeZone);return;}
+                    }
+                }
+                submit(()->{
+                    if(resumeAuto50){auto50().start();resumeAuto50=false;}
+                    if(!resumeTaskCommand.isEmpty()){
+                        String command=resumeTaskCommand;resumeTaskCommand="";
+                        if(!legacyCommand(command))notice("Không khôi phục được tác vụ auto đã lưu: "+command);
+                    }
+                }).get(10,TimeUnit.SECONDS);
+            }catch(InterruptedException e){Thread.currentThread().interrupt();}
+            catch(Exception e){if(!closed)notice("Không khôi phục được auto sau khi đăng nhập lại: "+Objects.toString(e.getMessage(),e.getClass().getSimpleName()));}
+        },"pbe-auto-resume");
+        thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+    }
+    private boolean legacyCommand(String command)throws Exception{
+        return (Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},command);
+    }
+    private boolean waitForLocation(int mapId,int zone)throws InterruptedException{
+        long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(60);
+        while(!closed&&System.nanoTime()<deadline){
+            LiveStats current=liveStats();
+            if(current!=null&&current.mapId()==mapId&&(zone<0||current.zone()==zone))return true;
+            Thread.sleep(250);
+        }
+        return false;
     }
     void send(Object message) {
         try {int cmd=(Byte)field(message,"by","a",byte.class);byte[] bytes=(byte[])call(message,"by","a",byte[].class,new Class<?>[0]);

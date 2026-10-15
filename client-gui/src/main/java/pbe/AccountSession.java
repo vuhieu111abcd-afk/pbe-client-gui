@@ -55,6 +55,7 @@ public final class AccountSession implements AutoCloseable {
     private boolean closed;
     private boolean resumeAuto50;
     private String resumeTaskCommand="";
+    private int resumeMapId=-1,resumeZone=-1;
     private long lastAuto50Reconnect;
     private String auto50Character="";
     public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate) {
@@ -88,7 +89,7 @@ public final class AccountSession implements AutoCloseable {
         if (closed || active()) throw new IllegalStateException("Phiên đang hoạt động");
         if (profile.username().isBlank() || secret.length == 0) throw new IllegalArgumentException("Nhập tài khoản và mật khẩu");
         Arrays.fill(password, '\0'); password = secret.clone(); attempts = 0;
-        resumeAuto50=false;resumeTaskCommand="";auto50Character="";lastAuto50Reconnect=0;
+        resumeAuto50=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;auto50Character="";lastAuto50Reconnect=0;
         start(delayMillis);
     }
     private synchronized void start() { start(0); }
@@ -128,6 +129,7 @@ public final class AccountSession implements AutoCloseable {
                     engine = c.legacy;
                     engine.auto50Reconnect(()->scheduler.execute(()->restartAuto50(c)),resumeAuto50);
                     engine.resumeAutoTask(resumeTaskCommand);
+                    engine.resumeLocation(resumeMapId,resumeZone);
                     engine.scheduledReconnect(()->scheduler.execute(()->scheduledReconnect(c)));
                 }
                 try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(20,TimeUnit.SECONDS); }
@@ -269,6 +271,7 @@ public final class AccountSession implements AutoCloseable {
         resumeAuto50=recoverable&&profile.character().equals(c.profile.character())
             &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()));
         if(recoverable&&c.legacy!=null&&!c.legacy.auto50Running())resumeTaskCommand=c.legacy.autoTaskCommand();
+        if(recoverable)captureResumeLocation(c);
         if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
@@ -286,6 +289,7 @@ public final class AccountSession implements AutoCloseable {
     public synchronized void disconnect() {
         resumeAuto50=false;
         resumeTaskCommand="";
+        resumeMapId=-1;resumeZone=-1;
         if (retry != null) retry.cancel(false);
         if (run != null) stopRun(run);
         Arrays.fill(password, '\0'); password = new char[0];
@@ -311,11 +315,18 @@ public final class AccountSession implements AutoCloseable {
         if(delay<0){fail(c,"Lịch Auto On-Off đã ngắt kết nối nhưng không tìm thấy giờ ON hợp lệ",false);return;}
         resumeAuto50=c.legacy.auto50Running()||c.legacy.auto50ResumePending();
         resumeTaskCommand=c.legacy.autoTaskCommand();
+        captureResumeLocation(c);
         if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         long seconds=Math.max(1,(delay+999)/1000);
         setState(State.RETRY_WAIT,"Lịch Auto On-Off: sẽ kết nối lại sau "+seconds+" giây và khôi phục auto");
         retry=scheduler.schedule(()->{synchronized(this){if(!closed&&run==c&&state==State.RETRY_WAIT)start();}},delay,TimeUnit.MILLISECONDS);
+    }
+
+    private void captureResumeLocation(Run c) {
+        if(c.legacy==null)return;
+        int mapId=c.legacy.resumeMapId(),zone=c.legacy.resumeZone();
+        if(mapId>=0&&zone>=0){resumeMapId=mapId;resumeZone=zone;}
     }
 
     public synchronized double experiencePercent(long total) {
@@ -422,7 +433,7 @@ public final class AccountSession implements AutoCloseable {
     private void onlineIfReady(Run c) {
         if (c.game.characterReady && c.game.mapReady) {
             releasePermit(c); setState(State.ONLINE, "Đã vào " + c.game.name);
-            if(c.legacy!=null){c.legacy.online();resumeAuto50=false;resumeTaskCommand="";}
+            if(c.legacy!=null){c.legacy.online();resumeAuto50=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
         }
     }
     private Run require(long expected, State required) {
