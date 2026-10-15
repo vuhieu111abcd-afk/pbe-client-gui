@@ -256,12 +256,12 @@ public final class LegacyEngine implements AutoCloseable {
         Object previousTask=field(null,"A","a",type("c"));
         if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));call(text,"cn","a",void.class,new Class<?>[]{String.class},input);}
         Object selected=s.options().get(index).handle();
-        if(selected instanceof Throwing action){action.run();captureAutoStart(previousTask);return;}
+        if(selected instanceof Throwing action){action.run();captureAutoStart(previousTask,-1,null);return;}
         int code=(Integer)field(selected,"bZ","a",int.class);
         if(code==1100068){autoForm();return;}
         if(code==118||code==119){itemListForm(code==119);return;}
         call(selected,"bZ","a",void.class,new Class<?>[0]);
-        captureAutoStart(previousTask);
+        captureAutoStart(previousTask,code,selected);
         if(screen.revision()==rev)rootMenuNow();saveExtras();
     });}
     private static final String[] AUTO_FIELDS={"k","l","m","n","M","K","L","N","O","P","Q","R","J","I","S","F","H","B","C","D","E","G","W","X","A","Y","T","U","V"};
@@ -309,14 +309,27 @@ public final class LegacyEngine implements AutoCloseable {
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
         if(current==null)resumeTaskCommand="";
-        else if(current!=previous){resumeTaskCommand=commandText;captureAutoLocation();}
+        else if(current!=previous||resumeTaskCommand.isEmpty()){resumeTaskCommand=commandText;captureAutoLocation();}
         if(current==null&&!auto50Running()){resumeMapId=-1;resumeZone=-1;}
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
-    private void captureAutoStart(Object previousTask)throws Exception{
+    private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
         Object current=field(null,"A","a",type("c"));
-        if(current!=null&&current!=previousTask)captureAutoLocation();
+        if(current!=null&&current!=previousTask){
+            String command=menuAutoCommand(menuCode,selected);
+            if(command!=null)resumeTaskCommand=command;
+            captureAutoLocation();
+        }
         else if(current==null&&!auto50Running()){resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
+    }
+    private String menuAutoCommand(int menuCode,Object selected)throws Exception{
+        if(menuCode==107)return "ts";
+        if(menuCode!=108)return null;
+        Object target=field(selected,"bZ","a",Object.class);
+        Object monsters=field(null,"cd_0","a",type("[Lbq;"));
+        int count=Array.getLength(monsters);
+        for(int i=0;i<count;i++)if(Array.get(monsters,i)==target)return "tsx "+i;
+        return null;
     }
     private void captureAutoLocation(){
         LiveStats current=liveStats();

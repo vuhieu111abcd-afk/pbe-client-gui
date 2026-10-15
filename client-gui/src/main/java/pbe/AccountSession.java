@@ -282,7 +282,7 @@ public final class AccountSession implements AutoCloseable {
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
             && profile.port() == c.profile.port() && profile.serverId() == c.profile.serverId();
         if (shouldReconnect && sameIdentity && profile.reconnect() && attempts < profile.retries() && password.length > 0) {
-            int delay = Math.min(30, 2 << attempts++);
+            int delay = Math.min(30, 2 << attempts++) + 5;
             setState(State.RETRY_WAIT, reason + " · thử lại sau " + delay + "s");
             retry = scheduler.schedule(() -> {
                 synchronized (this) {

@@ -59,6 +59,8 @@ public final class LegacyTests {
             waitFor(a.formAction(a.screen().revision(),add,add.commands.stream().filter(c->c.label.equals("OK")).findFirst().orElseThrow(),()->name.setString("blocked-ninja")));a.awaitIdle();save(a,"Xong");
             check(a.record("blockList")!=null,"Direct RMS list persisted");
             waitFor(a.taskMenu());check(a.screen().options().size()==8,"Original auto level task menu");
+            waitFor(a.rootMenu());choose(a,"Tàn sát");choose(a,"Tàn sát all");
+            check(a.autoTaskCommand().equals("ts"),"Starting Tàn sát from the native menu records a reconnect command");
             waitFor(a.command("p"));check(a.messages().stream().anyMatch(t->t.contains("p")),"Stop command dispatched");
             int count=aPackets.size();try{waitFor(a.command("not-a-command"));throw new AssertionError("Unknown command accepted");}catch(ExecutionException expected){checks++;}
             check(aPackets.size()==count,"Unknown command is never sent as public chat");
