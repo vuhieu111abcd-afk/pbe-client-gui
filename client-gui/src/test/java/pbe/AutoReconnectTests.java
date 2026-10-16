@@ -90,6 +90,89 @@ public final class AutoReconnectTests {
             check(get(session,"resumeTaskCommand").equals("")&&!(Boolean)get(session,"resumePkNegative"),"Explicit logout clears recovery intent");
         }
     }
+    private static void multiDisconnectPkScenario(Path root) throws Exception {
+        try (SessionManager manager = new SessionManager(root)) {
+            Profile profile = new Profile(UUID.randomUUID(), "acc4", "hjeuvua10", "nj3.teamobi.com", 14444, "lv20full4", true, 4, 0);
+            AccountSession session = manager.add(profile);
+
+            // Phiên #1: Bắt đầu ts tại Map 52 Khu 23, chuyển sang PK âm tại Map 28 Khu 2
+            LegacyEngine first = new LegacyEngine(root.resolve("first"), p -> {}, s -> {});
+            first.initialize().get(10, TimeUnit.SECONDS);
+            location(first, 52, 23);
+            first.command("ts").get(10, TimeUnit.SECONDS);
+            Object farming = legacyGet(first, null, "A", "a", first.type("c"));
+            Object pk = first.type("s").getConstructor().newInstance();
+            legacySet(first, null, "s", "b", first.type("c"), farming);
+            legacySet(first, null, "A", "a", first.type("c"), pk);
+            location(first, 28, 2);
+            Object run1 = attach(session, first, 1);
+            ((GameState) get(run1, "game")).name = "lv20full4";
+            fail(session, run1);
+            check(get(session, "resumeTaskCommand").equals("ts"), "Phiên #1 saves ts command");
+            check((Boolean) get(session, "resumePkNegative"), "Phiên #1 saves PK negative flag");
+            check((Integer) get(session, "resumeMapId") == 52 && (Integer) get(session, "resumeZone") == 23, "Phiên #1 preserves original Map 52 Khu 23, not PK Map 28 Khu 2");
+
+            // Phiên #2: Reconnect trung gian bị disconnect tại ENTERING / online trước khi hoàn tất
+            LegacyEngine second = new LegacyEngine(root.resolve("second"), p -> {}, s -> {});
+            second.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+            second.resumePkNegative((Boolean) get(session, "resumePkNegative"));
+            second.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+            second.initialize().get(10, TimeUnit.SECONDS);
+            location(second, 27, 0);
+            Object run2 = attach(session, second, 2);
+            ((GameState) get(run2, "game")).name = "lv20full4";
+            ((GameState) get(run2, "game")).characterReady = true;
+            ((GameState) get(run2, "game")).mapReady = true;
+            var onlineMethod = AccountSession.class.getDeclaredMethod("onlineIfReady", run2.getClass());
+            onlineMethod.setAccessible(true);
+            onlineMethod.invoke(session, run2);
+            fail(session, run2);
+            check(get(session, "resumeTaskCommand").equals("ts"), "Phiên #2 disconnect does not lose ts command");
+            check((Boolean) get(session, "resumePkNegative"), "Phiên #2 disconnect does not lose PK negative flag");
+            check((Integer) get(session, "resumeMapId") == 52 && (Integer) get(session, "resumeZone") == 23, "Phiên #2 disconnect retains Map 52 Khu 23");
+
+            // Phiên #3: Vào ONLINE tại Map 27 Khu 0, tự động gm 52 và k23, khôi phục ts
+            LegacyEngine third = new LegacyEngine(root.resolve("third"), p -> {}, s -> {});
+            third.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+            third.resumePkNegative((Boolean) get(session, "resumePkNegative"));
+            third.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+            third.initialize().get(10, TimeUnit.SECONDS);
+            location(third, 27, 0);
+            Object run3 = attach(session, third, 3);
+            GameState game3 = (GameState) get(run3, "game");
+            game3.name = "lv20full4";
+            game3.characterReady = true;
+            game3.mapReady = true;
+
+            ScheduledExecutorService sim = Executors.newSingleThreadScheduledExecutor();
+            sim.scheduleWithFixedDelay(() -> {
+                try {
+                    int map = ((Short) legacyGet(third, null, "cG", "a", short.class)).intValue();
+                    if (map == 27) {
+                        location(third, 52, 0);
+                    } else if (map == 52) {
+                        int zone = ((Byte) legacyGet(third, null, "cG", "b", byte.class)).intValue();
+                        if (zone == 0) location(third, 52, 23);
+                    }
+                } catch (Exception ignored) {}
+            }, 30, 30, TimeUnit.MILLISECONDS);
+
+            var resumeMethod = LegacyEngine.class.getDeclaredMethod("resumeAutomation");
+            resumeMethod.setAccessible(true);
+            resumeMethod.invoke(third);
+
+            long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(10);
+            while (!third.isResumeComplete() && System.nanoTime() < deadline) Thread.sleep(50);
+            sim.shutdownNow();
+
+            check(third.isResumeComplete(), "Third engine completes resume automation");
+            check(third.autoTaskRunning(), "Auto task is running on third engine");
+            Object s_b = legacyGet(third, null, "s", "b", third.type("c"));
+            check(s_b != null, "Underlying farming task is preserved in s.b");
+            check((Integer) legacyGet(third, s_b, "c", "a", int.class) == 52, "Underlying task map is 52");
+            check((Integer) legacyGet(third, s_b, "c", "b", int.class) == 23, "Underlying task zone is 23");
+        }
+    }
     public static void main(String[] args)throws Exception {
         Path root=Files.createTempDirectory("pbe-auto-reconnect");
         try(LegacyEngine e=new LegacyEngine(root.resolve("pk"),p->{},s->{})) {
@@ -108,6 +191,7 @@ public final class AutoReconnectTests {
             location(e,52,23);e.resumeAutoTask("ts");e.resumeLocation(52,23);restore(e);
             check(e.autoTaskCommand().equals("ts"),"Replaying auto retains the command for subsequent disconnects");
             lifecycle(root.resolve("lifecycle"));
+            multiDisconnectPkScenario(root.resolve("multi-disconnect"));
         } finally {
             try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}
         }

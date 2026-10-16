@@ -130,9 +130,69 @@ public final class PkRecoveryTests {
                 }
             }
             cycles(root.resolve("cycles"));
+            resumeThresholds(root.resolve("resume-thresholds"));
             System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target");
         } finally {
             try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}
+        }
+    }
+    private static void resumeThresholds(Path root)throws Exception {
+        try(LegacyEngine e=new LegacyEngine(root.resolve("above-15"),p->{},s->{})){
+            e.initialize().get(10,TimeUnit.SECONDS);
+            Object me=e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);
+            e.set(null,"bP","a",long[].class,new long[]{1000});
+            e.set(me,"aL","n",int.class,0);
+            e.set(me,"aL","c",long.class,160L);
+            e.set(me,"aL","q",int.class,100);
+            e.set(me,"aL","s",int.class,100);
+            e.set(me,"aL","f",int.class,0);
+            e.set(null,"cG","a",short.class,(short)52);
+            e.set(null,"cG","b",byte.class,(byte)23);
+            e.resumeAutoTask("ts");
+            e.resumeLocation(52,23);
+            e.resumePkNegative(true);
+
+            var resumeMethod=LegacyEngine.class.getDeclaredMethod("resumeAutomation");
+            resumeMethod.setAccessible(true);
+            resumeMethod.invoke(e);
+
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(!e.isResumeComplete()&&System.nanoTime()<deadline)Thread.sleep(20);
+
+            check(e.isResumeComplete(),"Resume complete when debt > 15%");
+            check(!e.pkNegativeResumePending(),"PK negative pending flag is cleared when debt > 15%");
+            Object activeTask=e.field(null,"A","a",e.type("c"));
+            check(activeTask!=null&&e.type("v").isInstance(activeTask),"Active task is farming task directly when debt > 15%");
+        }
+        try(LegacyEngine e=new LegacyEngine(root.resolve("below-15"),p->{},s->{})){
+            e.initialize().get(10,TimeUnit.SECONDS);
+            Object me=e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);
+            e.set(null,"bP","a",long[].class,new long[]{1000});
+            e.set(me,"aL","n",int.class,0);
+            e.set(me,"aL","c",long.class,100L);
+            e.set(me,"aL","q",int.class,100);
+            e.set(me,"aL","s",int.class,100);
+            e.set(me,"aL","f",int.class,0);
+            e.set(null,"cG","a",short.class,(short)52);
+            e.set(null,"cG","b",byte.class,(byte)23);
+            e.resumeAutoTask("ts");
+            e.resumeLocation(52,23);
+            e.resumePkNegative(true);
+
+            var resumeMethod=LegacyEngine.class.getDeclaredMethod("resumeAutomation");
+            resumeMethod.setAccessible(true);
+            resumeMethod.invoke(e);
+
+            long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+            while(!e.isResumeComplete()&&System.nanoTime()<deadline)Thread.sleep(20);
+
+            check(e.isResumeComplete(),"Resume complete when debt <= 15%");
+            Object activeTask=e.field(null,"A","a",e.type("c"));
+            check(activeTask!=null&&e.type("s").isInstance(activeTask),"Active task is wrapped in PK task when debt <= 15%");
+            Object s_b=e.field(null,"s","b",e.type("c"));
+            check(s_b!=null&&e.type("v").isInstance(s_b),"Underlying farming task is preserved in s.b when debt <= 15%");
+            check((Integer)e.field(s_b,"c","a",int.class)==52,"Underlying task map is 52");
+            check((Integer)e.field(s_b,"c","b",int.class)==23,"Underlying task zone is 23");
         }
     }
 }

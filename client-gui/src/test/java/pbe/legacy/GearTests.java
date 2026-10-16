@@ -246,7 +246,71 @@ public final class GearTests {
             check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Downgraded non-Wanted equipment is re-equipped immediately");
             receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));tick(e);
             check(bag[2]==null&&(Integer)e.field(((Object[])e.field(me(e),"aL","c",e.type("[LaS;")))[0],"aS","f",int.class)==8,"High upgrade cycle restores the item with actual server upgrade level");
+
+            // Test 1: INFO timeout skips item without halting
+            run(e,()->{
+                Object unknown=item(e,128,0,0,100);
+                e.set(unknown,"aS","c",boolean.class,false);
+                ((Object[])e.field(me(e),"aL","a",e.type("[LaS;")))[0]=unknown;
+            });sent.clear();tick(e);
+            check(!sent.isEmpty(),"Info check sends query request");
+            Field pendingField=GearRuntime.class.getDeclaredField("pending");pendingField.setAccessible(true);
+            Object pObj=pendingField.get(e.gear());
+            check(pObj!=null,"Pending action is created for INFO");
+            Field sinceField=pObj.getClass().getDeclaredField("since");sinceField.setAccessible(true);
+            sinceField.setLong(pObj,System.currentTimeMillis()-11000);
+            tick(e);
+            check(pendingField.get(e.gear())==null,"INFO timeout clears pending transaction");
+            Field blockedField=GearRuntime.class.getDeclaredField("blocked");blockedField.setAccessible(true);
+            check(!blockedField.getBoolean(e.gear()),"INFO timeout does not halt gear runtime");
+            run(e,()->check(e.gear().classify(((Object[])e.field(me(e),"aL","a",e.type("[LaS;")))[0])==GearRuntime.Verdict.KEEP,"Timed out item is temporarily skipped"));
+
+            // Test 2: Finished in village (Map 22) preserves farming destination
+            run(e,()->{
+                Object task=e.field(null,"A","a",e.type("c"));
+                e.set(task,"c","a",int.class,52);e.set(task,"c","b",int.class,23);
+                e.resumeLocation(52,23);
+                Arrays.fill((Object[])e.field(me(e),"aL","a",e.type("[LaS;")),null);
+                Arrays.fill((Object[])e.field(me(e),"aL","c",e.type("[LaS;")),null);
+            });
+            sent.clear();tick(e);
+            check(e.field(null,"cG","a",short.class).equals((short)22),"Currently at village map 22");
+            check((Integer)e.field(e.field(null,"A","a",e.type("c")),"c","a",int.class)==52,"Farming target remains Map 52");
+            check((Integer)e.field(e.field(null,"A","a",e.type("c")),"c","b",int.class)==23,"Farming target remains Khu 23");
+            check(e.resumeMapId()==52&&e.resumeZone()==23,"Engine preserves original farming destination while in village");
+            check(!e.isVillage(52)&&e.isVillage(22),"isVillage correctly discriminates farming maps and safe towns");
+
+            // Test 3: Gear reconnect hook works cleanly
+            java.util.concurrent.atomic.AtomicBoolean gearReconnected=new java.util.concurrent.atomic.AtomicBoolean();
+            e.gearReconnect(()->gearReconnected.set(true));
+            e.requestGearReconnect();
+            check(gearReconnected.get(),"Engine triggers gear reconnect callback");
+
+            // Test 4: Worn equality matches separate instances by template and kind
+            Object wornOriginal=item(e,174,0,0,100);
+            Object wornClone=item(e,174,0,0,100);
+            ((Object[])e.field(me(e),"aL","c",e.type("[LaS;")))[0]=wornOriginal;
+            var wornMethod=GearRuntime.class.getDeclaredMethod("worn",Object.class,Object.class);
+            wornMethod.setAccessible(true);
+            check((Boolean)wornMethod.invoke(e.gear(),me(e),wornClone),"worn() matches reloaded item instance by template ID and kind");
+
+            // Test 5: Upgrade timeout does not halt gear runtime and clears pending
+            Object upgradeItem=item(e,186,0,0,100);
+            Class<?> actionEnum=Class.forName("pbe.legacy.GearRuntime$Action");
+            @SuppressWarnings({"rawtypes","unchecked"})
+            Object upAction=Enum.valueOf((Class<Enum>)actionEnum,"UPGRADE");
+            var pendingCtor=Class.forName("pbe.legacy.GearRuntime$Pending").getDeclaredConstructors()[0];
+            pendingCtor.setAccessible(true);
+            set(e.gear(),"pending",pendingCtor.newInstance(upAction,upgradeItem,0));
+            Object pendingUp=field(e.gear(),"pending");
+            Field sinceUp=pendingUp.getClass().getDeclaredField("since");sinceUp.setAccessible(true);
+            sinceUp.setLong(pendingUp,System.currentTimeMillis()-20000);
+            tick(e);
+            check(!blockedField.getBoolean(e.gear()),"Upgrade timeout does not halt gear runtime");
+            check(field(e.gear(),"pending")==null,"Upgrade timeout clears pending");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
+    private static Object field(Object o,String name)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
 }

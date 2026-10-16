@@ -54,6 +54,7 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | Lệnh | Công dụng |
 |---|---|
 | `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Liệt kê, chọn và thêm tài khoản |
+| `\add ... clone <tên_nguồn>`, `\clone <nguồn> <đích>` | Sao chép toàn bộ cài đặt (menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ, On/Off, reconnect) sang tài khoản mới hoặc có sẵn |
 | `\add <tên> <user> --proxy <host:port:user:pass>`, `\proxy` | Thêm account với proxy riêng, hoặc xem proxy đã lưu của account đang chọn |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
@@ -92,6 +93,33 @@ Với account đã có, chọn account rồi đổi/xem/xóa proxy:
 Thông tin xác thực proxy được lưu dạng văn bản trong `~/.pbe-client/accounts/`, cùng hồ sơ account; trên Linux/macOS file chỉ cấp quyền đọc/ghi cho chủ sở hữu. Xóa account cũng xóa proxy đã lưu. Mật khẩu **game** vẫn chỉ giữ trong bộ nhớ và được hỏi khi đăng nhập. Hồ sơ có proxy dùng định dạng phiên bản 2; client cũ sẽ bỏ qua hồ sơ này thay vì vô tình đăng nhập trực tiếp.
 
 Đã kiểm thử proxy giả lập và nhiều phiên offline. Người dùng đã live test proxy Oracle: kết nối SOCKS5 có xác thực, đăng nhập server game, đồng bộ dữ liệu và tải danh sách nhân vật thành công. Chưa xác minh phiên chơi dài hoặc nhiều proxy online đồng thời. Phần bắt tay dùng SOCKS5 TCP CONNECT theo [RFC 1928](https://www.rfc-editor.org/rfc/rfc1928) và xác thực user/pass theo [RFC 1929](https://www.rfc-editor.org/rfc/rfc1929).
+
+## Sao chép cài đặt tài khoản (Clone Settings)
+
+Bạn có thể clone toàn bộ cài đặt bên trong của một tài khoản (menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ riêng, lịch Auto On/Off và tự reconnect) sang tài khoản mới hoặc tài khoản có sẵn:
+
+```text
+\add <tên> <username> [password] [host] [port] [nhân_vật] clone <tên_hồ_sơ_gốc> [--proxy host:port:user:pass]
+```
+
+Ví dụ cụ thể:
+```text
+# Thêm acc5 và clone toàn bộ cài đặt từ acc1:
+\add acc5 username password nj3.teamobi.com 14444 TenNhanVat clone acc1
+
+# Thêm acc5 clone từ acc1 kèm proxy SOCKS5 riêng:
+\add acc5 username password nj3.teamobi.com 14444 TenNhanVat clone acc1 --proxy 158.178.230.234:1080:proxyuser:matkhau
+
+# Dạng rút gọn (tự kế thừa host và port từ acc1):
+\add acc5 username password clone acc1
+
+# Sao chép cài đặt giữa 2 tài khoản đã có sẵn trong danh sách:
+\clone acc1 acc2
+```
+
+- **Cài đặt được sao chép**: Menu client (`GuiExtras`), Lọc/nhặt đồ & item del & ưu tiên (`iuList`, `filterMode`, `filterModeSchema`, `loc_nhom`), PK âm (`Phongpkam`, `SettingPKam`), Auto50 (`vjvjAs50Cfg`, `vjAs50St`), đập đồ riêng (`GearSettings`, `GearBaitHistory`), On/Off (`autoOnOff`, `vjautoOnOff`), và cờ kết nối lại (`reconnect`, `retries`, `serverId`).
+- **Độc lập và lưu bền vững**: Hai tài khoản có thư mục lưu riêng biệt (`~/.pbe-client/client-settings/<id>/`), các thay đổi sau này của một tài khoản hoàn toàn không ảnh hưởng đến tài khoản kia và được lưu vĩnh viễn qua các lần mở lại ứng dụng.
+- **Proxy độc lập**: Proxy không bị sao chép từ tài khoản gốc mà được nhập riêng biệt bằng cờ `--proxy host:port:user:pass` (nếu không nhập `--proxy`, tài khoản sẽ kết nối trực tiếp). Trong Swing GUI, giao diện **Thêm tài khoản** có sẵn dropdown **Sao chép cài đặt từ**.
 
 ## Giữ CLI chạy sau khi rời VPS
 

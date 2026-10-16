@@ -30,6 +30,15 @@ final class GearRuntime {
     private boolean waitingForBait;
     private int dropMap=-1;
     private final Set<Object> dropped=Collections.newSetFromMap(new IdentityHashMap<>());
+    private final Map<Object, Long> skipUntil=new IdentityHashMap<>();
+    private boolean isSkipped(Object item){
+        if(item==null)return false;
+        Long until=skipUntil.get(item);
+        if(until==null)return false;
+        if(System.currentTimeMillis()>=until){skipUntil.remove(item);return false;}
+        return true;
+    }
+    private void skipItem(Object item,long ms){if(item!=null)skipUntil.put(item,System.currentTimeMillis()+ms);}
     private final ThreadLocal<Object> executing=new ThreadLocal<>();
     private static final class Pending {
         final Action action;final Object item;final int slot;final long since=System.currentTimeMillis();
@@ -72,7 +81,7 @@ final class GearRuntime {
     boolean allowSale(int slot)throws Exception{Object[] bag=items(player(),"a");return !blocked&&pending==null&&slot>=0&&slot<bag.length&&bag[slot]!=null&&classify(bag[slot])==Verdict.SELL;}
     Verdict classify(Object item)throws Exception {
         if(item==null||template(item)==null)return Verdict.KEEP;
-        if(item==baitItem)return Verdict.KEEP;
+        if(item==baitItem||isSkipped(item))return Verdict.KEEP;
         int type=kind(item);
         if(listed(item)||number(item,"aS","f")>0)return Verdict.KEEP;
         if(type<0||type>9&&(type<29||type>32))return Verdict.KEEP;
@@ -204,22 +213,61 @@ final class GearRuntime {
         Object task=active();if(!enabled||task==null)return false;
         Object me=player();
         if((Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
-        if(blocked)return true;
-        if(System.currentTimeMillis()<nextTick)return pending!=null||returning;
+        if(blocked){
+            if(toWear!=null){
+                if(worn(me,toWear)){toWear=null;return false;}
+                int slot=bagSlot(me,toWear);
+                if(slot>=0){
+                    try{service("f",slot);}catch(Exception ignored){}
+                }
+                return true;
+            }
+            return false;
+        }
+        if(System.currentTimeMillis()<nextTick)return pending!=null||returning||toWear!=null;
         nextTick=System.currentTimeMillis()+300;executing.set(task);
         try{return work(task,me);}catch(Auto50Bridge.Cancelled stopped){return true;}
         catch(Exception error){
             // Native navigation/pickup wraps cancellation from Bridge.sleep in reflection exceptions.
             for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof Auto50Bridge.Cancelled)return true;
-            halt("Lỗi xử lý: "+error.getClass().getSimpleName()+" · "+Objects.toString(error.getMessage(),""));return true;
+            halt("Lỗi xử lý: "+error.getClass().getSimpleName()+" · "+Objects.toString(error.getMessage(),""));return false;
         }
         finally{executing.remove();}
     }
-    private void halt(String reason){blocked=true;e.notice("Đập đồ riêng đã tạm dừng: "+reason+". Cần kiểm tra/đăng nhập lại để đồng bộ.");}
-    private int free(Object me)throws Exception{int n=0;for(Object item:items(me,"a"))if(item==null)n++;return n;}
+    private void halt(String reason){
+        blocked=true;
+        pending=null;
+        e.notice("Đập đồ riêng đã tạm dừng: "+reason+".");
+        try{
+            Object me=player();
+            if(toWear!=null&&me!=null){
+                if(worn(me,toWear))toWear=null;
+                else{int slot=bagSlot(me,toWear);if(slot>=0)service("f",slot);}
+            }
+        }catch(Exception ignored){}
+    }
+    private int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
     private boolean village()throws Exception{int map=(Short)get(null,"cG","a",short.class);return (Boolean)e.call(null,"cG","a",boolean.class,new Class<?>[]{int.class},map)||(Boolean)e.call(null,"cG","c",boolean.class,new Class<?>[]{int.class},map);}
-    private int bagSlot(Object me,Object item)throws Exception{Object[] bag=items(me,"a");for(int i=0;i<bag.length;i++)if(bag[i]==item&&number(item,"aS","c")==i)return i;return -1;}
-    private boolean worn(Object me,Object item)throws Exception{for(Object equipped:items(me,"c"))if(equipped==item)return true;return false;}
+    private int bagSlot(Object me,Object item)throws Exception{
+        if(item==null)return -1;
+        Object[] bag=items(me,"a");if(bag==null)return -1;
+        for(int i=0;i<bag.length;i++)if(bag[i]==item&&number(item,"aS","c")==i)return i;
+        for(int i=0;i<bag.length;i++){
+            Object b=bag[i];
+            if(b!=null&&id(b)==id(item)&&kind(b)==kind(item)&&number(b,"aS","f")==number(item,"aS","f"))return i;
+        }
+        return -1;
+    }
+    private boolean worn(Object me,Object item)throws Exception{
+        if(item==null)return false;
+        Object[] equipped=items(me,"c");if(equipped==null)return false;
+        for(Object eq:equipped){
+            if(eq==null)continue;
+            if(eq==item)return true;
+            if(id(eq)==id(item)&&kind(eq)==kind(item))return true;
+        }
+        return false;
+    }
     private void request(Action action,Object item,int slot,LegacyEngine.Throwing send)throws Exception{
         checkActive();pending=new Pending(action,item,slot);ownSend.set(true);try{send.run();}finally{ownSend.remove();}
         String label=switch(action){case DROP->"bỏ đồ rác";case SELL->"bán đồ rác/đá thấp";case UNEQUIP->"tháo đồ để nâng";case EQUIP->"mặc đồ";case UPGRADE->item==baitItem?"nâng đồ mồi":"nâng trang bị";case STONE->"luyện 3 viên đá";case SPLIT->"tách đồ mồi";default->null;};
@@ -227,7 +275,13 @@ final class GearRuntime {
     }
     private void info(Object item)throws Exception{int slot=number(item,"aS","c");request(Action.INFO,item,slot,()->e.call(service(),"bK","c",void.class,new Class<?>[]{int.class,int.class},number(item,"aS","k"),slot));}
     private void equip(Object me,Object item)throws Exception{
-        int slot=bagSlot(me,item);if(slot<0){halt("Món cần mặc không còn đúng ô túi");return;}
+        if(worn(me,item)){toWear=null;return;}
+        int slot=bagSlot(me,item);
+        if(slot<0){
+            toWear=null;
+            e.notice("Đập đồ riêng: món cần mặc không còn trong túi");
+            return;
+        }
         request(Action.EQUIP,item,slot,()->service("f",slot));
     }
     private boolean work(Object task,Object me)throws Exception {
@@ -289,6 +343,16 @@ final class GearRuntime {
             open(false,null,stone);return true;
         }
         if(safe&&stoneTrash){Object item=lowestDisposableStone(me);int slot=bagSlot(me,item);request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));return true;}
+        if(safe&&!upgrade&&stone<0){
+            int farmMap=-1,farmZone=-1;
+            try{farmMap=(Integer)get(task,"c","a",int.class);farmZone=(Integer)get(task,"c","b",int.class);}catch(Exception ignored){}
+            if(farmMap<0||farmMap==22){farmMap=e.resumeMapId();farmZone=e.resumeZone();}
+            if(farmMap>=0&&farmMap!=map&&!e.isVillage(farmMap)){
+                returning=true;
+                e.call(task,"c","a",void.class,new Class<?>[]{int.class,int.class,int.class,int.class},farmMap,farmZone,-1,-1);
+                return true;
+            }
+        }
         returning=false;
         if(free(me)>2){
             for(Object drop:ground){
@@ -463,14 +527,91 @@ final class GearRuntime {
     }
     private boolean finish(Object me)throws Exception{
         Pending p=pending;
-        if((p.action==Action.OPEN_SPLIT||p.action==Action.SPLIT)&&System.nanoTime()>=splitDeadline){halt("Tách chưa hoàn tất trong 4000 ms; bỏ lượt đập kế tiếp, vẫn nhận phản hồi muộn");return true;}
-        if(!p.ack){if(System.currentTimeMillis()-p.since>10000)halt("Chưa xác nhận "+p.action+", không gửi lặp");return true;}
+        if((p.action==Action.OPEN_SPLIT||p.action==Action.SPLIT)&&System.nanoTime()>=splitDeadline){halt("Tách chưa hoàn tất trong 4000 ms; bỏ lượt đập kế tiếp, vẫn nhận phản hồi muộn");return false;}
+        if(!p.ack){
+            long elapsed=System.currentTimeMillis()-p.since;
+            if(elapsed>10000){
+                switch(p.action){
+                    case INFO -> {
+                        skipItem(p.item,30000);pending=null;
+                        e.notice("Đập đồ riêng: chưa nhận phản hồi kiểm tra đồ · bỏ qua tạm thời");
+                        return false;
+                    }
+                    case DROP -> {
+                        skipItem(p.item,30000);pending=null;
+                        e.notice("Đập đồ riêng: chưa xác nhận bỏ đồ rác · bỏ qua tạm thời");
+                        return false;
+                    }
+                    case SELL -> {
+                        skipItem(p.item,30000);pending=null;
+                        e.notice("Đập đồ riêng: chưa xác nhận bán đồ rác · bỏ qua tạm thời");
+                        return false;
+                    }
+                    case OPEN_UPGRADE, OPEN_STONE, OPEN_SPLIT -> {
+                        pending=null;
+                        e.notice("Đập đồ riêng: mở lò đập/luyện chưa có phản hồi · thử lại sau");
+                        return false;
+                    }
+                    case UNEQUIP -> {
+                        toWear=null;pending=null;
+                        e.notice("Đập đồ riêng: chưa xác nhận tháo đồ · giữ nguyên trang bị");
+                        return false;
+                    }
+                    case EQUIP -> {
+                        if(worn(me,p.item)){toWear=null;pending=null;return true;}
+                        int slot=bagSlot(me,p.item);
+                        if(slot>=0&&elapsed<20000){
+                            try{service("f",slot);}catch(Exception ignored){}
+                            return true;
+                        }
+                        skipItem(p.item,60000);toWear=null;pending=null;
+                        e.notice("Đập đồ riêng: chưa xác nhận mặc đồ · tạm giữ trong túi và tiếp tục auto");
+                        return false;
+                    }
+                    case UPGRADE -> {
+                        if(elapsed<15000)return true;
+                        if(toWear!=null){
+                            if(worn(me,toWear)){toWear=null;}
+                            else{int slot=bagSlot(me,toWear);if(slot>=0){try{service("f",slot);}catch(Exception ignored){}}}
+                        }
+                        skipItem(p.item,60000);toWear=null;pending=null;
+                        e.notice("Đập đồ riêng: chưa nhận phản hồi nâng trang bị · tạm dừng lượt nâng và tiếp tục auto");
+                        return false;
+                    }
+                    case STONE -> {
+                        pending=null;
+                        e.notice("Đập đồ riêng: chưa nhận phản hồi luyện đá · bỏ qua và tiếp tục auto");
+                        return false;
+                    }
+                    default -> {
+                        pending=null;
+                        e.notice("Đập đồ riêng: chưa xác nhận "+p.action+" · bỏ qua và tiếp tục auto");
+                        return false;
+                    }
+                }
+            }
+            return true;
+        }
         pending=null;
         switch(p.action){
-            case INFO -> {if(!flag(p.item,"aS","c"))halt("Server chưa trả đủ option");}
-            case DROP,SELL -> {if(bagSlot(me,p.item)>=0)halt("Túi đồ chưa xác nhận xóa vật phẩm");}
-            case UNEQUIP -> {if(bagSlot(me,p.item)<0){halt("Chưa xác nhận tháo đồ");break;}open(true,p.item,0);}
-            case EQUIP -> {if(!worn(me,p.item)){halt("Chưa xác nhận mặc đồ");break;}toWear=null;}
+            case INFO -> {if(!flag(p.item,"aS","c")){skipItem(p.item,30000);e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");}}
+            case DROP,SELL -> {if(bagSlot(me,p.item)>=0){skipItem(p.item,30000);e.notice("Đập đồ riêng: túi đồ chưa xác nhận xóa vật phẩm");}}
+            case UNEQUIP -> {
+                if(bagSlot(me,p.item)<0){
+                    toWear=null;
+                    e.notice("Đập đồ riêng: chưa xác nhận tháo đồ · giữ nguyên trang bị");
+                    break;
+                }
+                open(true,p.item,0);
+            }
+            case EQUIP -> {
+                if(worn(me,p.item)){toWear=null;}
+                else{
+                    int slot=bagSlot(me,p.item);
+                    if(slot>=0){toWear=p.item;try{service("f",slot);}catch(Exception ignored){}}
+                    else toWear=null;
+                }
+            }
             case OPEN_UPGRADE -> upgrade(me,p.item);
             case OPEN_STONE -> combine(me,p.slot);
             case OPEN_SPLIT -> split(me,p.item);
@@ -543,7 +684,7 @@ final class GearRuntime {
             case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&bagSlot(player(),p.item)<0;
             case SELL -> cmd==14&&bagSlot(player(),p.item)<0;
             case UNEQUIP -> cmd==15&&bagSlot(player(),p.item)>=0;
-            case EQUIP -> cmd==11&&bagSlot(player(),p.item)<0&&worn(player(),p.item);
+            case EQUIP -> cmd==11&&(bagSlot(player(),p.item)<0||worn(player(),p.item));
             case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==10;
             case OPEN_STONE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==12;
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;

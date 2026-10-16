@@ -316,6 +316,7 @@ public final class HeadlessCli {
             case "acc", "accounts", "list", "ls" -> handleAccountsList();
             case "select", "sel" -> handleSelectAccount(args);
             case "add" -> handleAddAccount(args);
+            case "clone" -> handleClone(args);
             case "proxy" -> handleProxy(args);
             case "del", "delete", "remove" -> handleDeleteAccount(args);
             case "login" -> handleLogin(args);
@@ -434,7 +435,8 @@ public final class HeadlessCli {
               \\acc                    : Xem danh sách tất cả tài khoản và trạng thái tóm tắt.
               \\select <tên/số>        : Chọn tài khoản để điều khiển (ví dụ: \\select 0 hoặc \\select Acc1).
               \\select all             : Chọn tất cả; lệnh login, gm<N>, ts, p... áp dụng từng tài khoản.
-              \\add <tên> <user> [pass] [host] [port] [nhân_vật] [--proxy host:port:user:pass]: Thêm hồ sơ, tự reconnect.
+              \\add <tên> <user> [pass] [host] [port] [nhân_vật] [clone <tài_khoản_gốc>] [--proxy host:port:user:pass]: Thêm hồ sơ, có thể clone cài đặt.
+              \\clone <tài_khoản_gốc> <tài_khoản_đích>: Sao chép cài đặt (menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ, On/Off, reconnect).
               \\proxy [host:port:user:pass|off]: Xem/đổi proxy tài khoản đang chọn; lưu qua lần mở app.
               \\del <tên/số>           : Xóa hồ sơ tài khoản.
               \\login [tên/số/all]     : Đăng nhập tài khoản (tự động chuyển sang điều khiển tài khoản đó).
@@ -687,46 +689,155 @@ public final class HeadlessCli {
     }
 
     private void handleAddAccount(String args) {
-        SocksProxy proxy = null;
-        int proxyFlag = args.indexOf(" --proxy ");
-        if (proxyFlag >= 0) {
-            try { proxy = SocksProxy.parse(args.substring(proxyFlag + 9)); }
-            catch (IllegalArgumentException e) { out.println(e.getMessage()); return; }
-            if (proxy == null) { out.println("Thiếu địa chỉ proxy sau --proxy"); return; }
-            args = args.substring(0, proxyFlag);
-        }
-        if (args.isBlank()) {
-            out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port] [nhân_vật]");
+        if (args == null || args.isBlank()) {
+            out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port] [nhân_vật] [clone <tài_khoản_gốc>] [--proxy host:port:user:pass]");
             return;
         }
-        String[] parts = args.split("\\s+");
-        if (parts.length > 6 || Arrays.asList(parts).contains("--proxy")) {
-            out.println("Cú pháp: \\add <tên> <user> [pass] [host] [port] [nhân_vật] [--proxy host:port:user:pass]"); return;
+
+        SocksProxy proxy = null;
+        String raw = args.trim();
+        int proxyIdx = raw.indexOf("--proxy");
+        if (proxyIdx >= 0 && (proxyIdx == 0 || Character.isWhitespace(raw.charAt(proxyIdx - 1)))) {
+            String after = raw.substring(proxyIdx + 7).stripLeading();
+            String[] proxyTokens = after.split("\\s+", 2);
+            if (proxyTokens.length == 0 || proxyTokens[0].isBlank()) {
+                out.println("Thiếu địa chỉ proxy sau --proxy");
+                return;
+            }
+            try {
+                proxy = SocksProxy.parse(proxyTokens[0]);
+            } catch (IllegalArgumentException e) {
+                out.println(e.getMessage());
+                return;
+            }
+            if (proxy == null) {
+                out.println("Thiếu địa chỉ proxy sau --proxy");
+                return;
+            }
+            String before = raw.substring(0, proxyIdx).trim();
+            String remainder = proxyTokens.length > 1 ? proxyTokens[1].trim() : "";
+            raw = (before + " " + remainder).trim();
         }
-        if (parts.length < 2) {
+
+        List<String> tokens = new ArrayList<>(Arrays.asList(raw.split("\\s+")));
+        if (tokens.isEmpty() || tokens.get(0).isBlank()) {
+            out.println("Cú pháp: \\add <tên_hồ_sơ> <username> [password] [host] [port] [nhân_vật] [clone <tài_khoản_gốc>] [--proxy host:port:user:pass]");
+            return;
+        }
+
+        String cloneSource = null;
+        for (int i = 2; i < tokens.size(); i++) {
+            if (tokens.get(i).equalsIgnoreCase("clone")) {
+                if (i + 1 >= tokens.size()) {
+                    out.println("Thiếu tên tài khoản nguồn sau 'clone'. Cú pháp: \\add <tên> <user> [pass] [host] [port] [nhân_vật] clone <tài_khoản_gốc>");
+                    return;
+                }
+                cloneSource = tokens.get(i + 1);
+                tokens.remove(i + 1);
+                tokens.remove(i);
+                break;
+            }
+        }
+
+        AccountSession sourceSession = null;
+        if (cloneSource != null) {
+            sourceSession = resolveSession(cloneSource);
+            if (sourceSession == null) {
+                out.printf("Không tìm thấy tài khoản nguồn '%s' để clone cài đặt.%n", cloneSource);
+                return;
+            }
+        }
+
+        if (tokens.size() < 2) {
             out.println("Cần ít nhất tên hồ sơ và username. Cú pháp: \\add <tên> <username>");
             return;
         }
-        String label = parts[0];
-        String username = parts[1];
-        char[] pass = parts.length > 2 && !parts[2].equals("-") ? parts[2].toCharArray() : new char[0];
-        String host = parts.length > 3 ? parts[3] : "nj4.teamobi.com";
-        int port = 14444;
-        if (parts.length > 4) {
-            try { port = Integer.parseInt(parts[4]); } catch (NumberFormatException e) { out.println("Port server không hợp lệ"); return; }
+        if (tokens.size() > 6 || tokens.contains("--proxy") || tokens.stream().anyMatch(t -> t.equalsIgnoreCase("clone"))) {
+            out.println("Cú pháp: \\add <tên> <user> [pass] [host] [port] [nhân_vật] [clone <tài_khoản_gốc>] [--proxy host:port:user:pass]");
+            return;
         }
 
+        String label = tokens.get(0);
+        String username = tokens.get(1);
+        char[] pass = tokens.size() > 2 && !tokens.get(2).equals("-") ? tokens.get(2).toCharArray() : new char[0];
+
+        String defaultHost = sourceSession != null ? sourceSession.profile().host() : "nj4.teamobi.com";
+        int defaultPort = sourceSession != null ? sourceSession.profile().port() : 14444;
+
+        String host = tokens.size() > 3 && !tokens.get(3).equals("-") ? tokens.get(3) : defaultHost;
+        int port = defaultPort;
+        if (tokens.size() > 4 && !tokens.get(4).equals("-")) {
+            try { port = Integer.parseInt(tokens.get(4)); }
+            catch (NumberFormatException e) { out.println("Port server không hợp lệ"); return; }
+        }
+
+        String character = tokens.size() > 5 && !tokens.get(5).equals("-") ? tokens.get(5) : "";
+
+        boolean reconnect = sourceSession != null ? sourceSession.profile().reconnect() : true;
+        int retries = sourceSession != null ? sourceSession.profile().retries() : 4;
+        int serverId = sourceSession != null ? sourceSession.profile().serverId() : 0;
+
         try {
-            String character = parts.length > 5 && !parts[5].equals("-") ? parts[5] : "";
-            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, character, true, 4, 0, proxy);
+            UUID newId = UUID.randomUUID();
+            int clonedFiles = 0;
+            if (sourceSession != null) {
+                clonedFiles = manager.cloneSettings(sourceSession.profile().id(), newId);
+            }
+
+            Profile p = new Profile(newId, label, username, host, port, character, reconnect, retries, serverId, proxy);
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
             if (pass.length > 0) secrets.put(p.id(), pass);
             selectSessionInternal(s);
-            out.printf("Đã thêm và chọn tài khoản '%s' (%s). Lưu cấu hình thành công.%n", label, username);
+
+            if (sourceSession != null) {
+                out.printf("Đã thêm tài khoản '%s' (%s) và clone toàn bộ cài đặt từ '%s' (%d tệp: menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ, On/Off, reconnect). Lưu cấu hình thành công.%n",
+                    label, username, sourceSession.profile().label(), clonedFiles);
+            } else {
+                out.printf("Đã thêm và chọn tài khoản '%s' (%s). Lưu cấu hình thành công.%n", label, username);
+            }
         } catch (Exception e) {
             out.printf("Lỗi thêm tài khoản: %s%n", e.getMessage());
+        }
+    }
+
+    private void handleClone(String args) {
+        if (args == null || args.isBlank()) {
+            out.println("Cú pháp: \\clone <tài_khoản_gốc> <tài_khoản_đích>");
+            return;
+        }
+        String[] parts = args.trim().split("\\s+");
+        if (parts.length < 2) {
+            out.println("Cú pháp: \\clone <tài_khoản_gốc> <tài_khoản_đích>");
+            return;
+        }
+        AccountSession src = resolveSession(parts[0]);
+        if (src == null) {
+            out.printf("Không tìm thấy tài khoản nguồn '%s'. Gõ '\\acc' để xem danh sách.%n", parts[0]);
+            return;
+        }
+        AccountSession dst = resolveSession(parts[1]);
+        if (dst == null) {
+            out.printf("Không tìm thấy tài khoản đích '%s'. Gõ '\\acc' để xem danh sách.%n", parts[1]);
+            return;
+        }
+        if (src == dst) {
+            out.println("Tài khoản nguồn và tài khoản đích trùng nhau.");
+            return;
+        }
+        try {
+            int count = manager.cloneSettings(src.profile().id(), dst.profile().id());
+            Profile updated = new Profile(dst.profile().id(), dst.profile().label(), dst.profile().username(),
+                dst.profile().host(), dst.profile().port(), dst.profile().character(),
+                src.profile().reconnect(), src.profile().retries(), src.profile().serverId(),
+                dst.profile().proxy());
+            store.save(updated);
+            dst.updateProfile(updated);
+            out.printf("Đã clone cài đặt từ '%s' sang '%s' (%d tệp: menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ, On/Off, reconnect). Lưu cấu hình thành công.%n",
+                src.profile().label(), dst.profile().label(), count);
+        } catch (Exception e) {
+            out.printf("Lỗi clone cài đặt: %s%n", e.getMessage());
         }
     }
 

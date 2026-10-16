@@ -63,9 +63,13 @@ public final class RemapTests {
             revive(e,task,packets);
             e.gear().configure(true,10000);
             var blocked=GearRuntime.class.getDeclaredField("blocked");blocked.setAccessible(true);blocked.setBoolean(e.gear(),true);
+            var toWear=GearRuntime.class.getDeclaredField("toWear");toWear.setAccessible(true);
+            Object heldItem=e.type("aS").getConstructor().newInstance();toWear.set(e.gear(),heldItem);
             run(e,()->check(!Bridge.gearTick(),"Blocked gear cannot prevent native death handling"));
             e.set(me,"aL","q",int.class,100);e.set(me,"aL","f",int.class,1);
             run(e,()->check(Bridge.gearTick(),"Living characters still respect the gear transaction safeguard"));
+            toWear.set(e.gear(),null);
+            run(e,()->check(!Bridge.gearTick(),"Living characters do not freeze when gear is blocked without unequipped gear"));
             blocked.setBoolean(e.gear(),false);
             Class<?> actionType=Class.forName("pbe.legacy.GearRuntime$Action");
             Object action=Arrays.stream(actionType.getEnumConstants()).filter(v->v.toString().equals("UPGRADE")).findFirst().orElseThrow();

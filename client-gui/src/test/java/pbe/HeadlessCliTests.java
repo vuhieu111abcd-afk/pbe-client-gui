@@ -22,6 +22,7 @@ public final class HeadlessCliTests {
         testAuto50FormEditing();
         testCliInteraction();
         testSelectAll();
+        testCloneAccountAndSettings();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -354,6 +355,117 @@ public final class HeadlessCliTests {
                 check(saved.stream().anyMatch(p->p.label().equals("Bot1") && p.proxy().username().equals("proxyuser") && p.proxy().password().equals("proxy-test-secret")), "Add command persists shorthand proxy");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.proxy().username().equals("custom") && p.proxy().port()==1081), "Proxy command edits only selected account");
                 check(!output.contains("proxy-test-secret") && !output.contains("second-proxy-secret"), "CLI status/help never prints proxy secrets");
+            } finally {
+                System.setOut(originalOut);
+                manager.close();
+            }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testCloneAccountAndSettings() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-clone-test");
+        try {
+            ProfileStore store = new ProfileStore(root);
+            SessionManager manager = new SessionManager(root);
+
+            // 1. Setup source profile acc1 with custom settings
+            UUID acc1Id = UUID.randomUUID();
+            Profile p1 = new Profile(acc1Id, "acc1", "user1", "nj3.teamobi.com", 14444, "Ninja1", false, 7, 3);
+            store.save(p1);
+            manager.add(p1);
+
+            Path acc1Settings = root.resolve("client-settings").resolve(acc1Id.toString());
+            Files.createDirectories(acc1Settings);
+
+            // Mock saved settings in acc1: menu, lọc đồ, Auto50, đập đồ, PK âm, On/Off
+            Map<String, byte[]> savedSettings = Map.of(
+                "GuiExtras", "mock-gui-extras-speed-35".getBytes(StandardCharsets.UTF_8),
+                "iuList", "mock-iu-list-items".getBytes(StandardCharsets.UTF_8),
+                "vjvjAs50Cfg", "mock-auto50-config".getBytes(StandardCharsets.UTF_8),
+                "GearSettings", "mock-gear-settings".getBytes(StandardCharsets.UTF_8),
+                "vjPhongpkam", "mock-pk-negative-config".getBytes(StandardCharsets.UTF_8),
+                "autoOnOff", "mock-auto-on-off".getBytes(StandardCharsets.UTF_8)
+            );
+            for (var entry : savedSettings.entrySet()) {
+                String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(entry.getKey().getBytes(StandardCharsets.UTF_8)) + ".bin";
+                Files.write(acc1Settings.resolve(encoded), entry.getValue());
+            }
+
+            // 2. Feed CLI commands: clone via \add, clone with proxy, \clone between existing accounts
+            String inputLines = String.join("\n",
+                "\\add acc5 user5 pass5 nj3.teamobi.com 14444 TenNhanVat clone acc1",
+                "\\add acc6 user6 pass6 nj3.teamobi.com 14444 TenNhanVat6 clone acc1 --proxy 127.0.0.1:1080:testuser:testpass",
+                "\\add acc2 user2 pass2",
+                "\\clone acc1 acc2",
+                "\\exit",
+                ""
+            );
+            ByteArrayInputStream in = new ByteArrayInputStream(inputLines.getBytes(StandardCharsets.UTF_8));
+            ByteArrayOutputStream out = new ByteArrayOutputStream();
+
+            System.setIn(in);
+            PrintStream originalOut = System.out;
+            System.setOut(new PrintStream(out, true, StandardCharsets.UTF_8));
+
+            try {
+                HeadlessCli cli = new HeadlessCli(manager, store, root);
+                cli.run();
+
+                String output = out.toString(StandardCharsets.UTF_8);
+                check(output.contains("Đã thêm tài khoản 'acc5' (user5) và clone toàn bộ cài đặt từ 'acc1'"), "CLI \\add with clone acc1 succeeded");
+                check(output.contains("Đã thêm tài khoản 'acc6' (user6) và clone toàn bộ cài đặt từ 'acc1'"), "CLI \\add with clone and proxy succeeded");
+                check(output.contains("Đã clone cài đặt từ 'acc1' sang 'acc2'"), "CLI \\clone acc1 acc2 succeeded");
+
+                // Check acc5 profile and settings
+                AccountSession s5 = manager.all().stream().filter(s -> s.profile().label().equals("acc5")).findFirst().orElseThrow();
+                check(!s5.profile().reconnect(), "acc5 cloned reconnect=false from acc1");
+                check(s5.profile().retries() == 7, "acc5 cloned retries=7 from acc1");
+                check(s5.profile().serverId() == 3, "acc5 cloned serverId=3 from acc1");
+                check(s5.profile().proxy() == null, "acc5 has no proxy (not cloned from source)");
+                check(s5.profile().character().equals("TenNhanVat"), "acc5 has preferred character");
+
+                Path acc5Settings = root.resolve("client-settings").resolve(s5.profile().id().toString());
+                check(Files.exists(acc5Settings), "acc5 client-settings directory created");
+                for (var entry : savedSettings.entrySet()) {
+                    String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(entry.getKey().getBytes(StandardCharsets.UTF_8)) + ".bin";
+                    Path file = acc5Settings.resolve(encoded);
+                    check(Files.exists(file), "acc5 cloned setting file " + entry.getKey());
+                    check(Arrays.equals(Files.readAllBytes(file), entry.getValue()), "acc5 setting content matches for " + entry.getKey());
+                }
+
+                // Check acc6 profile has proxy configured
+                AccountSession s6 = manager.all().stream().filter(s -> s.profile().label().equals("acc6")).findFirst().orElseThrow();
+                check(s6.profile().proxy() != null, "acc6 has proxy");
+                check(s6.profile().proxy().username().equals("testuser") && s6.profile().proxy().password().equals("testpass"), "acc6 proxy credentials saved");
+                check(!s6.profile().reconnect(), "acc6 cloned reconnect=false from acc1");
+
+                // Check acc2 profile has cloned settings
+                AccountSession s2 = manager.all().stream().filter(s -> s.profile().label().equals("acc2")).findFirst().orElseThrow();
+                Path acc2Settings = root.resolve("client-settings").resolve(s2.profile().id().toString());
+                check(Files.exists(acc2Settings), "acc2 client-settings directory created by \\clone");
+                for (var entry : savedSettings.entrySet()) {
+                    String encoded = Base64.getUrlEncoder().withoutPadding().encodeToString(entry.getKey().getBytes(StandardCharsets.UTF_8)) + ".bin";
+                    Path file = acc2Settings.resolve(encoded);
+                    check(Files.exists(file), "acc2 cloned setting file " + entry.getKey());
+                    check(Arrays.equals(Files.readAllBytes(file), entry.getValue()), "acc2 setting content matches for " + entry.getKey());
+                }
+
+                // Independence test: modifying acc5 does not affect acc1
+                String extraEncoded = Base64.getUrlEncoder().withoutPadding().encodeToString("GuiExtras".getBytes(StandardCharsets.UTF_8)) + ".bin";
+                Files.write(acc5Settings.resolve(extraEncoded), "modified-acc5-extras".getBytes(StandardCharsets.UTF_8));
+                check(Arrays.equals(Files.readAllBytes(acc1Settings.resolve(extraEncoded)), savedSettings.get("GuiExtras")), "acc1 settings untouched when acc5 modified");
+
+                // Persistence across restarts test
+                ProfileStore store2 = new ProfileStore(root);
+                List<Profile> reloaded = store2.load();
+                check(reloaded.size() == 4, "All 4 profiles persisted across restarts");
+                Profile reloadedAcc5 = reloaded.stream().filter(p -> p.label().equals("acc5")).findFirst().orElseThrow();
+                check(!reloadedAcc5.reconnect() && reloadedAcc5.retries() == 7 && reloadedAcc5.serverId() == 3, "Reloaded acc5 preserves cloned reconnect and retries");
+                check(reloadedAcc5.proxy() == null, "Reloaded acc5 has no proxy");
+                Profile reloadedAcc6 = reloaded.stream().filter(p -> p.label().equals("acc6")).findFirst().orElseThrow();
+                check(reloadedAcc6.proxy() != null && reloadedAcc6.proxy().username().equals("testuser"), "Reloaded acc6 preserves proxy");
             } finally {
                 System.setOut(originalOut);
                 manager.close();

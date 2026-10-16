@@ -1,5 +1,7 @@
 package pbe;
 
+import java.io.IOException;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -16,6 +18,7 @@ public final class SessionManager implements AutoCloseable {
     public SessionManager(java.nio.file.Path root) { this(root, false); }
     public SessionManager(java.nio.file.Path root, boolean debug) { dataRoot=root; this.debug=debug; }
     public boolean debug() { return debug; }
+    public java.nio.file.Path dataRoot() { return dataRoot; }
     public synchronized AccountSession add(Profile p) {
         if (sessions.containsKey(p.id())) throw new IllegalArgumentException("Trùng ID hồ sơ");
         AccountSession s = new AccountSession(p, scheduler, gate, dataRoot, debug); sessions.put(p.id(), s); return s;
@@ -30,6 +33,28 @@ public final class SessionManager implements AutoCloseable {
         long now = System.currentTimeMillis(), startAt = Math.max(now, nextLoginAt);
         s.connect(password, startAt - now);
         nextLoginAt = startAt + 1200;
+    }
+    public synchronized int cloneSettings(UUID sourceId, UUID targetId) throws IOException {
+        if (sourceId.equals(targetId)) return 0;
+        AccountSession source = sessions.get(sourceId);
+        if (source != null) source.flushSettings();
+
+        if (dataRoot == null) return 0;
+        Path clientSettingsDir = dataRoot.resolve("client-settings");
+        Path sourceDir = clientSettingsDir.resolve(sourceId.toString());
+        Path targetDir = clientSettingsDir.resolve(targetId.toString());
+        Files.createDirectories(targetDir);
+        if (!Files.exists(sourceDir)) return 0;
+        int count = 0;
+        try (var stream = Files.list(sourceDir)) {
+            for (Path file : stream.filter(f -> Files.isRegularFile(f) && !f.getFileName().toString().endsWith(".tmp")).toList()) {
+                Files.copy(file, targetDir.resolve(file.getFileName()), StandardCopyOption.REPLACE_EXISTING);
+                count++;
+            }
+        }
+        AccountSession target = sessions.get(targetId);
+        if (target != null) target.reloadSettings();
+        return count;
     }
     @Override public synchronized void close() {
         sessions.values().forEach(AccountSession::close); scheduler.shutdownNow();

@@ -334,20 +334,49 @@ final class Gui extends JPanel {
         JSpinner retry = new JSpinner(new SpinnerNumberModel(p.retries(), 0, 10, 1));
         JSpinner server = new JSpinner(new SpinnerNumberModel(p.serverId(), 0, 127, 1));
         JCheckBox reconnect = new JCheckBox("Tự kết nối lại khi lỗi mạng", p.reconnect());
-        JPanel form = new JPanel(new GridLayout(0, 2, 10, 12)); form.setPreferredSize(new Dimension(650, 410));
-        Object[][] fields = {{"Tên hiển thị", label}, {"Username", user}, {"Mật khẩu (trống: giữ trong bộ nhớ)", password},
-            {"Server", host}, {"Port", port}, {"Proxy SOCKS5 (lưu; host:port:user:pass)", proxy}, {"Nhân vật ưu tiên (không bắt buộc)", preferred},
-            {"Kết nối lại", reconnect}, {"Số lần thử tối đa", retry}, {"Server ID trong gói login", server}};
-        for (Object[] field : fields) { form.add(new JLabel((String)field[0])); form.add((Component)field[1]); }
+        JComboBox<String> cloneSource = new JComboBox<>();
+        List<AccountSession> allAccounts = manager.all();
+        if (session == null && !allAccounts.isEmpty()) {
+            cloneSource.addItem("— Không sao chép (mặc định) —");
+            for (AccountSession s : allAccounts) cloneSource.addItem(s.profile().label() + " (" + s.profile().username() + ")");
+            cloneSource.addActionListener(e -> {
+                int idx = cloneSource.getSelectedIndex();
+                if (idx > 0) {
+                    AccountSession src = allAccounts.get(idx - 1);
+                    host.setText(src.profile().host());
+                    port.setValue(src.profile().port());
+                    reconnect.setSelected(src.profile().reconnect());
+                    retry.setValue(src.profile().retries());
+                    server.setValue(src.profile().serverId());
+                }
+            });
+        }
+        JPanel form = new JPanel(new GridLayout(0, 2, 10, 12)); form.setPreferredSize(new Dimension(650, 430));
+        List<Object[]> fieldList = new ArrayList<>();
+        if (session == null && !allAccounts.isEmpty()) {
+            fieldList.add(new Object[]{"Sao chép cài đặt từ", cloneSource});
+        }
+        fieldList.addAll(List.of(
+            new Object[]{"Tên hiển thị", label}, new Object[]{"Username", user}, new Object[]{"Mật khẩu (trống: giữ trong bộ nhớ)", password},
+            new Object[]{"Server", host}, new Object[]{"Port", port}, new Object[]{"Proxy SOCKS5 (lưu; host:port:user:pass)", proxy}, new Object[]{"Nhân vật ưu tiên (không bắt buộc)", preferred},
+            new Object[]{"Kết nối lại", reconnect}, new Object[]{"Số lần thử tối đa", retry}, new Object[]{"Server ID trong gói login", server}
+        ));
+        for (Object[] field : fieldList) { form.add(new JLabel((String)field[0])); form.add((Component)field[1]); }
         if (JOptionPane.showConfirmDialog(this, form, session == null ? "Thêm tài khoản" : "Cài đặt · " + p.label(),
                 JOptionPane.OK_CANCEL_OPTION, JOptionPane.PLAIN_MESSAGE) != JOptionPane.OK_OPTION) return;
         try {
+            int cloneIdx = cloneSource.getSelectedIndex();
+            AccountSession cloneSrc = (session == null && cloneIdx > 0) ? allAccounts.get(cloneIdx - 1) : null;
+            UUID cloneSrcId = cloneSrc != null ? cloneSrc.profile().id() : null;
             Profile updated = new Profile(p.id(), label.getText(), user.getText(), host.getText(), (Integer)port.getValue(),
                 preferred.getText(), reconnect.isSelected(), (Integer)retry.getValue(), (Integer)server.getValue(),
                 SocksProxy.parse(new String(proxy.getPassword())));
             char[] secret = password.getPassword(); password.setText("");
             files.execute(() -> {
                 try {
+                    if (cloneSrcId != null) {
+                        manager.cloneSettings(cloneSrcId, updated.id());
+                    }
                     store.save(updated);
                     SwingUtilities.invokeLater(() -> {
                         AccountSession target = session == null ? manager.add(updated) : session;

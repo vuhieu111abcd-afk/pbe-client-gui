@@ -109,6 +109,21 @@ public final class Auto50Tests {
             try(LegacyEngine restored=new LegacyEngine(root.resolve("A"),p->{},s->{})){
                 waitFor(restored.initialize());Form loaded=settings(restored);check(!((ChoiceGroup)loaded.items.get(0)).isSelected(0),"Options survive reconnect/restart");
                 check(((ChoiceGroup)loaded.items.get(1)).getSelectedIndex()==1&&inputs(loaded).get(5).getString().equals("54321"),"Class and yen reserve survive reconnect/restart");
+
+                // Test Auto50 reconnect at arbitrary map (e.g. Map 32 Khu 0) without forcing map 52
+                restored.resumeAutoTask("ts");
+                restored.resumeLocation(52,23);
+                waitFor(restored.command("as50"));
+                check(restored.resumeMapId()==-1&&restored.resumeZone()==-1,"Auto50 clears stale resume map and zone");
+                check(restored.autoTaskCommand().isEmpty(),"Auto50 clears stale resumeTaskCommand");
+                restored.auto50Reconnect(()->{},true);
+                Method resumeMethod=LegacyEngine.class.getDeclaredMethod("resumeAutomation");
+                resumeMethod.setAccessible(true);
+                resumeMethod.invoke(restored);
+                long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(5);
+                while(!restored.isResumeComplete()&&System.nanoTime()<deadline)Thread.sleep(50);
+                check(restored.isResumeComplete(),"Auto50 completes resume immediately without map travel");
+                check(restored.auto50Running(),"Auto50 is running on current map without forcing gm52 or k23");
             }
             check(errors.isEmpty(),"No fatal engine errors");
             System.out.println("PASS · "+checks+" Auto50 assertions · original task, PBE world, protocol, options, isolation, persistence");
