@@ -202,10 +202,12 @@ final class GearRuntime {
     void checkActive()throws Exception {Object task=executing.get();if(task!=null&&(!enabled||task!=active()))throw new Auto50Bridge.Cancelled();}
     boolean tick()throws Exception {
         Object task=active();if(!enabled||task==null)return false;
+        Object me=player();
+        if((Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
         if(blocked)return true;
         if(System.currentTimeMillis()<nextTick)return pending!=null||returning;
         nextTick=System.currentTimeMillis()+300;executing.set(task);
-        try{return work(task,player());}catch(Auto50Bridge.Cancelled stopped){return true;}
+        try{return work(task,me);}catch(Auto50Bridge.Cancelled stopped){return true;}
         catch(Exception error){
             // Native navigation/pickup wraps cancellation from Bridge.sleep in reflection exceptions.
             for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof Auto50Bridge.Cancelled)return true;

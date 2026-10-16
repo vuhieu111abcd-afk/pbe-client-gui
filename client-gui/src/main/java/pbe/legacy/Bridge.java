@@ -23,6 +23,16 @@ public final class Bridge {
         engine().checkAuto50();
     }
     public static void gc() {} // Original invokes global GC during rendering; never stop all accounts for it.
+    public static void revive(boolean waitForParty)throws Exception {
+        LegacyEngine e=engine();
+        try {
+            e.call(null,"c","pbeOriginalRevive",void.class,new Class<?>[]{boolean.class},waitForParty);
+        } catch(java.lang.reflect.InvocationTargetException error) {
+            if(!waitForParty||!(error.getCause() instanceof NullPointerException))throw error;
+            // Party actors can arrive before their school data. Skip optional party healing in that case.
+            e.call(null,"c","pbeOriginalRevive",void.class,new Class<?>[]{boolean.class},false);
+        }
+    }
     public static void pkNegativeTick(Object task)throws Exception {
         engine().pkNegative().tick(task);
     }

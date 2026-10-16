@@ -78,6 +78,9 @@ class ClassFile:
     replacements.append((bytes([182 if owner=='java/lang/Class' else 184])+U2(idx),b'\xb8'+U2(new)))
   def hook(n,d,args):return args+b'\xb8'+U2(self.method(n,d))+b'\xb1'
   patches={};originals={}
+  if name=='c':
+   patches[('a','(Z)V')]=hook('revive','(Z)V',b'\x1a')
+   originals[('a','(Z)V')]='pbeOriginalRevive'
   if name=='s':
    patches[('m','()V')]=hook('pkNegativeTick','(Ljava/lang/Object;)V',b'\x2a')
    originals[('m','()V')]='pbeOriginalTick'

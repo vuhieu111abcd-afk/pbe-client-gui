@@ -20,6 +20,9 @@ public final class HeadlessCli {
     private final BufferedReader reader;
     private final PrintStream out;
     private volatile AccountSession selected;
+    private volatile boolean allSelected;
+    // Only used while dispatching a command; the watcher retains the real selection.
+    private AccountSession commandTarget;
     private volatile boolean running = true;
 
     // Per-account tracking for asynchronous events, notices, and menu popups
@@ -114,6 +117,7 @@ public final class HeadlessCli {
     }
 
     private String getPrompt() {
+        if (allSelected) return "[PBE: ALL (" + manager.all().size() + " tài khoản)]> ";
         AccountSession cur = selected;
         if (cur == null) {
             return "[PBE: Chưa chọn]> ";
@@ -159,7 +163,7 @@ public final class HeadlessCli {
                 }
 
                 // 2. Check active menus/forms for the currently selected session
-                AccountSession current = selected;
+                AccountSession current = allSelected ? null : selected;
                 if (current != null) {
                     AccountSession.Snapshot snap = current.snapshot();
 
@@ -221,7 +225,7 @@ public final class HeadlessCli {
             case ONLINE -> {
                 everOnline.put(p.id(), true);
                 LegacyEngine engine = session.legacy();
-                if (engine != null && engine.screen() != null && session == selected) {
+                if (engine != null && engine.screen() != null && !allSelected && session == selected) {
                     // Sync initial root menu revision so it only pops up when user invokes \menu or a command
                     lastScreenRevision = engine.screen().revision();
                 }
@@ -253,6 +257,43 @@ public final class HeadlessCli {
     }
 
     private void handleInput(String raw) {
+        String input=raw.strip();
+        if(input.startsWith("\\")||input.startsWith("/"))input=input.substring(1).strip();
+        String[] parts=input.split("\\s+",2);
+        String cmd=parts[0].toLowerCase(Locale.ROOT);
+        String args=parts.length>1?parts[1].strip():"";
+        if(allSelected) {
+            if(cmd.equals("proxy") || (Set.of("del","delete","remove").contains(cmd)&&args.isBlank())) {
+                out.println("Dùng '\\select <tên/số>' để chọn riêng tài khoản trước khi đổi proxy hoặc xóa hồ sơ.");
+                return;
+            }
+            boolean broadcast=switch(cmd) {
+                case "help","h","?","acc","accounts","list","ls","select","sel","add",
+                     "del","delete","remove","exit","quit","q" -> false;
+                case "login","logout","disconnect","disc","status","stat","st" -> args.isBlank();
+                default -> true;
+            };
+            if(broadcast) {
+                List<AccountSession> targets=manager.all();
+                if(targets.isEmpty())out.println("Chưa có tài khoản nào. Dùng '\\add' để thêm tài khoản.");
+                for(AccountSession target:targets) {
+                    commandTarget=target;
+                    try {
+                        out.printf("[%s]%n",target.profile().label());
+                        handleSingleInput(raw);
+                    } catch(Exception error) {
+                        out.printf("Lỗi [%s]: %s%n",target.profile().label(),error.getMessage());
+                    } finally {commandTarget=null;}
+                }
+                return;
+            }
+        }
+        handleSingleInput(raw);
+    }
+
+    private AccountSession commandSession() { return commandTarget!=null?commandTarget:selected; }
+
+    private void handleSingleInput(String raw) {
         String input = raw.strip();
         boolean hadPrefix = input.startsWith("\\") || input.startsWith("/");
         if (hadPrefix) {
@@ -283,7 +324,7 @@ public final class HeadlessCli {
             case "menu" -> handleOpenRootMenu();
             case "nst" -> handleOpenNstMenu();
             case "auto50" -> handleOpenAuto50Menu();
-            case "dapdo" -> {LegacyEngine engine=getReadyEngine();if(engine!=null)engine.gearMenu();}
+            case "dapdo" -> handleGameCommand("dapdo");
             case "messages" -> {
                 LegacyEngine engine=getReadyEngine();
                 if(engine!=null)engine.messages().forEach(out::println);
@@ -321,6 +362,7 @@ public final class HeadlessCli {
     }
 
     private boolean isInputPromptActive() {
+        AccountSession selected=commandSession();
         if (selected == null || selected.state() != AccountSession.State.ONLINE) return false;
         LegacyEngine engine = selected.legacy();
         if (engine == null || !engine.ready()) return false;
@@ -329,6 +371,7 @@ public final class HeadlessCli {
     }
 
     private void handleNumericShortcut(String numberStr) {
+        AccountSession selected=commandSession();
         if (selected != null) {
             AccountSession.State st = selected.state();
             if (st == AccountSession.State.CHARACTERS) {
@@ -347,7 +390,7 @@ public final class HeadlessCli {
         }
 
         // When OFFLINE / not in character or menu selection, treat number as selecting account index
-        List<AccountSession> all = manager.all();
+        List<AccountSession> all = commandTarget!=null?List.of():manager.all();
         try {
             int idx = Integer.parseInt(numberStr);
             if (idx >= 0 && idx < all.size()) {
@@ -390,6 +433,7 @@ public final class HeadlessCli {
             LỆNH QUẢN LÝ TÀI KHOẢN:
               \\acc                    : Xem danh sách tất cả tài khoản và trạng thái tóm tắt.
               \\select <tên/số>        : Chọn tài khoản để điều khiển (ví dụ: \\select 0 hoặc \\select Acc1).
+              \\select all             : Chọn tất cả; lệnh login, gm<N>, ts, p... áp dụng từng tài khoản.
               \\add <tên> <user> [pass] [host] [port] [nhân_vật] [--proxy host:port:user:pass]: Thêm hồ sơ, tự reconnect.
               \\proxy [host:port:user:pass|off]: Xem/đổi proxy tài khoản đang chọn; lưu qua lần mở app.
               \\del <tên/số>           : Xóa hồ sơ tài khoản.
@@ -574,7 +618,7 @@ public final class HeadlessCli {
             LegacyEngine engine = s.legacy();
             LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
             boolean hasLive = live != null && !live.name().isEmpty();
-            String isCurrent = (s == selected) ? "*" : " ";
+            String isCurrent = (allSelected || s == selected) ? "*" : " ";
             String charName = hasLive ? live.name() : (g.characterReady() ? g.name() : "—");
             String hpmp = hasLive ? (live.hp() + "/" + live.mp()) : (g.characterReady() ? (g.hp() + "/" + g.mp()) : "—");
             String mapName = (hasLive && !live.map().isEmpty()) ? live.map() : g.map();
@@ -594,6 +638,11 @@ public final class HeadlessCli {
     }
 
     private void handleSelectAccount(String arg) {
+        if(arg.equalsIgnoreCase("all")) {
+            allSelected=true;
+            out.printf("Đã chọn tất cả %d tài khoản. Lệnh tiếp theo áp dụng cho từng tài khoản; dùng '\\select <tên/số>' để chọn riêng.%n",manager.all().size());
+            return;
+        }
         AccountSession target = resolveSession(arg);
         if (target == null) {
             out.println("Không tìm thấy tài khoản. Gõ '\\acc' để xem danh sách.");
@@ -608,6 +657,7 @@ public final class HeadlessCli {
     }
 
     private void selectSessionInternal(AccountSession target) {
+        allSelected=false;
         selected = target;
         AccountSession.Snapshot snap = target.snapshot();
         lastMenuRevision = snap.game().menuRevision();
@@ -617,7 +667,7 @@ public final class HeadlessCli {
     }
 
     private AccountSession resolveSession(String arg) {
-        if (arg == null || arg.isBlank()) return selected;
+        if (arg == null || arg.isBlank()) return commandSession();
         List<AccountSession> all = manager.all();
         // Check if numeric index
         try {
@@ -741,7 +791,7 @@ public final class HeadlessCli {
             secrets.put(target.profile().id(), inlinePass.toCharArray());
         }
         // Automatically switch selected to the account being logged in!
-        selectSessionInternal(target);
+        if(commandTarget==null)selectSessionInternal(target);
         loginSingle(target, true);
     }
 
@@ -801,6 +851,7 @@ public final class HeadlessCli {
     }
 
     private void handleSelectCharacter(String name) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -919,6 +970,7 @@ public final class HeadlessCli {
     }
 
     private void handleChoose(String arg) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1169,20 +1221,21 @@ public final class HeadlessCli {
     private void handleGameCommand(String text) {
         LegacyEngine engine = getReadyEngine();
         if (engine == null) return;
+        String label=commandSession().profile().label();
         if (text.isBlank()) {
             out.println("Lệnh rỗng.");
             return;
         }
 
-        out.printf("Gửi lệnh client: '%s'...%n", text);
+        out.printf("[%s] Gửi lệnh client: '%s'...%n", label, text);
         long oldRev = engine.screen() != null ? engine.screen().revision() : -1;
 
         engine.command(text).whenComplete((v, err) -> {
             if (err != null) {
-                out.printf("%nKhông thực hiện được lệnh '%s': %s%n%s", text, err.getMessage(), getPrompt());
+                out.printf("%n[%s] Không thực hiện được lệnh '%s': %s%n%s", label, text, err.getMessage(), getPrompt());
                 out.flush();
             } else {
-                out.printf("%n✅ Lệnh '%s' đã được xử lý thành công.%n", text);
+                out.printf("%n✅ [%s] Lệnh '%s' đã được xử lý thành công.%n", label, text);
                 pauseBriefly(250);
                 LegacyEngine.Screen next = engine.screen();
                 if (next != null && next.revision() != oldRev && hasDisplayableContent(next)) {
@@ -1196,6 +1249,7 @@ public final class HeadlessCli {
     }
 
     private void handleNpc(String arg) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1231,6 +1285,7 @@ public final class HeadlessCli {
     }
 
     private void handleBag() {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1270,6 +1325,7 @@ public final class HeadlessCli {
     }
 
     private void handleUseItem(String arg) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1291,6 +1347,7 @@ public final class HeadlessCli {
     }
 
     private void handleSkills() {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1307,6 +1364,7 @@ public final class HeadlessCli {
     }
 
     private void handleZone(String arg) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1330,6 +1388,7 @@ public final class HeadlessCli {
     }
 
     private void handleChat(String args) {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return;
@@ -1512,6 +1571,7 @@ public final class HeadlessCli {
     }
 
     private LegacyEngine getReadyEngine() {
+        AccountSession selected=commandSession();
         if (selected == null) {
             out.println("Chưa chọn tài khoản.");
             return null;

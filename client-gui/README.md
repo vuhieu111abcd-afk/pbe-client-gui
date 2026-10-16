@@ -33,11 +33,26 @@ Chuyển map không in thông báo hoặc lặp lại dòng ONLINE. `\status` hi
 
 `\login all` đăng nhập từng tài khoản và hỏi mật khẩu cho tài khoản chưa có mật khẩu trong RAM. Chọn nhân vật theo số được in, thường là `0`. Đổi tài khoản điều khiển bằng `\select <tên/số>`; kết nối của tài khoản khác vẫn chạy. Thoát bằng `\exit` để ngắt các phiên gọn gàng.
 
+Chọn `\select all` để áp dụng các lệnh tiếp theo cho **tất cả tài khoản đã lưu**. Dòng nhắc chuyển sang `[PBE: ALL (... tài khoản)]>` và giữ chế độ này sau mỗi lệnh:
+
+~~~text
+\select all
+\login
+\gm22
+ts
+\status
+p
+\logout
+\select Acc1
+~~~
+
+`\login` dùng mật khẩu riêng của từng tài khoản (hỏi nếu chưa có), giữ hàng chờ kết nối hiện tại và không đăng nhập lại phiên đang hoạt động. Lệnh game như `\gm22`, `ts`, `p` hoặc `\cmd <lệnh>` được gửi vào từng phiên online; tài khoản chưa vào nhân vật sẽ báo riêng, các tài khoản khác vẫn chạy. Lệnh chuyển map được gửi cho tất cả nhưng thời gian đến nơi tùy từng phiên; chờ đến map rồi mới bật `ts`. Menu/form, `\char`, `\zone` cũng áp dụng riêng trên trạng thái của từng phiên, vì vậy chỉ dùng cùng chỉ số menu khi các tài khoản đang mở đúng cùng mục. `\select <tên/số>` (hoặc thêm tài khoản mới) thoát chế độ ALL. Đổi proxy và xóa hồ sơ vẫn cần chọn tài khoản cụ thể; `\status <tên/số>`, `\login <tên/số>` và `\logout <tên/số>` ưu tiên tài khoản ghi trong lệnh.
+
 Mở `\help` trong CLI để xem tất cả lệnh. Các lệnh chính:
 
 | Lệnh | Công dụng |
 |---|---|
-| `\acc`, `\select <tên/số>`, `\add <tên> <user>` | Tài khoản |
+| `\acc`, `\select <tên/số/all>`, `\add <tên> <user>` | Tài khoản |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Nhân vật và trạng thái |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Menu client/NST/Auto 10–20/Auto50 |

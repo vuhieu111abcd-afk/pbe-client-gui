@@ -21,6 +21,7 @@ public final class HeadlessCliTests {
         testMenuAndFormPrinting();
         testAuto50FormEditing();
         testCliInteraction();
+        testSelectAll();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -234,6 +235,75 @@ public final class HeadlessCliTests {
             }
         }
         throw new NoSuchFieldException(cls + "." + name);
+    }
+
+    private static void testSelectAll() throws Exception {
+        Path root=Files.createTempDirectory("pbe-cli-all-test");
+        ByteArrayOutputStream captured=new ByteArrayOutputStream();
+        try(SessionManager manager=new SessionManager(root)) {
+            HeadlessCli cli=new HeadlessCli(manager,new ProfileStore(root),root,new PrintStream(captured,true,StandardCharsets.UTF_8));
+            var input=HeadlessCli.class.getDeclaredMethod("handleInput",String.class);input.setAccessible(true);
+            var prompt=HeadlessCli.class.getDeclaredMethod("getPrompt");prompt.setAccessible(true);
+            input.invoke(cli,"\\select all");input.invoke(cli,"ts");
+            check(captured.toString(StandardCharsets.UTF_8).contains("Chưa có tài khoản"),"Empty ALL selection is handled");
+            AccountSession offline=manager.add(new Profile(UUID.randomUUID(),"Offline","offline","localhost",14444,"",false,0,0));
+            List<LegacyEngine> engines=new ArrayList<>();
+            Class<?> runType=Class.forName("pbe.AccountSession$Run");
+            var constructor=runType.getDeclaredConstructor(long.class,Profile.class,char[].class);constructor.setAccessible(true);
+            for(int i=1;i<=2;i++) {
+                Profile profile=new Profile(UUID.randomUUID(),"Bot"+i,"user"+i,"localhost",14444,"Hero"+i,false,0,0);
+                AccountSession session=manager.add(profile);
+                LegacyEngine engine=new LegacyEngine(root.resolve("engine"+i),p->{},s->{});
+                engine.initialize().get(10,TimeUnit.SECONDS);engines.add(engine);
+                Object run=constructor.newInstance(0L,profile,new char[0]);
+                setField(run,"legacy",engine);setField(session,"run",run);setField(session,"state",AccountSession.State.ONLINE);
+                setLegacyField(engine,null,"cG","a",short.class,(short)22);
+                setLegacyField(engine,null,"cG","b",byte.class,(byte)i);
+            }
+            input.invoke(cli,"/select ALL");
+            check(prompt.invoke(cli).toString().contains("ALL (3"),"Prompt shows ALL and saved account count");
+            input.invoke(cli,"ts");
+            for(LegacyEngine engine:engines)engine.awaitIdle();
+            check(engines.stream().allMatch(e->e.autoTaskCommand().equals("ts")),"Bare ts reaches every online account after an offline account");
+            check(engines.get(0).resumeZone()==1&&engines.get(1).resumeZone()==2,"Bulk auto preserves each account's farming zone");
+            check(captured.toString(StandardCharsets.UTF_8).contains("'Offline' chưa vào nhân vật"),"Offline game command reports its account");
+            input.invoke(cli,"\\gm22");
+            for(LegacyEngine engine:engines)engine.awaitIdle();
+            check(engines.stream().allMatch(e->e.messages().contains("Đã xử lý lệnh: gm22")),"Prefixed gm<N> reaches both native engines");
+            input.invoke(cli,"\\cmd p");
+            for(LegacyEngine engine:engines)engine.awaitIdle();
+            check(engines.stream().noneMatch(LegacyEngine::autoTaskRunning),"Explicit cmd stops auto on all accounts");
+            input.invoke(cli,"\\status");
+            String output=captured.toString(StandardCharsets.UTF_8);
+            check(output.contains("TỔNG QUAN TÀI KHOẢN: Offline")&&output.contains("TỔNG QUAN TÀI KHOẢN: Bot1")&&output.contains("TỔNG QUAN TÀI KHOẢN: Bot2"),"Status includes all selected accounts");
+            input.invoke(cli,"ky");for(LegacyEngine engine:engines)engine.awaitIdle();
+            input.invoke(cli,"\\set t0 43");input.invoke(cli,"\\save");
+            for(LegacyEngine engine:engines)engine.awaitIdle();
+            input.invoke(cli,"ky");for(LegacyEngine engine:engines)engine.awaitIdle();
+            check(engines.stream().allMatch(e->((Form)e.screen().form()).items.stream().filter(x->x instanceof TextField).map(x->(TextField)x).findFirst().orElseThrow().value.equals("43")),"Bulk forms edit and save each engine's own settings");
+            input.invoke(cli,"\\del");
+            check(manager.all().size()==3,"Bare delete cannot accidentally delete a stale individual selection in ALL mode");
+            input.invoke(cli,"\\select Bot1");input.invoke(cli,"ts");
+            for(LegacyEngine engine:engines)engine.awaitIdle();
+            check(!prompt.invoke(cli).toString().contains("ALL")&&engines.get(0).autoTaskRunning()&&!engines.get(1).autoTaskRunning(),"Selecting an account exits ALL and commands stay isolated");
+            input.invoke(cli,"\\select all");input.invoke(cli,"\\logout");
+            check(manager.all().stream().allMatch(s->s.state()==AccountSession.State.OFFLINE),"Bare logout disconnects all selected accounts");
+            var secretsField=HeadlessCli.class.getDeclaredField("secrets");secretsField.setAccessible(true);
+            @SuppressWarnings("unchecked") Map<UUID,char[]> secrets=(Map<UUID,char[]>)secretsField.get(cli);
+            for(AccountSession session:manager.all())secrets.put(session.profile().id(),("fixture-"+session.profile().username()).toCharArray());
+            // Keep every connection queued so this test never opens a network socket.
+            setField(manager,"nextLoginAt",System.currentTimeMillis()+60000);
+            input.invoke(cli,"\\login");
+            check(manager.all().stream().allMatch(s->s.state()==AccountSession.State.QUEUED),"Bare login queues all saved accounts");
+            var runField=AccountSession.class.getDeclaredField("run");runField.setAccessible(true);
+            var passField=runType.getDeclaredField("password");passField.setAccessible(true);
+            for(AccountSession session:manager.all())check(Arrays.equals((char[])passField.get(runField.get(session)),secrets.get(session.profile().id())),"Bulk login uses the account's own password");
+            check(prompt.invoke(cli).toString().contains("ALL (3"),"Bulk login preserves ALL mode");
+            long generation=offline.snapshot().generation();input.invoke(cli,"\\login");
+            check(offline.snapshot().generation()==generation,"Bulk login does not restart an already active session");
+            captured.reset();input.invoke(cli,"\\status Bot2");
+            check(captured.toString(StandardCharsets.UTF_8).contains("TỔNG QUAN TÀI KHOẢN: Bot2")&&!captured.toString(StandardCharsets.UTF_8).contains("TỔNG QUAN TÀI KHOẢN: Bot1"),"Explicit status target overrides ALL");
+        } finally {deleteRecursive(root);}
     }
 
     private static void setField(Object object,String name,Object value)throws Exception {
