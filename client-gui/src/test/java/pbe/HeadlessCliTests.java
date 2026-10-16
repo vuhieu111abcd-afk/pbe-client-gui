@@ -38,6 +38,7 @@ public final class HeadlessCliTests {
         check(game.experiencePercent(100)==0.0, "New level starts at zero percent");
         check(Double.isNaN(game.experiencePercent(300)), "Missing next level is not a fabricated percent");
         check(Profile.blank().reconnect(), "New GUI profiles reconnect by default");
+        check(Profile.blank().retries()==4, "New GUI profiles allow four reconnect attempts");
         Path root=Files.createTempDirectory("pbe-cli-transition-test");
         try(SessionManager manager=new SessionManager(root)) {
             HeadlessCli cli=new HeadlessCli(manager,new ProfileStore(root),root);
@@ -348,6 +349,7 @@ public final class HeadlessCliTests {
                 check(output.contains("DANH SÁCH LỆNH HEADLESS"), "CLI \\help displayed help text");
                 List<Profile> saved = store.load();
                 check(saved.stream().allMatch(Profile::reconnect), "New CLI profiles persist reconnect enabled");
+                check(saved.stream().allMatch(p->p.retries()==4), "New CLI profiles persist four reconnect attempts");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.character().equals("Hero2") && p.host().equals("nj3.teamobi.com")), "Add persists preferred character alongside server and proxy");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot1") && p.proxy().username().equals("proxyuser") && p.proxy().password().equals("proxy-test-secret")), "Add command persists shorthand proxy");
                 check(saved.stream().anyMatch(p->p.label().equals("Bot2") && p.proxy().username().equals("custom") && p.proxy().port()==1081), "Proxy command edits only selected account");

@@ -49,6 +49,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile boolean resumeAuto50;
     private volatile Runnable scheduledReconnect;
     private volatile String resumeTaskCommand = "";
+    private volatile boolean resumePkNegative;
     private volatile int resumeMapId=-1,resumeZone=-1;
     private static final class LogicThreadGroup extends ThreadGroup {
         private volatile Consumer<String> handler;
@@ -230,7 +231,37 @@ public final class LegacyEngine implements AutoCloseable {
     public void auto50Reconnect(Runnable callback,boolean resume){auto50Reconnect=callback;resumeAuto50=resume;}
     public void scheduledReconnect(Runnable callback){scheduledReconnect=callback;}
     void scheduledDisconnect(){Runnable callback=scheduledReconnect;if(callback!=null)callback.run();}
-    public String autoTaskCommand(){return resumeTaskCommand;}
+    public String autoTaskCommand(){
+        // Native PK temporarily owns A.a; the farming task is still stored in s.b.
+        try {
+            Object task=farmingTask();
+            if(task!=null) {
+                if(resumeTaskCommand.isEmpty()) {
+                    int monster=(Integer)field(task,"v","f",int.class);
+                    boolean group=(Boolean)field(task,"c","a",boolean.class);
+                    resumeTaskCommand=monster<0?(group?"tsn":"ts"):(group?"tsnx ":"tsx ")+monster;
+                }
+                captureFarmingLocation(task);
+            }
+        } catch(Exception ignored) { /* Keep the previously captured command during login/teardown. */ }
+        return resumeTaskCommand;
+    }
+    private Object farmingTask()throws Exception {
+        if(!ready||closed)return null;
+        Object task=field(null,"A","a",type("c"));
+        if(type("s").isInstance(task))task=field(null,"s","b",type("c"));
+        return type("v").isInstance(task)?task:null;
+    }
+    private void captureFarmingLocation(Object task)throws Exception {
+        int map=(Integer)field(task,"c","a",int.class),zone=(Integer)field(task,"c","b",int.class);
+        if(map>=0&&zone>=0){resumeMapId=map;resumeZone=zone;}
+    }
+    public boolean pkNegativeResumePending(){
+        if(resumePkNegative)return true;
+        try{return ready&&!closed&&type("s").isInstance(field(null,"A","a",type("c")));}
+        catch(Exception ignored){return false;}
+    }
+    public void resumePkNegative(boolean resume){resumePkNegative=resume;}
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
         try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
@@ -310,7 +341,7 @@ public final class LegacyEngine implements AutoCloseable {
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
-        if(current==null)resumeTaskCommand="";
+        if(current==null){resumeTaskCommand="";resumePkNegative=false;}
         else if(current!=previous||resumeTaskCommand.isEmpty()){resumeTaskCommand=commandText;captureAutoLocation();}
         if(current==null&&!auto50Running()){resumeMapId=-1;resumeZone=-1;}
         notice("Đã xử lý lệnh: "+text);saveExtras();
@@ -322,7 +353,7 @@ public final class LegacyEngine implements AutoCloseable {
             if(command!=null)resumeTaskCommand=command;
             captureAutoLocation();
         }
-        else if(current==null&&!auto50Running()){resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
+        else if(current==null&&!auto50Running()){resumeTaskCommand="";resumePkNegative=false;resumeMapId=-1;resumeZone=-1;}
     }
     private String menuAutoCommand(int menuCode,Object selected)throws Exception{
         if(menuCode==107)return "ts";
@@ -334,6 +365,7 @@ public final class LegacyEngine implements AutoCloseable {
         return null;
     }
     private void captureAutoLocation(){
+        try{Object task=farmingTask();if(task!=null){captureFarmingLocation(task);return;}}catch(Exception ignored){}
         LiveStats current=liveStats();
         if(current!=null&&current.mapId()>=0&&current.zone()>=0){resumeMapId=current.mapId();resumeZone=current.zone();}
     }
@@ -392,8 +424,18 @@ public final class LegacyEngine implements AutoCloseable {
                 submit(()->{
                     if(resumeAuto50){auto50().start();resumeAuto50=false;}
                     if(!resumeTaskCommand.isEmpty()){
-                        String command=resumeTaskCommand;resumeTaskCommand="";
-                        if(!legacyCommand(command))notice("Không khôi phục được tác vụ auto đã lưu: "+command);
+                        String command=resumeTaskCommand;
+                        if(!legacyCommand(command)){notice("Không khôi phục được tác vụ auto đã lưu: "+command);return;}
+                        if(resumePkNegative){
+                            Object task=field(null,"A","a",type("c"));
+                            if(task!=null&&!type("s").isInstance(task)){
+                                Object pk=type("s").getConstructor().newInstance();
+                                set(null,"s","b",type("c"),task);
+                                call(pk,"s","n",void.class,new Class<?>[0]);
+                                call(null,"A","a",void.class,new Class<?>[]{type("c")},pk);
+                            }
+                            resumePkNegative=false;
+                        }
                     }
                 }).get(10,TimeUnit.SECONDS);
             }catch(InterruptedException e){Thread.currentThread().interrupt();}

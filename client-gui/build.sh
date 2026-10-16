@@ -23,6 +23,7 @@ if [ "$#" -gt 0 ] && [ "$1" = test ]; then
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.Tests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.ProxyTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.LegacyTests
+  java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.AutoReconnectTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.legacy.PkRecoveryTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.legacy.RemapTests
   java -Dfile.encoding=UTF-8 -Djava.awt.headless=true -cp build/classes:build/test-classes pbe.legacy.Auto50Tests

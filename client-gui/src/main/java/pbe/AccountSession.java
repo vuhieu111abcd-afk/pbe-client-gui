@@ -54,6 +54,7 @@ public final class AccountSession implements AutoCloseable {
     private ScheduledFuture<?> retry;
     private boolean closed;
     private boolean resumeAuto50;
+    private boolean resumePkNegative;
     private String resumeTaskCommand="";
     private int resumeMapId=-1,resumeZone=-1;
     private long lastAuto50Reconnect;
@@ -89,7 +90,7 @@ public final class AccountSession implements AutoCloseable {
         if (closed || active()) throw new IllegalStateException("Phiên đang hoạt động");
         if (profile.username().isBlank() || secret.length == 0) throw new IllegalArgumentException("Nhập tài khoản và mật khẩu");
         Arrays.fill(password, '\0'); password = secret.clone(); attempts = 0;
-        resumeAuto50=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;auto50Character="";lastAuto50Reconnect=0;
+        resumeAuto50=false;resumePkNegative=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;auto50Character="";lastAuto50Reconnect=0;
         start(delayMillis);
     }
     private synchronized void start() { start(0); }
@@ -129,6 +130,7 @@ public final class AccountSession implements AutoCloseable {
                     engine = c.legacy;
                     engine.auto50Reconnect(()->scheduler.execute(()->restartAuto50(c)),resumeAuto50);
                     engine.resumeAutoTask(resumeTaskCommand);
+                    engine.resumePkNegative(resumePkNegative);
                     engine.resumeLocation(resumeMapId,resumeZone);
                     engine.scheduledReconnect(()->scheduler.execute(()->scheduledReconnect(c)));
                 }
@@ -275,9 +277,10 @@ public final class AccountSession implements AutoCloseable {
             &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()));
         if(shouldReconnect&&c.legacy!=null&&!c.legacy.auto50Running()){
             String task=c.legacy.autoTaskCommand();if(!task.isEmpty())resumeTaskCommand=task;
+            resumePkNegative=c.legacy.pkNegativeResumePending();
         }
         if(shouldReconnect)captureResumeLocation(c);
-        if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
+        if((resumeAuto50||!resumeTaskCommand.isEmpty())&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
             && profile.port() == c.profile.port() && profile.serverId() == c.profile.serverId();
@@ -293,6 +296,7 @@ public final class AccountSession implements AutoCloseable {
     }
     public synchronized void disconnect() {
         resumeAuto50=false;
+        resumePkNegative=false;
         resumeTaskCommand="";
         resumeMapId=-1;resumeZone=-1;
         if (retry != null) retry.cancel(false);
@@ -320,8 +324,9 @@ public final class AccountSession implements AutoCloseable {
         if(delay<0){fail(c,"Lịch Auto On-Off đã ngắt kết nối nhưng không tìm thấy giờ ON hợp lệ",false);return;}
         resumeAuto50=c.legacy.auto50Running()||c.legacy.auto50ResumePending();
         resumeTaskCommand=c.legacy.autoTaskCommand();
+        resumePkNegative=c.legacy.pkNegativeResumePending();
         captureResumeLocation(c);
-        if(resumeAuto50&&!c.game.name.isEmpty())auto50Character=c.game.name;
+        if((resumeAuto50||!resumeTaskCommand.isEmpty())&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         long seconds=Math.max(1,(delay+999)/1000);
         setState(State.RETRY_WAIT,"Lịch Auto On-Off: sẽ kết nối lại sau "+seconds+" giây và khôi phục auto");
@@ -368,7 +373,7 @@ public final class AccountSession implements AutoCloseable {
         } else if (cmd == -28 && sub == -126) {
             g.readCharacters(in); releasePermit(c);
             setState(State.CHARACTERS, g.characters.isEmpty() ? "Chưa có nhân vật" : "Chọn nhân vật để vào game");
-            String preferred=resumeAuto50&&!auto50Character.isEmpty()?auto50Character:c.profile.character();
+            String preferred=(resumeAuto50||!resumeTaskCommand.isEmpty())&&!auto50Character.isEmpty()?auto50Character:c.profile.character();
             if (!preferred.isEmpty() && g.characters.stream().anyMatch(ch -> ch.name().equals(preferred)))
                 selectCharacter(c.generation, preferred);
         } else if (cmd == -30 && sub == -127) {
@@ -437,8 +442,9 @@ public final class AccountSession implements AutoCloseable {
     }
     private void onlineIfReady(Run c) {
         if (c.game.characterReady && c.game.mapReady) {
+            attempts=0;
             releasePermit(c); setState(State.ONLINE, "Đã vào " + c.game.name);
-            if(c.legacy!=null){c.legacy.online();resumeAuto50=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
+            if(c.legacy!=null){c.legacy.online();resumeAuto50=false;resumePkNegative=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;}
         }
     }
     private Run require(long expected, State required) {

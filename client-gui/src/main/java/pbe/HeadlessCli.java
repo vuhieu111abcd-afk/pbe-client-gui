@@ -718,7 +718,7 @@ public final class HeadlessCli {
 
         try {
             String character = parts.length > 5 && !parts[5].equals("-") ? parts[5] : "";
-            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, character, true, 3, 0, proxy);
+            Profile p = new Profile(UUID.randomUUID(), label, username, host, port, character, true, 4, 0, proxy);
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());

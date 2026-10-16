@@ -27,7 +27,9 @@ java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 
 Bỏ mật khẩu khỏi lệnh `\add`; CLI hỏi mật khẩu lúc đăng nhập. Nếu đang ở SSH/tmux có terminal tương tác, Java `Console.readPassword` che ký tự nhập. Hồ sơ tài khoản lưu ở `~/.pbe-client`; mật khẩu không lưu vào file. Khởi động lại CLI chỉ tự chọn hồ sơ đầu tiên, không tự đăng nhập.
 
-Cú pháp đầy đủ: `\add <tên> <username> [password] [host] [port] [nhân_vật] [--proxy host:port:user:pass]`. Ví dụ lưu nhân vật ưu tiên: `\add Acc4 username4 - nj4.teamobi.com 14444 lv20full4`. Dấu `-` bỏ qua mật khẩu để CLI hỏi khi login; tên nhân vật phải khớp tên trên server. Hồ sơ mới mặc định bật reconnect, tối đa 3 lần thử; hồ sơ cũ giữ cài đặt đã lưu. Nhân vật ưu tiên được tự chọn sau đăng nhập, kể cả reconnect.
+Cú pháp đầy đủ: `\add <tên> <username> [password] [host] [port] [nhân_vật] [--proxy host:port:user:pass]`. Ví dụ lưu nhân vật ưu tiên: `\add Acc4 username4 - nj4.teamobi.com 14444 lv20full4`. Dấu `-` bỏ qua mật khẩu để CLI hỏi khi login; tên nhân vật phải khớp tên trên server. Hồ sơ mới mặc định bật reconnect, tối đa 4 lần thử (chờ 7, 9, 13, 21 giây); hồ sơ cũ giữ cài đặt đã lưu. Khi vào ONLINE thành công, bộ đếm thử lại được đặt về 0 cho lần mất kết nối tiếp theo. Nhân vật ưu tiên được tự chọn sau đăng nhập, kể cả reconnect.
+
+Nếu mất kết nối khi Tàn sát chuyển sang PK âm, client giữ tác vụ Tàn sát bên dưới, map/khu bãi up và trạng thái PK âm chưa hoàn tất. Sau khi vào lại đúng nhân vật, client quay về map/khu đã lưu rồi khôi phục tác vụ; PK âm tiếp tục kể cả khi kinh nghiệm đã xuống dưới ngưỡng kích hoạt. Bộ đếm 4 lượt chết của PK âm bắt đầu lại sau reconnect. Các lần đăng nhập lại thất bại và lần disconnect tiếp theo không xóa thông tin khôi phục. Lệnh dừng auto hoặc logout vẫn hủy khôi phục.
 
 Chuyển map không in thông báo hoặc lặp lại dòng ONLINE. `\status` hiển thị phần trăm kinh nghiệm đã đạt trong cấp hiện tại theo bảng server; nếu chưa có mốc cấp tiếp theo sẽ ghi rõ thay vì đoán phần trăm.
 

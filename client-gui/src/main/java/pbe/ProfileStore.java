@@ -28,7 +28,7 @@ public final class ProfileStore {
                     result.add(new Profile(id, p.getProperty("label"), p.getProperty("username"),
                         p.getProperty("host"), Integer.parseInt(p.getProperty("port")),
                         p.getProperty("character", ""), Boolean.parseBoolean(p.getProperty("reconnect")),
-                        Integer.parseInt(p.getProperty("retries", "3")), Integer.parseInt(p.getProperty("serverId", "0")),
+                        Integer.parseInt(p.getProperty("retries", "4")), Integer.parseInt(p.getProperty("serverId", "0")),
                         SocksProxy.parse(p.getProperty("proxy", ""))));
                 } catch (Exception e) { errors.add(file.getFileName() + ": cấu hình không hợp lệ"); }
             }
