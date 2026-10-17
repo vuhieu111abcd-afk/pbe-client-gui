@@ -210,7 +210,7 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
     public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
     public synchronized List<String> messages(){return List.copyOf(messages);}
-    void notice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}events.accept(text);}
+    void notice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}if(gear!=null)gear.onNotice(text);events.accept(text);}
     public CompletableFuture<Void> taskMenu(){return submit(()->call(null,"m","d",void.class,new Class<?>[0]));}
     private void rootMenuNow()throws Exception {
         call(null,"m","a",void.class,new Class<?>[0]);
@@ -351,7 +351,7 @@ public final class LegacyEngine implements AutoCloseable {
         catch(Exception e){throw new IllegalStateException(e);}
     }
     void input(Object owner,String text,Object command,int type) {try {screen=new Screen(revision.incrementAndGet(),text,List.of(option(command)),null,owner,type,"");}catch(Exception e){throw new IllegalStateException(e);}}
-    void dialog(String text,Object... commands) {if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
+    void dialog(String text,Object... commands) {if(gear!=null)gear.onNotice(text);if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
     void display(Displayable form) {screen=new Screen(revision.incrementAndGet(),form.title,List.of(),form,null,0,"");}
     public CompletableFuture<Void> choose(long rev,int index,String input) {return submit(()->{
         Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
@@ -521,6 +521,7 @@ public final class LegacyEngine implements AutoCloseable {
     private void resumeAutomation(){
         resuming=true;
         resumeComplete=false;
+        if(gear!=null)gear.resetKojinBlocked();
         Thread thread=new Thread(group,()->{
             try{
                 if(resumeAuto50){

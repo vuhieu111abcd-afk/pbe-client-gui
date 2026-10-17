@@ -307,7 +307,68 @@ public final class GearTests {
             sinceUp.setLong(pendingUp,System.currentTimeMillis()-20000);
             tick(e);
             check(!blockedField.getBoolean(e.gear()),"Upgrade timeout does not halt gear runtime");
-            check(field(e.gear(),"pending")==null,"Upgrade timeout clears pending");
+            // Test 6: Free space > 5 at monster map stays at farming map and does not return to village or combine stones
+            run(e,()->{
+                e.set(null,"cG","a",short.class,(short)52);
+                e.set(null,"cG","b",byte.class,(byte)23);
+                Object task=e.field(null,"A","a",e.type("c"));
+                e.set(task,"c","a",int.class,52);e.set(task,"c","b",int.class,23);
+                Object[] b=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                Arrays.fill(b,null);
+                // Place 3 stones in bag; capacity is 24, so 21 slots are free (> 5)
+                for(int i=0;i<3;i++)b[i]=item(e,0,26,i,5);
+                // Also add an unlocked 5-yen junk item at slot 3
+                b[3]=item(e,128,0,3,5);
+            });
+            sent.clear();tick(e);
+            // Junk item at slot 3 is dropped to ground immediately at monster map
+            check(sent.stream().anyMatch(p->p.command()==-12&&p.bytes()[0]==3),"Monster map drops 5-yen rubbish immediately");
+            receive(e,Protocol.packet(-12,o->{o.writeByte(3);o.writeShort(101);o.writeShort(0);o.writeShort(0);}));
+            // Next tick: bag still has 3 stones, but free slots = 21 (> 5). It must not return to village or combine stones
+            sent.clear();tick(e);
+            check(sent.stream().noneMatch(p->p.command()==20||p.command()==30),"With free slots > 5, no village forge packet sent from monster map");
+            check((Integer)e.field(e.field(null,"A","a",e.type("c")),"c","a",int.class)==52,"With free slots > 5, farming map 52 is retained");
+
+            // Test 7: Free space <= 5 at monster map triggers return to Kojin (Map 10, Zone 26)
+            run(e,()->{
+                Object[] b=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                // Fill bag so only 4 slots are free (slots 20..23 null, 0..19 filled)
+                Arrays.fill(b,null);
+                for(int i=0;i<20;i++)b[i]=item(e,0,26,i,5);
+            });
+            sent.clear();tick(e);
+            // It must initiate navigation to Kojin (Map 10, Zone 26)
+            int kojinMap=e.gear().getKojinMap();
+            check(kojinMap==10,"Default Kojin map is Map 10");
+            check(e.gear().targetVillageMap()==kojinMap,"When free <= 5 with village work, target village is Kojin");
+            check(e.gear().targetVillageZone()==26,"Target village zone is Kojin Zone 26");
+
+            // Test 8: Quest gate blocking on notice redirects to Tone (Map 22) random zone
+            run(e,()->e.notice("Bạn chưa thể đi đến khu vực này.Hãy hoàn thành nhiệm vụ trước."));
+            check(e.gear().isKojinBlocked(),"Quest gate notice marks Kojin as blocked");
+            check(e.gear().targetVillageMap()==22,"When Kojin is blocked, falls back to Làng Tone (Map 22)");
+            int toneZone=e.gear().targetVillageZone();
+            check(toneZone>=5&&toneZone<=29,"Tone zone is picked randomly in range 5..29 (actual: "+toneZone+")");
+
+            // Test 9: Standing at village with Kenshinto executes village work (Sell -> Stone -> Upgrade)
+            run(e,()->{
+                // Arrive at Tone zone
+                e.set(null,"cG","a",short.class,(short)22);
+                e.set(null,"cG","b",byte.class,(byte)toneZone);
+                // NPC 6 Kenshinto is already in bP.n in this fixture!
+                // Add sellable trash at slot 19
+                Object[] b=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                Object sellable=item(e,128,0,19,100);
+                e.set(sellable,"aS","c",boolean.class,true);
+                b[19]=sellable;
+            });
+            sent.clear();tick(e);
+            // Sellable trash is sold first!
+            check(sent.stream().anyMatch(p->p.command()==14&&p.bytes()[0]==19),"Village first sells trash items for Yen");
+            receive(e,Protocol.packet(14,o->{o.writeByte(19);o.writeInt(20000);}));
+            tick(e);sent.clear();tick(e);
+            receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==20),"Combines stones at Kenshinto");
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }

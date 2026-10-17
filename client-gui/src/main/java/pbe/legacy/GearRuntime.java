@@ -31,6 +31,59 @@ final class GearRuntime {
     private int dropMap=-1;
     private final Set<Object> dropped=Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<Object, Long> skipUntil=new IdentityHashMap<>();
+    private volatile boolean kojinBlocked;
+    private long kojinNavStartTime;
+    private int toneZone=-1;
+    private int savedFarmMap=-1;
+    private int savedFarmZone=-1;
+    private boolean returningToVillage;
+    boolean isKojinBlocked(){return kojinBlocked;}
+    void markKojinBlocked(String reason){
+        if(!kojinBlocked){
+            kojinBlocked=true;
+            e.notice("Đập đồ riêng: "+reason+" -> Chuyển hướng về Làng Tone (Map 22)");
+        }
+    }
+    void resetKojinBlocked(){kojinBlocked=false;kojinNavStartTime=0;toneZone=-1;}
+    int getKojinMap(){
+        try{
+            String[] mapNames=(String[])get(null,"cG","a",String[].class);
+            if(mapNames!=null)for(int i=0;i<mapNames.length;i++)if(mapNames[i]!=null){
+                String norm=mapNames[i].toLowerCase(Locale.ROOT);
+                if(norm.contains("kojin")||norm.contains("koijin"))return i;
+            }
+        }catch(Exception ignored){}
+        return 10;
+    }
+    int getToneRandomZone(){
+        if(toneZone<5||toneZone>29)toneZone=java.util.concurrent.ThreadLocalRandom.current().nextInt(5,30);
+        return toneZone;
+    }
+    boolean atKenshintoVillage()throws Exception{
+        return village()&&e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6)!=null;
+    }
+    boolean hasSellableTrash(Object me)throws Exception{
+        Object[] bag=items(me,"a");if(bag==null)return false;
+        for(Object item:bag)if(item!=null&&classify(item)==Verdict.SELL)return true;
+        return false;
+    }
+    boolean hasVillageWork(Object me)throws Exception{
+        if(hasSellableTrash(me))return true;
+        if(stoneLevel(me)>=0)return true;
+        Object target=target(me);if(target!=null&&canUpgrade(me,target))return true;
+        if(free(me)<=5&&lowestDisposableStone(me)!=null)return true;
+        return false;
+    }
+    void onNotice(String text){
+        if(text==null)return;
+        String lower=text.toLowerCase(Locale.ROOT);
+        if(lower.contains("chưa thể đi đến khu vực này")||lower.contains("chua the di den khu vuc nay")
+            ||(lower.contains("hoàn thành nhiệm vụ")&&(lower.contains("trước")||lower.contains("truoc")))
+            ||lower.contains("cửa này vẫn chưa được mở")||lower.contains("cua nay van chua duoc mo")
+            ||(returningToVillage&&!kojinBlocked&&(lower.contains("không thể chuyển map")||lower.contains("hop fail")))){
+            markKojinBlocked("Bị chặn nhiệm vụ/chuyển map ("+text.trim()+")");
+        }
+    }
     private boolean isSkipped(Object item){
         if(item==null)return false;
         Long until=skipUntil.get(item);
@@ -183,7 +236,7 @@ final class GearRuntime {
         ChoiceGroup bait=new ChoiceGroup("Mồi từ +9 lên +10 trở lên · thử nghiệm",2,new String[]{"Mồi 15 lượt rồi lọc seed, nhịp gửi 5000 ms"},null);
         bait.setSelectedIndex(0,baitEnabled);f.append(bait);
         f.append("Nâng mọi trang bị đang mặc hợp lệ, không giới hạn ID Wanted 3x. Wanted chỉ dùng để nhặt/mặc bổ sung sau lọc; không thay đồ tốt đang mặc bằng Wanted. Không có điều kiện cấp 30 để bật.");
-        f.append("Giữ Option 85 và Item Nhặt. Bỏ đồ rác giá 5 yên nếu không khóa; bán đồ rác còn lại ở làng. Nâng đến giới hạn của trang bị. Luyện 3 viên cùng cấp, giữ mức yên dự phòng.");
+        f.append("Giữ Option 85 và Item Nhặt. Vứt đồ rác 5 yên tại bãi quái; chỉ về làng khi hành trang còn trống <= 5 ô và có việc ở làng (bán rác, luyện đá, đập đồ, bán đá thấp). Ưu tiên Làng Kojin Khu 26, kẹt nhiệm vụ về Làng Tone khu ngẫu nhiên (5..29). Hoàn thành sẽ tự động quay lại bãi quái.");
         f.append("Mức nâng đích +1–5: đá tối đa cấp 5; +6–8: cấp 7; +9–12: cấp 8; +13–14: cấp 9; +15–16: cấp 10. Luyện 3 viên có thể trượt; nâng đồ cao có thể tụt cấp khi trượt.");
         f.append("Khi bật mồi, ưu tiên chế độ mồi ở mốc +9 trở lên. Chọn một đồ rác +0, dùng một đá cấp 1→4 (ID 0→3), giữ riêng đá đập món chính. Mồi thành công thì tách. Quá hạn tách 4000 ms sẽ dừng, không gửi chồng lượt đập.");
         f.append("Seed chỉ khớp mô hình bỏ qua RNG xen ngang; không xác nhận seed server hoặc tăng tỷ lệ. Nhịp 5000 ms là lịch gửi phía client, không bảo đảm thời điểm server xử lý.");
@@ -246,7 +299,7 @@ final class GearRuntime {
             }
         }catch(Exception ignored){}
     }
-    private int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
+    int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
     private boolean village()throws Exception{int map=(Short)get(null,"cG","a",short.class);return (Boolean)e.call(null,"cG","a",boolean.class,new Class<?>[]{int.class},map)||(Boolean)e.call(null,"cG","c",boolean.class,new Class<?>[]{int.class},map);}
     private int bagSlot(Object me,Object item)throws Exception{
         if(item==null)return -1;
@@ -284,9 +337,23 @@ final class GearRuntime {
         }
         request(Action.EQUIP,item,slot,()->service("f",slot));
     }
+    int targetVillageMap(){return !kojinBlocked?getKojinMap():22;}
+    int targetVillageZone(){return !kojinBlocked?26:getToneRandomZone();}
+    private void navigate(Object task,int targetMap,int targetZone){
+        try{
+            boolean handled=(Boolean)e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"gm "+targetMap);
+            if(!handled){
+                e.call(task,"c","a",void.class,new Class<?>[]{int.class,int.class,int.class,int.class},targetMap,targetZone,-1,-1);
+            } else if(targetZone>=0){
+                try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"k"+targetZone);}catch(Exception ignored){}
+            }
+        }catch(Throwable ignored){}
+    }
     private boolean work(Object task,Object me)throws Exception {
         if(items(me,"a")==null||items(me,"c")==null)return false;
         int map=(Short)get(null,"cG","a",short.class);
+        int zone=-1;
+        try{zone=(Byte)get(null,"cG","b",byte.class);}catch(Exception ignored){}
         synchronized(dropped){if(dropMap!=map){dropMap=map;dropped.clear();}}
         Object[] ground=((Vector<?>)get(null,"bP","k",e.type("cv"))).toArray();
         synchronized(dropped){dropped.retainAll(Arrays.asList(ground));for(Object drop:ground)if(dropped.contains(drop))skipDropped(drop);}
@@ -299,15 +366,18 @@ final class GearRuntime {
             if(baitItem!=null&&!flag(baitItem,"aS","c")){info(baitItem);return true;}
             if(baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
         }
-        boolean safe=village(),trash=false;
+        boolean atKenshinto=atKenshintoVillage();
         for(Object item:items(me,"a")){
             if(item==null)continue;Verdict decision=classify(item);
             if(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c")){info(item);return true;}
-            if(decision==Verdict.DROP||decision==Verdict.SELL){
-                trash=true;if(decision==Verdict.SELL&&!safe)continue;
+            if(decision==Verdict.DROP){
                 int slot=bagSlot(me,item);if(slot<0)continue;
-                if(decision==Verdict.DROP)request(Action.DROP,item,slot,()->service("r",slot));
-                else request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
+                request(Action.DROP,item,slot,()->service("r",slot));
+                return true;
+            }
+            if(decision==Verdict.SELL&&atKenshinto){
+                int slot=bagSlot(me,item);if(slot<0)continue;
+                request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
                 return true;
             }
         }
@@ -325,48 +395,133 @@ final class GearRuntime {
         boolean needsBait=target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
         if(needsBait&&!waitingForBait)e.notice("Đập đồ riêng: bỏ qua nâng từ +9 lên +10 trở lên; cả nâng thường c1 và mồi c2 đều tắt trong dapdo.");
         waitingForBait=needsBait;
+
+        boolean hasSell=hasSellableTrash(me);
         boolean stoneTrash=free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
-        boolean need=upgrade||stone>=0||stoneTrash||trash;
-        if(!safe&&free(me)<=5&&need){returning=true;Auto50Bridge.returnHome();return true;}
-        if(safe&&(upgrade||stone>=0)){
-            if(e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6)==null){
-                returning=true;e.call(task,"c","a",void.class,new Class<?>[]{int.class,int.class,int.class,int.class},22,-2,-1,-1);return true;
+        boolean needVillage=upgrade||stone>=0||stoneTrash||hasSell;
+
+        int targetVillageMap;
+        int targetVillageZone;
+        if(!kojinBlocked){
+            if(returningToVillage&&kojinNavStartTime>0&&System.currentTimeMillis()-kojinNavStartTime>60000){
+                markKojinBlocked("Quá thời gian di chuyển đến Làng Kojin (>60s)");
+                targetVillageMap=22;
+                targetVillageZone=getToneRandomZone();
+            } else {
+                targetVillageMap=getKojinMap();
+                targetVillageZone=26;
             }
+        } else {
+            targetVillageMap=22;
+            targetVillageZone=getToneRandomZone();
+        }
+
+        if(savedFarmMap>=0&&map==savedFarmMap){
+            savedFarmMap=-1;
+            savedFarmZone=-1;
             returning=false;
-            if(upgrade){
-                if(free(me)==0)return false;
-                if(baitEnabled&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return true;}
-                if(useBait)return baitTurn(me,target);
-                toWear=target;Object item=target;
-                request(Action.UNEQUIP,item,kind(item),()->service("b",kind(item)));return true;
+        }
+
+        if(!village()){
+            if(!returning&&map>=0){
+                savedFarmMap=map;
+                savedFarmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():23);
             }
+            if(free(me)>5||!needVillage){
+                returning=false;
+                returningToVillage=false;
+                kojinNavStartTime=0;
+                if(free(me)>2){
+                    for(Object drop:ground){
+                        if(flag(drop,"cB","a"))continue;
+                        Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
+                        boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
+                        if(wanted){
+                            boolean found=false;for(String where:new String[]{"a","c"})for(Object it:items(me,where))if(it!=null&&it!=baitItem&&id(it)==id&&acceptable(it))found=true;
+                            if(found)continue;
+                        }
+                        if(!wanted&&(Byte)get(tpl,"aV","a",byte.class)!=26)continue;
+                        e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;
+                    }
+                }
+                return false;
+            }
+            returning=true;
+            returningToVillage=true;
+            if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
+            try{e.call(null,"c","g",void.class,new Class<?>[0]);}catch(Exception ignored){}
+            return true;
+        }
+
+        if(atKenshinto){
+            returningToVillage=false;
+            kojinNavStartTime=0;
+        }
+
+        if(returningToVillage){
+            if(map!=targetVillageMap){
+                returning=true;
+                navigate(task,targetVillageMap,targetVillageZone);
+                return true;
+            }
+            if(targetVillageZone>=0&&zone!=targetVillageZone){
+                returning=true;
+                navigate(task,targetVillageMap,targetVillageZone);
+                return true;
+            }
+            returningToVillage=false;
+            kojinNavStartTime=0;
+        }
+
+        if(!atKenshinto){
+            returning=true;
+            returningToVillage=true;
+            if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
+            navigate(task,targetVillageMap,targetVillageZone);
+            return true;
+        }
+
+        // Standing at village with NPC Kenshinto!
+        if(hasSell)return true;
+
+        if(stone>=0){
+            returning=false;
             open(false,null,stone);return true;
         }
-        if(safe&&stoneTrash){Object item=lowestDisposableStone(me);int slot=bagSlot(me,item);request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));return true;}
-        if(safe&&!upgrade&&stone<0){
-            int farmMap=-1,farmZone=-1;
-            try{farmMap=(Integer)get(task,"c","a",int.class);farmZone=(Integer)get(task,"c","b",int.class);}catch(Exception ignored){}
-            if(farmMap<0||farmMap==22){farmMap=e.resumeMapId();farmZone=e.resumeZone();}
-            if(farmMap>=0&&farmMap!=map&&!e.isVillage(farmMap)){
-                returning=true;
-                e.call(task,"c","a",void.class,new Class<?>[]{int.class,int.class,int.class,int.class},farmMap,farmZone,-1,-1);
+
+        if(upgrade){
+            if(free(me)==0)return false;
+            if(baitEnabled&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return true;}
+            if(useBait)return baitTurn(me,target);
+            toWear=target;Object item=target;
+            request(Action.UNEQUIP,item,kind(item),()->service("b",kind(item)));return true;
+        }
+
+        if(stoneTrash){
+            Object item=lowestDisposableStone(me);int slot=bagSlot(me,item);
+            if(slot>=0){
+                request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
                 return true;
             }
         }
-        returning=false;
-        if(free(me)>2){
-            for(Object drop:ground){
-                if(flag(drop,"cB","a"))continue;
-                Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
-                boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
-                if(wanted){
-                    boolean found=false;for(String where:new String[]{"a","c"})for(Object item:items(me,where))if(item!=null&&item!=baitItem&&id(item)==id&&acceptable(item))found=true;
-                    if(found)continue;
-                }
-                if(!wanted&&(Byte)get(tpl,"aV","a",byte.class)!=26)continue;
-                e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;
+
+        if(!upgrade&&stone<0&&!hasSell&&!stoneTrash&&toWear==null){
+            int farmMap=savedFarmMap;
+            int farmZone=savedFarmZone;
+            if(farmMap<0||e.isVillage(farmMap)){farmMap=e.resumeMapId();farmZone=e.resumeZone();}
+            if(farmMap<0||e.isVillage(farmMap)){
+                try{int tMap=(Integer)get(task,"c","a",int.class);if(tMap>=0&&!e.isVillage(tMap)){farmMap=tMap;farmZone=(Integer)get(task,"c","b",int.class);}}catch(Exception ignored){}
+            }
+            if(farmMap>=0&&farmMap!=map&&!e.isVillage(farmMap)){
+                e.notice("Đập đồ riêng: đã xong việc tại làng, đang trở lại map "+farmMap+" khu "+(farmZone>=0?farmZone:23));
+                returning=true;
+                toneZone=-1;
+                navigate(task,farmMap,farmZone);
+                return true;
             }
         }
+
+        returning=false;
         return false;
     }
     private Object lowestDisposableStone(Object me)throws Exception{
@@ -523,6 +678,10 @@ final class GearRuntime {
     }
     void close(){seeds.close();}
     private void open(boolean upgrade,Object item,int stone)throws Exception{
+        if(!atKenshintoVillage()){
+            e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không mở lò");
+            return;
+        }
         request(upgrade?Action.OPEN_UPGRADE:Action.OPEN_STONE,item,stone,()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,upgrade?0:1,0));
     }
     private boolean finish(Object me)throws Exception{
@@ -627,6 +786,11 @@ final class GearRuntime {
         }return true;
     }
     private void upgrade(Object me,Object item)throws Exception{
+        if(!atKenshintoVillage()){
+            equip(me,item);
+            e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, mặc lại trang bị");
+            return;
+        }
         if(bagSlot(me,item)<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){halt("Món đập không còn hợp lệ");return;}
         awaitUpgradeSlot();
         boolean bait=item==baitItem;
@@ -653,6 +817,10 @@ final class GearRuntime {
         });
     }
     private void combine(Object me,int level)throws Exception{
+        if(!atKenshintoVillage()){
+            e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không gửi luyện đá");
+            return;
+        }
         if(stoneLevel(me)!=level)return;
         List<Object> reserved=reservedStones(me);
         List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)){chosen.add(item);if(chosen.size()==3)break;}
