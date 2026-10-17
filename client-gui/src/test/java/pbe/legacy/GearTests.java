@@ -337,30 +337,33 @@ public final class GearTests {
                 for(int i=0;i<20;i++)b[i]=item(e,0,26,i,5);
             });
             sent.clear();tick(e);
-            // It must initiate navigation to Kojin (Map 10, Zone 26)
+            // It must initiate navigation to Kojin (Map 10, Zone 20)
             int kojinMap=e.gear().getKojinMap();
             check(kojinMap==10,"Default Kojin map is Map 10");
             check(e.gear().targetVillageMap()==kojinMap,"When free <= 5 with village work, target village is Kojin");
-            check(e.gear().targetVillageZone()==26,"Target village zone is Kojin Zone 26");
+            check(e.gear().targetVillageZone()==20,"Target village zone is Kojin Zone 20");
 
-            // Test 8: Quest gate blocking on notice redirects to Tone (Map 22) random zone
+            // Test 8: Quest gate blocking on notice redirects to Tone (Map 22)
             run(e,()->e.notice("Bạn chưa thể đi đến khu vực này.Hãy hoàn thành nhiệm vụ trước."));
             check(e.gear().isKojinBlocked(),"Quest gate notice marks Kojin as blocked");
             check(e.gear().targetVillageMap()==22,"When Kojin is blocked, falls back to Làng Tone (Map 22)");
-            int toneZone=e.gear().targetVillageZone();
-            check(toneZone>=5&&toneZone<=29,"Tone zone is picked randomly in range 5..29 (actual: "+toneZone+")");
+            check(e.gear().targetVillageZone()==-1,"Tone fallback keeps current zone (-1)");
 
             // Test 9: Standing at village with Kenshinto executes village work (Sell -> Stone -> Upgrade)
             run(e,()->{
-                // Arrive at Tone zone
+                // Arrive at Tone
                 e.set(null,"cG","a",short.class,(short)22);
-                e.set(null,"cG","b",byte.class,(byte)toneZone);
+                e.set(null,"cG","b",byte.class,(byte)15);
                 // NPC 6 Kenshinto is already in bP.n in this fixture!
                 // Add sellable trash at slot 19
                 Object[] b=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
                 Object sellable=item(e,128,0,19,100);
                 e.set(sellable,"aS","c",boolean.class,true);
                 b[19]=sellable;
+                Field retVill=GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(),false);
+                Field retFarm=GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(),false);
+                Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),22);
+                Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(),System.currentTimeMillis()-10000);
             });
             sent.clear();tick(e);
             // Sellable trash is sold first!
@@ -369,6 +372,68 @@ public final class GearTests {
             tick(e);sent.clear();tick(e);
             receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
             check(sent.stream().anyMatch(p->p.command()==20),"Combines stones at Kenshinto");
+
+            // Test 10: Zone switching retries max 3 times with 9s map entry delay, then stays in current zone
+            run(e,()->{
+                Field pendField=GearRuntime.class.getDeclaredField("pending");pendField.setAccessible(true);pendField.set(e.gear(),null);
+                e.gear().resetKojinBlocked();
+                e.gear().resetZoneSwitch();
+                e.set(null,"cG","a",short.class,(short)10);
+                e.set(null,"cG","b",byte.class,(byte)5); // Currently in zone 5, target is 20
+                Field retVill=GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(),true);
+                Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),10);
+                // Simulate arrived at map 10 seconds ago (over 9s cooldown)
+                Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);
+                mapArrField.setLong(e.gear(),System.currentTimeMillis()-10000);
+            });
+            tick(e);
+            check(e.gear().getZoneTries()==1,"First zone switch attempt recorded");
+            // Immediate next tick within 6s does not increment tries
+            tick(e);
+            check(e.gear().getZoneTries()==1,"Zone switch is throttled within 6s cooldown");
+            // Simulate 7s passing for attempt 2
+            Field lastZoneField=GearRuntime.class.getDeclaredField("lastZoneSwitchTime");lastZoneField.setAccessible(true);
+            lastZoneField.setLong(e.gear(),System.currentTimeMillis()-7000);
+            tick(e);
+            check(e.gear().getZoneTries()==2,"Second zone switch attempt after cooldown");
+            // Simulate 7s passing for attempt 3
+            lastZoneField.setLong(e.gear(),System.currentTimeMillis()-7000);
+            tick(e);
+            check(e.gear().getZoneTries()==3,"Third zone switch attempt after cooldown");
+            // Attempt 4: does not try again, gives up on zone 20 and stays in current zone
+            lastZoneField.setLong(e.gear(),System.currentTimeMillis()-7000);
+            tick(e);
+            check(e.gear().isZoneGivenUp(),"After 3 failed zone attempts, gives up switching and stays in current zone");
+
+            // Test 11: Bait item is protected against DROP/SELL and recognized by isBaitItem
+            Object baitCandidate=item(e,116,0,23,5);
+            Field baitField=GearRuntime.class.getDeclaredField("baitItem");baitField.setAccessible(true);baitField.set(e.gear(),baitCandidate);
+            check(e.gear().classify(baitCandidate)==GearRuntime.Verdict.KEEP,"Bait item is protected as KEEP even with 5-yen trash price");
+            check(e.gear().isBaitItem(me(e),baitCandidate),"isBaitItem correctly recognizes the configured bait item");
+
+            // Test 12: Auto settings sync on Menu 17
+            run(e,()->e.gear().syncPickupSettings());
+            check((Boolean)e.field(null,"aL","M",boolean.class),"syncPickupSettings turns on Nhặt yên");
+            check((Boolean)e.field(null,"aL","L",boolean.class),"syncPickupSettings turns on Nhặt đá");
+            check((Boolean)e.field(null,"aL","O",boolean.class),"syncPickupSettings turns on Nhặt trang bị");
+            check(!(Boolean)e.field(null,"aL","N",boolean.class),"syncPickupSettings turns off native Luyện đá");
+
+            // Test 13: Returning to farm resumes auto command
+            run(e,()->{
+                Field pendField=GearRuntime.class.getDeclaredField("pending");pendField.setAccessible(true);pendField.set(e.gear(),null);
+                Field toWearField=GearRuntime.class.getDeclaredField("toWear");toWearField.setAccessible(true);toWearField.set(e.gear(),null);
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field farmZoneField=GearRuntime.class.getDeclaredField("farmZone");farmZoneField.setAccessible(true);farmZoneField.setInt(e.gear(),20);
+                Field farmCmdField=GearRuntime.class.getDeclaredField("farmCommand");farmCmdField.setAccessible(true);farmCmdField.set(e.gear(),"ts");
+                Field retFarmField=GearRuntime.class.getDeclaredField("returningToFarm");retFarmField.setAccessible(true);retFarmField.setBoolean(e.gear(),true);
+                e.set(null,"cG","a",short.class,(short)52);
+                e.set(null,"cG","b",byte.class,(byte)20); // Arrived at Map 52 Zone 20
+                Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),52);
+                Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);
+                mapArrField.setLong(e.gear(),System.currentTimeMillis()-10000);
+            });
+            tick(e);
+            check(!e.gear().isReturningToFarm(),"Returning to farm finishes upon reaching destination map & zone");
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }

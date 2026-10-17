@@ -261,6 +261,7 @@ public final class LegacyEngine implements AutoCloseable {
         } catch(Exception ignored) { /* Keep the previously captured command during login/teardown. */ }
         return resumeTaskCommand;
     }
+    public String resumeTaskCommand(){return resumeTaskCommand;}
     private Object farmingTask()throws Exception {
         if(!ready||closed)return null;
         Object task=field(null,"A","a",type("c"));
@@ -425,13 +426,13 @@ public final class LegacyEngine implements AutoCloseable {
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
-        if(current==null){resumeTaskCommand="";resumePkNegative=false;}
+        if(current==null&&(gear==null||!gear.isPausingAuto())){resumeTaskCommand="";resumePkNegative=false;}
         else if(current!=previous||resumeTaskCommand.isEmpty()){
             resumeTaskCommand=commandText;
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
         }
-        if(current==null&&!auto50Running()){resumeMapId=-1;resumeZone=-1;}
+        if(current==null&&!auto50Running()&&(gear==null||!gear.isPausingAuto())){resumeMapId=-1;resumeZone=-1;}
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
@@ -442,7 +443,7 @@ public final class LegacyEngine implements AutoCloseable {
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
         }
-        else if(current==null&&!auto50Running()){resumeTaskCommand="";resumePkNegative=false;resumeMapId=-1;resumeZone=-1;}
+        else if(current==null&&!auto50Running()&&(gear==null||!gear.isPausingAuto())){resumeTaskCommand="";resumePkNegative=false;resumeMapId=-1;resumeZone=-1;}
     }
     private String menuAutoCommand(int menuCode,Object selected)throws Exception{
         if(menuCode==107)return "ts";
