@@ -472,6 +472,91 @@ public final class GearTests {
             check(!ticker.isAlive(),"Pause ticker terminates after cancelReturn");
             tickingField.setBoolean(e,false);
 
+            // Test 16: Upgrade log contains item name, stone details, fee, server notice while pending, and server response
+            run(e,()->{
+                e.gear().cancelReturn();
+                e.set(null,"cG","a",short.class,(short)22);
+                e.set(null,"cG","b",byte.class,(byte)1);
+                e.set(me(e),"aL","X",int.class,20000);
+                e.set(null,"A","a",e.type("c"),make(e,"v"));
+                Object[] b16=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                Object[] worn=(Object[])e.field(me(e),"aL","c",e.type("[LaS;"));
+                Arrays.fill(b16,null);
+                Arrays.fill(worn,null);
+                worn[0]=item(e,128,0,0,100);goodArmor(e,worn[0]);e.set(worn[0],"aS","f",int.class,3);e.set(worn[0],"aS","k",int.class,5);
+                for(int i=0;i<2;i++)b16[i]=item(e,0,26,i,5);
+                e.gear().configure(true,10000);
+            });
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==15),"Upgrade initiates with unequip");
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Tháo trang bị: ")&&m.contains("Template ID: 128")&&m.contains("Cấp hiện tại: +3")),"Messages record detailed unequip log");
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            tick(e);receive(e,Protocol.packet(30,o->o.writeByte(10)));
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==21),"Upgrade packet 21 sent");
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Gửi nâng cấp: ")&&m.contains("ID: 128")&&m.contains("Cấp: +3 -> +4")&&m.contains("Đá sử dụng: 1 viên")),"Messages record upgrade parameters and stone info");
+            receive(e,Protocol.packet(-26,o->o.writeUTF("Khoảng cách quá xa")));
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Phản hồi thông báo từ server khi đang chờ UPGRADE: \"Khoảng cách quá xa\"")),"Messages record server notice while pending");
+            receive(e,Protocol.packet(21,o->{o.writeByte(1);o.writeInt(0);o.writeInt(0);o.writeInt(10100);o.writeByte(4);}));
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Server phản hồi nâng cấp")&&m.contains("THÀNH CÔNG")&&m.contains("Cấp hiện tại: +4")),"Messages record server success response");
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Successful upgrade requests re-equip");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));
+            tick(e);
+
+            // Test 17: Consecutive UPGRADE timeouts re-equips item, breaks loop, and activates returningToFarm
+            run(e,()->{
+                e.gear().cancelReturn();
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field farmZoneField=GearRuntime.class.getDeclaredField("farmZone");farmZoneField.setAccessible(true);farmZoneField.setInt(e.gear(),23);
+                Field farmCmdField=GearRuntime.class.getDeclaredField("farmCommand");farmCmdField.setAccessible(true);farmCmdField.set(e.gear(),"ts");
+                e.set(null,"cG","a",short.class,(short)22);
+                e.set(null,"cG","b",byte.class,(byte)1);
+                e.set(me(e),"aL","X",int.class,20000);
+                e.set(null,"A","a",e.type("c"),make(e,"v"));
+                Object[] b17=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                Object[] worn=(Object[])e.field(me(e),"aL","c",e.type("[LaS;"));
+                Arrays.fill(b17,null);
+                Arrays.fill(worn,null);
+                worn[0]=item(e,128,0,0,100);goodArmor(e,worn[0]);e.set(worn[0],"aS","f",int.class,4);e.set(worn[0],"aS","k",int.class,5);
+                for(int i=0;i<2;i++)b17[i]=item(e,0,26,i,5);
+                e.gear().configure(true,10000);
+            });
+            // 1st upgrade attempt: unequip
+            sent.clear();tick(e);
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            tick(e);receive(e,Protocol.packet(30,o->o.writeByte(10)));
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==21),"First upgrade packet sent");
+            // Simulate 1st timeout on UPGRADE
+            Object pObj1=field(e.gear(),"pending");
+            Field sinceField1=pObj1.getClass().getDeclaredField("since");sinceField1.setAccessible(true);
+            sinceField1.setLong(pObj1,System.currentTimeMillis()-20000);
+            sent.clear();tick(e);
+            check(e.messages().stream().anyMatch(m->m.contains("Timeout bước UPGRADE")),"First timeout logged");
+            check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Re-equip sent after first timeout");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));
+            tick(e);
+            // 2nd upgrade attempt: unequip again
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==15),"Second attempt unequips item");
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            tick(e);receive(e,Protocol.packet(30,o->o.writeByte(10)));
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==21),"Second upgrade packet sent");
+            // Simulate 2nd timeout on UPGRADE
+            Object pObj2=field(e.gear(),"pending");
+            Field sinceField2=pObj2.getClass().getDeclaredField("since");sinceField2.setAccessible(true);
+            sinceField2.setLong(pObj2,System.currentTimeMillis()-20000);
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Re-equip sent after second timeout");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));
+            sent.clear();tick(e);
+            tick(e);
+            // Item is now skipped, so bot finishes village tasks and starts returning to farm!
+            check(e.gear().isReturningToFarm(),"returningToFarm activated after consecutive timeouts");
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map 52 Khu 23 (Lệnh auto: ts)")),"Returning to farm log recorded");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
