@@ -57,7 +57,16 @@ final class GearRuntime {
     void resetKojinBlocked(){kojinBlocked=false;kojinNavStartTime=0;toneZone=-1;}
     boolean isReturningToVillage(){return returningToVillage;}
     boolean isReturningToFarm(){return returningToFarm;}
-    boolean isPausingAuto(){return returningToVillage||returningToFarm;}
+    boolean isPausingAuto(){return returningToVillage||returningToFarm||(farmMap>=0&&!e.isVillage(farmMap));}
+    void cancelReturn(){
+        returning=false;
+        returningToVillage=false;
+        returningToFarm=false;
+        farmMap=-1;
+        farmZone=-1;
+        farmCommand="";
+        resetZoneSwitch();
+    }
     int getZoneTries(){return zoneTries;}
     boolean isZoneGivenUp(){return zoneGivenUp;}
     void resetZoneSwitch(){
@@ -161,7 +170,7 @@ final class GearRuntime {
         if(enabled)syncPickupSettings();
     }
     boolean enabled(){return enabled;}
-    boolean ownsFilters()throws Exception{return enabled&&active()!=null;}
+    boolean ownsFilters()throws Exception{return enabled&&(active()!=null||isPausingAuto());}
     private Object active()throws Exception{return e.field(null,"A","a",e.type("c"));}
     private Object player()throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
     private Object get(Object o,String cls,String name,Class<?> type)throws Exception{return e.field(o,cls,name,type);}
@@ -306,12 +315,17 @@ final class GearRuntime {
         e.record(RECORD,bytes.toByteArray());reserve=keep;normalHighUpgrades=allowHigh;enabled=on;waitingForBait=false;
         if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();}
         baitEnabled=useBait;
-        if(on)syncPickupSettings();
+        if(on)syncPickupSettings();else cancelReturn();
         e.notice(on?"Đập đồ riêng: đã bật, sẽ chạy khi có tác vụ auto":"Đập đồ riêng: đã tắt");
     }
-    void checkActive()throws Exception {Object task=executing.get();if(task!=null&&(!enabled||task!=active()))throw new Auto50Bridge.Cancelled();}
+    void checkActive()throws Exception {
+        Object task=executing.get();
+        if(task!=null&&(!enabled||(!isPausingAuto()&&task!=active())))throw new Auto50Bridge.Cancelled();
+    }
     boolean tick()throws Exception {
-        Object task=active();if(!enabled||task==null)return false;
+        Object task=active();
+        if(!enabled)return false;
+        if(task==null&&!isPausingAuto())return false;
         Object me=player();
         if((Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
         if(blocked){
@@ -338,6 +352,7 @@ final class GearRuntime {
     private void halt(String reason){
         blocked=true;
         pending=null;
+        cancelReturn();
         e.notice("Đập đồ riêng đã tạm dừng: "+reason+".");
         try{
             Object me=player();
@@ -464,7 +479,7 @@ final class GearRuntime {
         int targetZone=targetVillageZone();
 
         if(!isTown&&!returningToVillage&&!returningToFarm){
-            if(map>=0){
+            if(task!=null&&map>=0){
                 farmMap=map;
                 farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
                 String cmd=e.autoTaskCommand();
@@ -487,18 +502,22 @@ final class GearRuntime {
                             if(found)continue;
                         }
                         if(!wanted&&(Byte)get(tpl,"aV","a",byte.class)!=26)continue;
-                        e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;
+                        if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
                     }
                 }
                 return false;
             }
             e.notice("Đập đồ riêng: hành trang còn "+free(me)+" ô trống (<= 5); tạm dừng tàn sát tại bãi map "+farmMap+" khu "+farmZone+" để về làng xử lý");
-            try{e.call(null,"c","g",void.class,new Class<?>[0]);}catch(Exception ignored){}
             returning=true;
             returningToVillage=true;
             if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
             resetZoneSwitch();
             lastMapNavTime=0;
+            try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p");}catch(Exception ignored){}
+            try{e.set(null,"A","a",e.type("c"),null);}catch(Exception ignored){}
+            lastMapNavTime=System.currentTimeMillis();
+            e.notice("Đập đồ riêng: đang di chuyển đến "+(targetMap==10?"Làng Kojin (Map 10)":"Làng Tone (Map 22)"));
+            navigateMap(null,targetMap);
             return true;
         }
 

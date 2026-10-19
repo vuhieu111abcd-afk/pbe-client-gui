@@ -331,6 +331,8 @@ public final class GearTests {
 
             // Test 7: Free space <= 5 at monster map triggers return to Kojin (Map 10, Zone 26)
             run(e,()->{
+                set(e.gear(),"pending",null);
+                set(e.gear(),"returningToFarm",false);
                 Object[] b=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
                 // Fill bag so only 4 slots are free (slots 20..23 null, 0..19 filled)
                 Arrays.fill(b,null);
@@ -342,6 +344,9 @@ public final class GearTests {
             check(kojinMap==10,"Default Kojin map is Map 10");
             check(e.gear().targetVillageMap()==kojinMap,"When free <= 5 with village work, target village is Kojin");
             check(e.gear().targetVillageZone()==20,"Target village zone is Kojin Zone 20");
+            check(e.field(null,"A","a",e.type("c"))==null,"Auto task is stopped (A.a == null) when returning to village");
+            check(e.gear().isReturningToVillage(),"Returning to village flag is set");
+            check(e.gear().isPausingAuto(),"isPausingAuto is true while returning to village");
 
             // Test 8: Quest gate blocking on notice redirects to Tone (Map 22)
             run(e,()->e.notice("Bạn chưa thể đi đến khu vực này.Hãy hoàn thành nhiệm vụ trước."));
@@ -434,6 +439,17 @@ public final class GearTests {
             });
             tick(e);
             check(!e.gear().isReturningToFarm(),"Returning to farm finishes upon reaching destination map & zone");
+            check(e.field(null,"A","a",e.type("c"))!=null,"Auto task is resumed (A.a != null) after returning to farm");
+            check(!e.gear().isPausingAuto(),"isPausingAuto is false once back at farm");
+
+            // Test 14: \p command cancels any active gear return and clears pause state
+            run(e,()->{
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field retVillField=GearRuntime.class.getDeclaredField("returningToVillage");retVillField.setAccessible(true);retVillField.setBoolean(e.gear(),true);
+                check(e.gear().isPausingAuto(),"Pausing auto is active before cancel");
+            });
+            e.command("p").get(5, TimeUnit.SECONDS);
+            run(e,()->check(!e.gear().isPausingAuto(),"p command cancels gear return"));
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }

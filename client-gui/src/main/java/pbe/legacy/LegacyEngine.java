@@ -200,7 +200,15 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public String activity(){
         if(ready&&!closed){
-            try{Object task=field(null,"A","a",type("c"));activity=task==null?"Chưa có tác vụ auto":task.toString();}catch(Exception ignored){}
+            try{
+                if(gear!=null&&gear.isPausingAuto()){
+                    activity=gear.isReturningToVillage()?"Đang về làng dọn đồ/đập đồ":
+                             (gear.isReturningToFarm()?"Đang quay lại bãi quái":"Đang xử lý tại làng");
+                } else {
+                    Object task=field(null,"A","a",type("c"));
+                    activity=task==null?"Chưa có tác vụ auto":task.toString();
+                }
+            }catch(Exception ignored){}
         }
         return activity;
     }
@@ -287,6 +295,7 @@ public final class LegacyEngine implements AutoCloseable {
     public void resumePkNegative(boolean resume){resumePkNegative=resume;}
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
+        if(gear!=null&&gear.isPausingAuto())return true;
         try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
     }
     public boolean isResuming(){return resuming;}
@@ -421,18 +430,22 @@ public final class LegacyEngine implements AutoCloseable {
             return;
         }
         if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();if(field(null,"A","a",type("c"))==null){resumeMapId=-1;resumeZone=-1;}return;}
+        if(command.equals("p")&&gear!=null)gear.cancelReturn();
         String commandText=text.trim();
         Object previous=field(null,"A","a",type("c"));
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
-        if(current==null&&(gear==null||!gear.isPausingAuto())){resumeTaskCommand="";resumePkNegative=false;}
-        else if(current!=previous||resumeTaskCommand.isEmpty()){
+        if(current==null){
+            if(gear==null||!gear.isPausingAuto()){
+                resumeTaskCommand="";resumePkNegative=false;
+                if(!auto50Running()){resumeMapId=-1;resumeZone=-1;}
+            }
+        } else if(current!=previous||resumeTaskCommand.isEmpty()){
             resumeTaskCommand=commandText;
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
         }
-        if(current==null&&!auto50Running()&&(gear==null||!gear.isPausingAuto())){resumeMapId=-1;resumeZone=-1;}
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
