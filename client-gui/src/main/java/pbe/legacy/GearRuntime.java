@@ -46,6 +46,33 @@ final class GearRuntime {
     private int zoneTries;
     private boolean zoneGivenUp;
     private int currentMapTracker=-1;
+    private final java.util.concurrent.atomic.AtomicBoolean inTick=new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile Thread pauseTicker;
+
+    private void ensurePauseTicker(){
+        if(!e.isOnline())return;
+        Thread cur=pauseTicker;
+        if(cur!=null&&cur.isAlive())return;
+        synchronized(this){
+            if(!e.isOnline())return;
+            if(pauseTicker!=null&&pauseTicker.isAlive())return;
+            pauseTicker=new Thread(e.group(),()->{
+                while(!e.closed&&enabled&&isPausingAuto()){
+                    try{
+                        tick();
+                    }catch(Throwable ignored){}
+                    try{
+                        Thread.sleep(250);
+                    }catch(InterruptedException ex){
+                        break;
+                    }
+                }
+            },"pbe-gear-pause-ticker");
+            pauseTicker.setDaemon(true);
+            pauseTicker.setContextClassLoader(e.loader());
+            pauseTicker.start();
+        }
+    }
 
     boolean isKojinBlocked(){return kojinBlocked;}
     void markKojinBlocked(String reason){
@@ -57,7 +84,11 @@ final class GearRuntime {
     void resetKojinBlocked(){kojinBlocked=false;kojinNavStartTime=0;toneZone=-1;}
     boolean isReturningToVillage(){return returningToVillage;}
     boolean isReturningToFarm(){return returningToFarm;}
-    boolean isPausingAuto(){return returningToVillage||returningToFarm||(farmMap>=0&&!e.isVillage(farmMap));}
+    boolean isPausingAuto(){
+        boolean pausing=returningToVillage||returningToFarm||(farmMap>=0&&!e.isVillage(farmMap));
+        if(pausing&&enabled&&!e.closed)ensurePauseTicker();
+        return pausing;
+    }
     void cancelReturn(){
         returning=false;
         returningToVillage=false;
@@ -66,6 +97,8 @@ final class GearRuntime {
         farmZone=-1;
         farmCommand="";
         resetZoneSwitch();
+        Thread t=pauseTicker;
+        if(t!=null)t.interrupt();
     }
     int getZoneTries(){return zoneTries;}
     boolean isZoneGivenUp(){return zoneGivenUp;}
@@ -323,31 +356,36 @@ final class GearRuntime {
         if(task!=null&&(!enabled||(!isPausingAuto()&&task!=active())))throw new Auto50Bridge.Cancelled();
     }
     boolean tick()throws Exception {
-        Object task=active();
-        if(!enabled)return false;
-        if(task==null&&!isPausingAuto())return false;
-        Object me=player();
-        if((Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
-        if(blocked){
-            if(toWear!=null){
-                if(worn(me,toWear)){toWear=null;return false;}
-                int slot=bagSlot(me,toWear);
-                if(slot>=0){
-                    try{service("f",slot);}catch(Exception ignored){}
+        if(!inTick.compareAndSet(false,true))return false;
+        try{
+            Object task=active();
+            if(!enabled)return false;
+            if(task==null&&!isPausingAuto())return false;
+            Object me=player();
+            if(me==null||(Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
+            if(blocked){
+                if(toWear!=null){
+                    if(worn(me,toWear)){toWear=null;return false;}
+                    int slot=bagSlot(me,toWear);
+                    if(slot>=0){
+                        try{service("f",slot);}catch(Exception ignored){}
+                    }
+                    return true;
                 }
-                return true;
+                return false;
             }
-            return false;
+            if(System.currentTimeMillis()<nextTick)return pending!=null||returning||toWear!=null;
+            nextTick=System.currentTimeMillis()+300;executing.set(task);
+            try{return work(task,me);}catch(Auto50Bridge.Cancelled stopped){return true;}
+            catch(Exception error){
+                // Native navigation/pickup wraps cancellation from Bridge.sleep in reflection exceptions.
+                for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof Auto50Bridge.Cancelled)return true;
+                halt("Lỗi xử lý: "+error.getClass().getSimpleName()+" · "+Objects.toString(error.getMessage(),""));return false;
+            }
+            finally{executing.remove();}
+        }finally{
+            inTick.set(false);
         }
-        if(System.currentTimeMillis()<nextTick)return pending!=null||returning||toWear!=null;
-        nextTick=System.currentTimeMillis()+300;executing.set(task);
-        try{return work(task,me);}catch(Auto50Bridge.Cancelled stopped){return true;}
-        catch(Exception error){
-            // Native navigation/pickup wraps cancellation from Bridge.sleep in reflection exceptions.
-            for(Throwable cause=error;cause!=null;cause=cause.getCause())if(cause instanceof Auto50Bridge.Cancelled)return true;
-            halt("Lỗi xử lý: "+error.getClass().getSimpleName()+" · "+Objects.toString(error.getMessage(),""));return false;
-        }
-        finally{executing.remove();}
     }
     private void halt(String reason){
         blocked=true;
@@ -516,6 +554,7 @@ final class GearRuntime {
             try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p");}catch(Exception ignored){}
             try{e.set(null,"A","a",e.type("c"),null);}catch(Exception ignored){}
             lastMapNavTime=System.currentTimeMillis();
+            ensurePauseTicker();
             e.notice("Đập đồ riêng: đang di chuyển đến "+(targetMap==10?"Làng Kojin (Map 10)":"Làng Tone (Map 22)"));
             navigateMap(null,targetMap);
             return true;
@@ -545,7 +584,7 @@ final class GearRuntime {
                     returning=false;
                     e.notice("Đập đồ riêng: khu "+targetZone+" không vào được sau 3 lượt chuyển; ở lại khu "+zone+" để làm việc");
                 } else {
-                    if(now-lastZoneSwitchTime>=6000){
+                    if(now-lastZoneSwitchTime>=4000){
                         zoneTries++;
                         lastZoneSwitchTime=now;
                         e.notice("Đập đồ riêng: đang chuyển sang khu "+targetZone+" (lượt "+zoneTries+"/3)...");
@@ -584,7 +623,7 @@ final class GearRuntime {
                     zoneGivenUp=true;
                     e.notice("Đập đồ riêng: không chuyển được vào khu "+farmZone+" sau 3 lượt; tiếp tục auto tại khu "+zone);
                 } else {
-                    if(now-lastZoneSwitchTime>=6000){
+                    if(now-lastZoneSwitchTime>=4000){
                         zoneTries++;
                         lastZoneSwitchTime=now;
                         e.notice("Đập đồ riêng: đang chuyển vào khu quái "+farmZone+" (lượt "+zoneTries+"/3)...");
@@ -827,7 +866,11 @@ final class GearRuntime {
         }
         e.notice("Quan sát RNG #"+seeds.size()+" · "+(p.action==Action.STONE?"luyện đá":bait?"mồi":"đồ chính")+": "+p.percent+"% · "+(success?"thành công":"thất bại")+" · "+seeds.status());
     }
-    void close(){seeds.close();}
+    void close(){
+        seeds.close();
+        Thread t=pauseTicker;
+        if(t!=null)t.interrupt();
+    }
     private void open(boolean upgrade,Object item,int stone)throws Exception{
         if(!atKenshintoVillage()){
             e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không mở lò");

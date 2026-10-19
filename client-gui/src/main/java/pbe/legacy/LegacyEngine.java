@@ -215,6 +215,9 @@ public final class LegacyEngine implements AutoCloseable {
     public String characterName(){return characterName;}
     public Screen screen(){return screen;}
     public boolean ready(){return ready&&!closed;}
+    public boolean isOnline(){return ticking&&!closed;}
+    ClassLoader loader(){return loader;}
+    LogicThreadGroup group(){return group;}
     public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
     public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
     public synchronized List<String> messages(){return List.copyOf(messages);}

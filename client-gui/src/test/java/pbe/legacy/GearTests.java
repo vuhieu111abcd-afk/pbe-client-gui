@@ -395,7 +395,7 @@ public final class GearTests {
             check(e.gear().getZoneTries()==1,"First zone switch attempt recorded");
             // Immediate next tick within 6s does not increment tries
             tick(e);
-            check(e.gear().getZoneTries()==1,"Zone switch is throttled within 6s cooldown");
+            check(e.gear().getZoneTries()==1,"Zone switch is throttled within 4s cooldown");
             // Simulate 7s passing for attempt 2
             Field lastZoneField=GearRuntime.class.getDeclaredField("lastZoneSwitchTime");lastZoneField.setAccessible(true);
             lastZoneField.setLong(e.gear(),System.currentTimeMillis()-7000);
@@ -450,6 +450,27 @@ public final class GearTests {
             });
             e.command("p").get(5, TimeUnit.SECONDS);
             run(e,()->check(!e.gear().isPausingAuto(),"p command cancels gear return"));
+
+            // Test 15: Pause ticker thread lifecycle during auto pause
+            check(!e.isOnline(),"Engine is not online in offline fixture");
+            Field tickerField=GearRuntime.class.getDeclaredField("pauseTicker");tickerField.setAccessible(true);
+            check(tickerField.get(e.gear())==null,"Pause ticker is null initially");
+            Field tickingField=LegacyEngine.class.getDeclaredField("ticking");tickingField.setAccessible(true);
+            tickingField.setBoolean(e,true);
+            check(e.isOnline(),"Engine reports isOnline when ticking is true and not closed");
+            run(e,()->{
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field retVillField=GearRuntime.class.getDeclaredField("returningToVillage");retVillField.setAccessible(true);retVillField.setBoolean(e.gear(),true);
+                check(e.gear().isPausingAuto(),"isPausingAuto is true");
+            });
+            Thread ticker=(Thread)tickerField.get(e.gear());
+            check(ticker!=null&&ticker.isAlive(),"Pause ticker thread is active when engine is online and pausing auto");
+            check(ticker.getName().equals("pbe-gear-pause-ticker"),"Pause ticker has expected thread name");
+            run(e,()->e.gear().cancelReturn());
+            check(!e.gear().isPausingAuto(),"cancelReturn clears pause state");
+            ticker.join(1000);
+            check(!ticker.isAlive(),"Pause ticker terminates after cancelReturn");
+            tickingField.setBoolean(e,false);
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
