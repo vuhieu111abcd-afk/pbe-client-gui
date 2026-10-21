@@ -367,32 +367,138 @@ final class GearRuntime {
     }
     private int stoneCap(Object item)throws Exception{return stoneCapForUpgrade(number(item,"aS","f")+1);}
     private int[] table(String name)throws Exception{return (int[])get(null,"bP",name,int[].class);}
-    private List<Object> stones(Object me,int need,int limit,int maxId)throws Exception {
-        List<Object> chosen=new ArrayList<>();long total=0;int[] power=table("a");
-        List<Object> available=new ArrayList<>();
-        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=maxId&&!listed(item)){
-            int id=id(item);if(power==null||id>=power.length||power[id]<=0)continue;
-            available.add(item);
+    private int maxPercent(Object item,int upgrade)throws Exception{
+        int[] caps=table("i");
+        if(caps!=null&&upgrade>=0&&upgrade<caps.length&&caps[upgrade]>0){
+            return Math.max(0,caps[upgrade]-(upgrade>=14?1:0));
         }
-        while(!available.isEmpty()&&chosen.size()<limit){
-            Object best=null;int bestPower=0;long remaining=need-total;
-            for(Object item:available){int value=power[id(item)];
-                if(chosen.size()==limit-1&&value<remaining)continue;
-                boolean fits=value<=remaining,bestFits=bestPower<=remaining;
-                if(best==null||fits&&!bestFits||fits==bestFits&&(fits?value>bestPower:value<bestPower)){best=item;bestPower=value;}
+        return Math.max(5,80-5*upgrade);
+    }
+    private int targetScore(Object item)throws Exception{
+        int upgrade=number(item,"aS","f");
+        int full=requiredScore(item,upgrade);
+        int cap=maxPercent(item,upgrade);
+        return Math.max(1,(int)Math.ceil((double)full*cap/100.0));
+    }
+    private List<Object> selectStones(Object me,int target,int full,int cap,int limit,int maxId)throws Exception {
+        int[] power=table("a");if(power==null)return List.of();
+        final int capId=Math.min(maxId,power.length-1);
+        if(capId<0)return List.of();
+        @SuppressWarnings("unchecked")
+        List<Object>[] availableByTier=new List[capId+1];
+        for(int i=0;i<=capId;i++)availableByTier[i]=new ArrayList<>();
+        List<Object> reserved=reservedStones(me);
+        for(Object item:items(me,"a")){
+            if(item!=null&&kind(item)==26&&!listed(item)&&!reserved.contains(item)){
+                int id=id(item);
+                if(id>=0&&id<=capId&&id<power.length&&power[id]>0){
+                    availableByTier[id].add(item);
+                }
             }
-            if(best==null)return List.of();
-            chosen.add(best);available.remove(best);total+=bestPower;if(total>=need)return chosen;
-        }return List.of();
+        }
+        int[] count=new int[capId+1];
+        for(int i=0;i<=capId;i++)count[i]=availableByTier[i].size();
+
+        class Searcher {
+            int[] bestChoice=null;
+            long bestOvershoot=Long.MAX_VALUE;
+            int bestCount=Integer.MAX_VALUE;
+
+            void run(int tier,long remTarget,int remSlots,int[] curChoice){
+                if(remTarget<=0){
+                    long overshoot=-remTarget;
+                    boolean redundant=false;
+                    int stoneCnt=0;
+                    for(int i=0;i<=capId;i++){
+                        if(curChoice[i]>0){
+                            stoneCnt+=curChoice[i];
+                            if(overshoot>=power[i]){redundant=true;break;}
+                        }
+                    }
+                    if(!redundant){
+                        long P=target+overshoot;
+                        if((P*100L)/full<=260){
+                            if(overshoot<bestOvershoot||(overshoot==bestOvershoot&&stoneCnt<bestCount)){
+                                bestOvershoot=overshoot;
+                                bestCount=stoneCnt;
+                                bestChoice=curChoice.clone();
+                            }
+                        }
+                    }
+                    return;
+                }
+                if(tier<0||remSlots<=0)return;
+                int p=power[tier],c=count[tier];
+                if(c==0||p<=0){run(tier-1,remTarget,remSlots,curChoice);return;}
+                int maxNeeded=(int)((remTarget+p-1)/p);
+                int maxUse=Math.min(c,Math.min(remSlots,maxNeeded));
+                for(int x=maxUse;x>=0;x--){
+                    curChoice[tier]=x;
+                    long nextRem=remTarget-(long)x*p;
+                    if(nextRem<=0){
+                        long overshoot=-nextRem;
+                        boolean redundant=false;
+                        int stoneCnt=0;
+                        for(int i=0;i<=capId;i++){
+                            if(curChoice[i]>0){
+                                stoneCnt+=curChoice[i];
+                                if(overshoot>=power[i]){redundant=true;break;}
+                            }
+                        }
+                        if(!redundant){
+                            long P=target+overshoot;
+                            if((P*100L)/full<=260){
+                                if(overshoot<bestOvershoot||(overshoot==bestOvershoot&&stoneCnt<bestCount)){
+                                    bestOvershoot=overshoot;
+                                    bestCount=stoneCnt;
+                                    bestChoice=curChoice.clone();
+                                }
+                            }
+                        }
+                    } else {
+                        long maxPos=0;int slots=remSlots-x;
+                        for(int i=tier-1;i>=0&&slots>0;i--){
+                            int take=Math.min(count[i],slots);
+                            maxPos+=(long)take*power[i];
+                            slots-=take;
+                        }
+                        if(maxPos>=nextRem){
+                            run(tier-1,nextRem,remSlots-x,curChoice);
+                        }
+                    }
+                    curChoice[tier]=0;
+                }
+            }
+        }
+        Searcher s=new Searcher();
+        s.run(capId,target,limit,new int[capId+1]);
+        if(s.bestChoice==null)return List.of();
+        List<Object> chosen=new ArrayList<>();
+        for(int t=0;t<=capId;t++){
+            int num=s.bestChoice[t];
+            for(int i=0;i<num;i++)chosen.add(availableByTier[t].get(i));
+        }
+        return chosen;
+    }
+    private List<Object> stones(Object me,int need,int limit,int maxId)throws Exception {
+        return selectStones(me,need,need*2,50,limit,maxId);
+    }
+    List<Object> stones(Object me,Object item)throws Exception {
+        if(item==null)return List.of();
+        int curUpgrade=number(item,"aS","f");
+        int target=targetScore(item);
+        int full=requiredScore(item,curUpgrade);
+        int cap=maxPercent(item,curUpgrade);
+        int maxId=stoneCap(item)-1;
+        return selectStones(me,target,full,cap,18,maxId);
     }
     boolean canUpgrade(Object me,Object item)throws Exception {
         if(item==null||isUpgradeSkipped(item))return false;
         if(!upgradeable(item)||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item))return false;
         if(number(item,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled)return false;
-        int cost=fee(item),need=score(item);
-        int maxId=stoneCap(item)-1;
-        return cost>0&&need>0&&(long)number(me,"aL","X")-2L*cost>=reserve&&!stones(me,need,18,maxId).isEmpty()
-            &&(baitEnabled&&number(item,"aS","f")>=9||stoneTotal(me,maxId)>=2L*need);
+        int cost=fee(item);
+        if(cost<=0||(long)number(me,"aL","X")-2L*cost<reserve)return false;
+        return !stones(me,item).isEmpty();
     }
     private long stoneTotal(Object me,int maxId)throws Exception {
         long total=0;int[] power=table("a");if(power==null)return 0;
@@ -401,7 +507,9 @@ final class GearRuntime {
     }
     int stoneLevel(Object me)throws Exception {
         int[] costs=table("e");if(costs==null||free(me)==0)return -1;
-        Object target=target(me);int maxId=(target==null?5:stoneCap(target))-1;
+        Object target=target(me);
+        if(target!=null&&canUpgrade(me,target))return -1;
+        int maxId=(target==null?5:stoneCap(target))-1;
         List<Object> reserved=reservedStones(me);
         for(int level=0;level<maxId;level++){
             if(level+1>=costs.length||costs[level+1]<=0||(long)number(me,"aL","X")-costs[level+1]<reserve)continue;
@@ -771,13 +879,7 @@ final class GearRuntime {
                 return true;
             }
 
-            // Step 2: Luyện đá (nếu cần thiết)
-            if(stone>=0){
-                returning=false;
-                open(false,null,stone);return true;
-            }
-
-            // Step 3: Đập đồ (nâng trang bị) & Mặc lại đồ
+            // Step 2: Đập đồ (nâng trang bị) & Mặc lại đồ - Ưu tiên nâng luôn nếu đã đủ đá
             if(upgrade){
                 if(free(me)==0)return false;
                 if(baitEnabled&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return true;}
@@ -785,6 +887,12 @@ final class GearRuntime {
                 toWear=target;Object item=target;
                 e.notice("[Đập đồ riêng] Tháo trang bị: "+itemName(item)+" (Template ID: "+id(item)+", Cấp hiện tại: +"+number(item,"aS","f")+", Slot mặc: "+kind(item)+")");
                 request(Action.UNEQUIP,item,kind(item),()->service("b",kind(item)));return true;
+            }
+
+            // Step 3: Luyện đá (nếu chưa đủ đá nâng mục tiêu)
+            if(stone>=0){
+                returning=false;
+                open(false,null,stone);return true;
             }
 
             if(stoneTrash){
@@ -839,19 +947,25 @@ final class GearRuntime {
     }
     private int requiredScore(Object item,int upgrade)throws Exception{
         String[] methods={"m","n","o"},tables={"b","c","d"};
-        for(int i=0;i<methods.length;i++)if((Boolean)e.call(item,"aS",methods[i],boolean.class,new Class<?>[0])){
-            int[] scores=table(tables[i]);
-            if(scores!=null&&upgrade>=0&&upgrade<scores.length&&scores[upgrade]>0)return scores[upgrade];
+        for(int i=0;i<methods.length;i++){
+            try{
+                if((Boolean)e.call(item,"aS",methods[i],boolean.class,new Class<?>[0])){
+                    int[] scores=table(tables[i]);
+                    if(scores!=null&&upgrade>=0&&upgrade<scores.length&&scores[upgrade]>0)return scores[upgrade];
+                }
+            }catch(Throwable ignored){}
         }
-        throw new IllegalStateException("Thiếu bảng điểm nâng trang bị");
+        int[] b=table("b");
+        if(b!=null&&upgrade>=0&&upgrade<b.length&&b[upgrade]>0)return b[upgrade];
+        try{return score(item)*2;}catch(Throwable ignored){}
+        return 100;
     }
     private int percent(Object item,List<Object> materials)throws Exception{
         int from=number(item,"aS","f"),required=requiredScore(item,from);int[] powers=table("a"),caps=table("i");
-        if(caps==null||from<0||from>=caps.length)throw new IllegalStateException("Thiếu bảng tỷ lệ nâng");
         long points=0;
         for(Object stone:materials){int id=id(stone);if(powers==null||id<0||id>=powers.length||powers[id]<=0)throw new IllegalStateException("Thiếu điểm đá");points+=powers[id];}
         // Server sends MAX_PERCENT with its configured modifier; source subtracts one at +14/+15.
-        int cap=Math.max(0,caps[from]-(from>=14?1:0));
+        int cap=(caps!=null&&from>=0&&from<caps.length&&caps[from]>0)?Math.max(0,caps[from]-(from>=14?1:0)):Math.max(5,80-5*from);
         return (int)Math.min(100,Math.min(cap,points*100/required));
     }
     private int splitSpace(Object item)throws Exception{
@@ -863,7 +977,7 @@ final class GearRuntime {
     }
     private List<Object> baitStone(Object me,Object main)throws Exception{
         if(baitItem==null||bagSlot(me,baitItem)<0||number(baitItem,"aS","f")!=0||main==null||!canUpgrade(me,main))return List.of();
-        List<Object> reserved=stones(me,score(main),18,stoneCap(main)-1);
+        List<Object> reserved=stones(me,main);
         if(reserved.isEmpty()||free(me)<splitSpace(baitItem)+1)return List.of();
         if(fee(baitItem)<=0||(long)number(me,"aL","X")-fee(baitItem)-2L*fee(main)<reserve)return List.of();
         for(int id=0;id<=3;id++)for(Object item:items(me,"a"))
@@ -873,7 +987,7 @@ final class GearRuntime {
     private List<Object> reservedStones(Object me)throws Exception{
         if(!baitEnabled)return List.of();
         Object main=target(me);
-        return main!=null&&number(main,"aS","f")>=9&&canUpgrade(me,main)?stones(me,score(main),18,stoneCap(main)-1):List.of();
+        return main!=null&&number(main,"aS","f")>=9&&canUpgrade(me,main)?stones(me,main):List.of();
     }
     private void baitNotice(String text){
         if(System.currentTimeMillis()-baitNoticeAt<10000)return;
@@ -884,7 +998,7 @@ final class GearRuntime {
         if(baitItem==null){baitNotice("chưa có đồ rác +0 đủ thông tin để gắn cờ; tiếp tục tác vụ auto");return false;}
         if(!seeds.ready()){String status=seeds.takeUpdate();if(!status.isEmpty())e.notice("Mồi thử nghiệm: "+status);return true;}
         String status=seeds.takeUpdate();if(!status.isEmpty())e.notice("Mồi thử nghiệm: "+status);
-        List<Object> realStones=stones(me,score(target),18,stoneCap(target)-1);
+        List<Object> realStones=stones(me,target);
         if(realStones.isEmpty())return true;
         int predicted=seeds.prediction(),chance=percent(target,realStones);
         if(predicted>=0&&predicted<chance){
@@ -1199,7 +1313,7 @@ final class GearRuntime {
         item=bag[bSlot];
         e.set(item,"aS","c",int.class,bSlot);
         Object main=bait?target(me):item;
-        List<Object> chosen=bait?baitStone(me,main):stones(me,score(item),18,stoneCap(item)-1);
+        List<Object> chosen=bait?baitStone(me,main):stones(me,item);
         if(chosen.isEmpty()||!bait&&!canUpgrade(me,item)){
             if(!bait)equip(me,item);else baitNotice("tài nguyên đã đổi trong lúc chờ, bỏ lượt mồi");return;
         }
@@ -1216,7 +1330,7 @@ final class GearRuntime {
         }
         boolean track=baitEnabled&&(bait||seeds.size()>0);
         if(track&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return;}
-        int chance=track?percent(item,chosen):0;
+        int chance=percent(item,chosen);
         // Re-check the actual material selection at send time, after unequip and waiting.
         if(!bait&&baitEnabled&&number(item,"aS","f")>=9&&(seeds.prediction()<0||seeds.prediction()>=chance)){
             equip(me,item);return;
@@ -1230,7 +1344,7 @@ final class GearRuntime {
         }
         String stonesSummary=String.join(", ",stoneDescs);
         int cost=fee(item);
-        e.notice("[Đập đồ riêng] Gửi nâng cấp: "+itemName(item)+" (ID: "+id(item)+", Bag Slot: "+bSlot+", Cấp: +"+curUpgrade+" -> +"+nextUpgrade+") | Đá sử dụng: "+chosen.size()+" viên ["+stonesSummary+"] | Bảo hiểm: Không | Tỷ lệ/Chi phí dự kiến: "+cost+" yên");
+        e.notice("[Đập đồ riêng] Gửi nâng cấp: "+itemName(item)+" (ID: "+id(item)+", Bag Slot: "+bSlot+", Cấp: +"+curUpgrade+" -> +"+nextUpgrade+") | Đá sử dụng: "+chosen.size()+" viên ["+stonesSummary+"] | Bảo hiểm: Không | Tỷ lệ dự kiến: "+chance+"% | Chi phí: "+cost+" yên");
         Object[] tray=(Object[])Array.newInstance(e.type("aS"),18);
         e.set(null,"bP","a",e.type("aS"),item);stage(me,chosen,tray,"z");
         final Object finalItem=item;
