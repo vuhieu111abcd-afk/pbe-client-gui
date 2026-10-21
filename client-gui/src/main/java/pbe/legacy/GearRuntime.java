@@ -171,10 +171,6 @@ final class GearRuntime {
     void onNotice(String text){
         if(text==null)return;
         Pending p=pending;
-        if(p!=null&&!text.startsWith("[Đập đồ riêng]")&&!text.equals(lastPendingNotice)){
-            lastPendingNotice=text;
-            e.notice("[Đập đồ riêng] Phản hồi thông báo từ server khi đang chờ "+p.action+": \""+text+"\"");
-        }
         String lower=text.toLowerCase(Locale.ROOT);
         if(lower.contains("chưa thể đi đến khu vực này")||lower.contains("chua the di den khu vuc nay")
             ||(lower.contains("hoàn thành nhiệm vụ")&&(lower.contains("trước")||lower.contains("truoc")))
@@ -195,6 +191,16 @@ final class GearRuntime {
                     try{int slot=bagSlot(player(),toWear);if(slot>=0)service("f",slot);}catch(Throwable ignored){}
                     toWear=null;
                 }
+                pending=null;
+            }
+        }
+        if(p!=null&&(p.action==Action.STONE||p.action==Action.OPEN_STONE)&&!p.ack){
+            boolean isRejection=lower.contains("không đủ")||lower.contains("khong du")
+                ||lower.contains("chưa đủ")||lower.contains("chua du")
+                ||lower.contains("hành trang không đủ")||lower.contains("hanh trang khong du")
+                ||lower.contains("không thể")||lower.contains("khong the");
+            if(isRejection){
+                e.notice("[Đập đồ riêng] Server từ chối luyện đá: "+text.trim());
                 pending=null;
             }
         }
@@ -802,6 +808,8 @@ final class GearRuntime {
                     farmMap=targetFarmMap;
                     farmZone=targetFarmZone>=0?targetFarmZone:(e.resumeZone()>=0?e.resumeZone():20);
                     resetZoneSwitch();
+                    try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                    try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     String cmd=farmCommand;
                     if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
                     if(cmd==null||cmd.isEmpty())cmd="ts";
@@ -995,7 +1003,7 @@ final class GearRuntime {
             e.set(player(),"aL","b",int.class,ny);
             try{e.set(player(),"aL","a",e.type("cE"),npc);}catch(Exception ignored){}
         }
-        request(upgrade?Action.OPEN_UPGRADE:Action.OPEN_STONE,item,stone,()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,upgrade?0:1,0));
+        request(upgrade?Action.OPEN_UPGRADE:Action.OPEN_STONE,item,stone,()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,upgrade?0:1,upgrade?0:1));
     }
     private boolean finish(Object me)throws Exception{
         Pending p=pending;
@@ -1272,11 +1280,12 @@ final class GearRuntime {
     void received(Protocol.Packet packet)throws Exception {
         Pending p=pending;if(p==null)return;
         int cmd=packet.command();
-        if(cmd==-26||cmd==-25||cmd==-24){
+        if(cmd==-26){
             try{
                 String msg=packet.reader().readUTF();
                 lastPendingNotice=msg;
                 e.notice("[Đập đồ riêng] Phản hồi thông báo từ server khi đang chờ "+p.action+": \""+msg+"\"");
+                onNotice(msg);
             }catch(Exception ignored){}
         }
         boolean ack=switch(p.action){
