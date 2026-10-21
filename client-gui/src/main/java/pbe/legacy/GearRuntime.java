@@ -389,7 +389,7 @@ final class GearRuntime {
         for(int i=0;i<=capId;i++)availableByTier[i]=new ArrayList<>();
         List<Object> reserved=reservedStones(me);
         for(Object item:items(me,"a")){
-            if(item!=null&&kind(item)==26&&!listed(item)&&!reserved.contains(item)){
+            if(item!=null&&kind(item)==26&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){
                 int id=id(item);
                 if(id>=0&&id<=capId&&id<power.length&&power[id]>0){
                     availableByTier[id].add(item);
@@ -502,7 +502,7 @@ final class GearRuntime {
     }
     private long stoneTotal(Object me,int maxId)throws Exception {
         long total=0;int[] power=table("a");if(power==null)return 0;
-        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=maxId&&!listed(item)&&id(item)<power.length)total+=power[id(item)];
+        for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=maxId&&!listed(item)&&!isSkipped(item)&&id(item)<power.length)total+=power[id(item)];
         return total;
     }
     int stoneLevel(Object me)throws Exception {
@@ -621,7 +621,7 @@ final class GearRuntime {
     private int bagSlot(Object me,Object item)throws Exception{
         if(item==null)return -1;
         Object[] bag=items(me,"a");if(bag==null)return -1;
-        for(int i=0;i<bag.length;i++)if(bag[i]==item&&number(item,"aS","c")==i)return i;
+        for(int i=0;i<bag.length;i++)if(bag[i]==item)return i;
         for(int i=0;i<bag.length;i++){
             Object b=bag[i];
             if(b!=null&&id(b)==id(item)&&kind(b)==kind(item)&&number(b,"aS","f")==number(item,"aS","f"))return i;
@@ -1224,6 +1224,9 @@ final class GearRuntime {
                         if(count>=2){
                             skipUpgrade(p.item,60000);
                         }
+                        for(Object st:p.consumed){
+                            skipItem(st,300000);
+                        }
                         if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0){
                             toWear=p.item;
                             int bs=bagSlot(me,p.item);
@@ -1364,7 +1367,7 @@ final class GearRuntime {
         moveToNpc(npc);
         if(stoneLevel(me)!=level)return;
         List<Object> reserved=reservedStones(me);
-        List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)){chosen.add(item);if(chosen.size()==3)break;}
+        List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){chosen.add(item);if(chosen.size()==3)break;}
         if(chosen.size()!=3)return;
         Set<Integer> stoneSlots=new HashSet<>();
         for(Object st:chosen){
@@ -1418,6 +1421,9 @@ final class GearRuntime {
         if(cmd==40){
             e.notice("[Đập đồ riêng] Server gửi menu NPC (opcode 40) khi đang chờ "+p.action);
         }
+        if(p.action==Action.UPGRADE&&cmd!=21&&cmd!=30&&cmd!=40&&cmd!=-26){
+            e.notice("[Đập đồ riêng] Server gửi packet opcode "+cmd+" (size="+packet.size()+") khi đang chờ UPGRADE");
+        }
         boolean ack=switch(p.action){
             case INFO -> cmd==42&&flag(p.item,"aS","c");
             case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&bagSlot(player(),p.item)<0;
@@ -1428,7 +1434,7 @@ final class GearRuntime {
             case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytes()[0]==11||packet.bytes()[0]==12);
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
-            case UPGRADE -> cmd==21&&packet.size()>=14&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
+            case UPGRADE -> cmd==21&&packet.size()>=13&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
             case STONE -> cmd==20&&packet.size()>=10;
         };
         if(ack&&!p.ack){
@@ -1439,7 +1445,7 @@ final class GearRuntime {
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
                 int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);
-                int newLevel=packet.bytes()[13]&0xFF;
+                int newLevel=packet.bytes().length>=14?(packet.bytes()[13]&0xFF):number(p.item,"aS","f");
                 e.set(p.item,"aS","f",int.class,newLevel);
                 int yen=0;
                 try{
