@@ -481,12 +481,10 @@ public final class AccountSession implements AutoCloseable {
         } else if (cmd == -23) {
             int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
             g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice);
         } else if (cmd == -22 || cmd == -21 || cmd == -20 || cmd == -19) {
             String sender = in.readUTF(), message = in.readUTF();
             GameState.end(in);
             g.notice = sender + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice);
         } else if (cmd == -16 || cmd == -17) {
             g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;
             setState(State.ENTERING, "Đang chuyển bản đồ");

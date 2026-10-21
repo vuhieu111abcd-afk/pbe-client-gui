@@ -221,8 +221,8 @@ public final class GearTests {
                 Arrays.fill(bag,null);for(int i=0;i<3;i++)bag[i]=item(e,0,26,i,5);
                 e.call(null,"aW","a",void.class,new Class<?>[]{e.type("aV")},e.field(bag[0],"aS","a",e.type("aV")));
             });
-            tick(e);tick(e);receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
-            check(sent.stream().anyMatch(p->p.command()==20&&p.size()==3),"Second combine also sends three stones");
+            tick(e);tick(e);receive(e,Protocol.packet(30,o->o.writeByte(11)));sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==20&&p.size()==3),"Second combine also sends three stones (supports opcode 30 byte 11 as well as 12)");
             receive(e,Protocol.packet(20,o->{o.writeByte(0);o.writeByte(3);o.writeShort(0);o.writeBoolean(true);o.writeBoolean(false);o.writeInt(10000);o.writeInt(0);}));
             check(bag[0]==null&&bag[1]==null&&bag[2]==null&&bag[3]!=null,"Failed combine consumes three stones and preserves server result in its actual slot");
             check((Short)e.field(e.field(bag[3],"aS","a",e.type("aV")),"aV","a",short.class)==0,"Failed combine keeps returned original-tier stone");

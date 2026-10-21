@@ -990,18 +990,29 @@ final class GearRuntime {
         Thread t=pauseTicker;
         if(t!=null)t.interrupt();
     }
+    private void moveToNpc(Object npc){
+        if(npc==null)return;
+        try{
+            int nx=(Integer)get(npc,"aL","a",int.class);
+            int ny=(Integer)get(npc,"aL","b",int.class);
+            try{e.call(service(),"bK","b",void.class,new Class<?>[]{int.class,int.class},nx,ny);}catch(Throwable ignored){}
+            try{e.call(null,"aL","a",boolean.class,new Class<?>[]{int.class,int.class},nx,ny);}catch(Throwable ignored){}
+            e.set(player(),"aL","a",int.class,nx);
+            e.set(player(),"aL","b",int.class,ny);
+            try{e.set(player(),"aL","a",e.type("cE"),npc);}catch(Exception ignored){}
+        }catch(Throwable ignored){}
+    }
     private void open(boolean upgrade,Object item,int stone)throws Exception{
         if(!atKenshintoVillage()){
             e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không mở lò");
             return;
         }
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
-        if(npc!=null){
-            int nx=(Integer)get(npc,"aL","a",int.class);
-            int ny=(Integer)get(npc,"aL","b",int.class);
-            e.set(player(),"aL","a",int.class,nx);
-            e.set(player(),"aL","b",int.class,ny);
-            try{e.set(player(),"aL","a",e.type("cE"),npc);}catch(Exception ignored){}
+        moveToNpc(npc);
+        if(upgrade){
+            e.notice("Đập đồ riêng: đang mở lò nâng cấp trang bị với NPC Kenshinto...");
+        } else {
+            e.notice("Đập đồ riêng: đang mở lò luyện đá với NPC Kenshinto...");
         }
         request(upgrade?Action.OPEN_UPGRADE:Action.OPEN_STONE,item,stone,()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,upgrade?0:1,upgrade?0:1));
     }
@@ -1032,7 +1043,7 @@ final class GearRuntime {
                         if(slot<0)slot=p.slot;
                         String itemDesc=itemName(p.item);
                         e.notice("[Đập đồ riêng] Timeout bước NPC_MENU với món "+itemDesc+" tại slot "+slot+": chưa nhận được phản hồi từ server, bỏ qua tạm thời");
-                        e.notice("Đập đồ riêng: mở lò đập/luyện chưa có phản hồi · thử lại sau");
+                        e.notice("Đập đồ riêng: mở lò nâng cấp trang bị chưa có phản hồi · thử lại sau");
                         int tId=-1;
                         try{tId=id(p.item);}catch(Exception ignored){}
                         int count=upgradeTimeouts.getOrDefault(tId,0)+1;
@@ -1048,9 +1059,14 @@ final class GearRuntime {
                         pending=null;
                         return false;
                     }
-                    case OPEN_STONE, OPEN_SPLIT -> {
+                    case OPEN_STONE -> {
                         pending=null;
-                        e.notice("Đập đồ riêng: mở lò đập/luyện chưa có phản hồi · thử lại sau");
+                        e.notice("Đập đồ riêng: mở lò luyện đá chưa có phản hồi · thử lại sau");
+                        return false;
+                    }
+                    case OPEN_SPLIT -> {
+                        pending=null;
+                        e.notice("Đập đồ riêng: mở lò tách trang bị chưa có phản hồi · thử lại sau");
                         return false;
                     }
                     case UNEQUIP -> {
@@ -1167,13 +1183,7 @@ final class GearRuntime {
             return;
         }
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
-        if(npc!=null){
-            int nx=(Integer)get(npc,"aL","a",int.class);
-            int ny=(Integer)get(npc,"aL","b",int.class);
-            e.set(me,"aL","a",int.class,nx);
-            e.set(me,"aL","b",int.class,ny);
-            try{e.set(me,"aL","a",e.type("cE"),npc);}catch(Exception ignored){}
-        }
+        moveToNpc(npc);
         int bSlot=bagSlot(me,item);
         if(bSlot<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){halt("Món đập không còn hợp lệ");return;}
         Object[] bag=items(me,"a");
@@ -1237,13 +1247,7 @@ final class GearRuntime {
             return;
         }
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
-        if(npc!=null){
-            int nx=(Integer)get(npc,"aL","a",int.class);
-            int ny=(Integer)get(npc,"aL","b",int.class);
-            e.set(me,"aL","a",int.class,nx);
-            e.set(me,"aL","b",int.class,ny);
-            try{e.set(me,"aL","a",e.type("cE"),npc);}catch(Exception ignored){}
-        }
+        moveToNpc(npc);
         if(stoneLevel(me)!=level)return;
         List<Object> reserved=reservedStones(me);
         List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)){chosen.add(item);if(chosen.size()==3)break;}
@@ -1266,6 +1270,7 @@ final class GearRuntime {
         }
         int chance=track?(int)Math.min(100,3L*powers[level]*100/powers[level+1]):0;
         Object[] tray=(Object[])Array.newInstance(e.type("aS"),24);stage(me,chosen,tray,"y");
+        e.notice("Đập đồ riêng: gửi 3 viên đá cấp "+(level+1)+" vào lò luyện · chờ server");
         request(Action.STONE,null,level,()->{
             pending.consumed=List.copyOf(chosen);pending.track=track;pending.percent=chance;pending.fromUpgrade=level;
             pending.prediction=seeds.prediction();pending.seed=seeds.candidate();
@@ -1288,6 +1293,17 @@ final class GearRuntime {
                 onNotice(msg);
             }catch(Exception ignored){}
         }
+        if(cmd==30&&packet.size()>0){
+            int b0=packet.bytes()[0]&0xFF;
+            if(p.action==Action.OPEN_STONE&&b0!=11&&b0!=12){
+                e.notice("[Đập đồ riêng] Server gửi opcode 30 type="+b0+" (chờ 11 hoặc 12 cho OPEN_STONE)");
+            } else if(p.action==Action.OPEN_UPGRADE&&b0!=10){
+                e.notice("[Đập đồ riêng] Server gửi opcode 30 type="+b0+" (chờ 10 cho OPEN_UPGRADE)");
+            }
+        }
+        if(cmd==40){
+            e.notice("[Đập đồ riêng] Server gửi menu NPC (opcode 40) khi đang chờ "+p.action);
+        }
         boolean ack=switch(p.action){
             case INFO -> cmd==42&&flag(p.item,"aS","c");
             case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&bagSlot(player(),p.item)<0;
@@ -1295,7 +1311,7 @@ final class GearRuntime {
             case UNEQUIP -> cmd==15&&bagSlot(player(),p.item)>=0;
             case EQUIP -> cmd==11&&(bagSlot(player(),p.item)<0||worn(player(),p.item));
             case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==10;
-            case OPEN_STONE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==12;
+            case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytes()[0]==11||packet.bytes()[0]==12);
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
             case UPGRADE -> cmd==21&&packet.size()>=14&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
@@ -1328,6 +1344,8 @@ final class GearRuntime {
                 int slot=number(result,"aS","c");
                 if(slot<0||slot>=bag.length||bag[slot]!=null&&bag[slot]!=result){halt("Ô nhận đá đã đổi");return;}
                 bag[slot]=result;tray[0]=null;
+                boolean success=(packet.bytes()[0]==1);
+                e.notice("[Đập đồ riêng] Server phản hồi luyện đá: "+(success?"THÀNH CÔNG":"THẤT BẠI"));
             }
             if(p.action==Action.DROP){
                 var input=packet.reader();input.readByte();int groundId=input.readUnsignedShort();
