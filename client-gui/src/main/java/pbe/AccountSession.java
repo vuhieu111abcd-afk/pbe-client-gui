@@ -5,6 +5,7 @@ import pbe.legacy.LegacyEngine;
 import java.net.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.function.Consumer;
 
 public final class AccountSession implements AutoCloseable {
     public enum State {
@@ -77,6 +78,15 @@ public final class AccountSession implements AutoCloseable {
         if (!profile.reconnect() && state == State.RETRY_WAIT) disconnect();
     }
     public PacketLog log() { return log; }
+    private final CopyOnWriteArrayList<Consumer<String>> noticeListeners = new CopyOnWriteArrayList<>();
+    public void addNoticeListener(Consumer<String> listener) { if (listener != null) noticeListeners.add(listener); }
+    public void removeNoticeListener(Consumer<String> listener) { if (listener != null) noticeListeners.remove(listener); }
+    public void dispatchNotice(String message) {
+        if (message == null) return;
+        for (Consumer<String> l : noticeListeners) {
+            try { l.accept(message); } catch (Throwable ignored) {}
+        }
+    }
     public synchronized State state() { return state; }
     public synchronized Snapshot snapshot() {
         return new Snapshot(profile, generation, state, status,
@@ -125,7 +135,7 @@ public final class AccountSession implements AutoCloseable {
                     if(!current(c))return;
                     c.legacy=new LegacyEngine(dataRoot.resolve("client-settings").resolve(c.profile.id().toString()),
                         packet -> { if(Boolean.getBoolean("pbe.legacy.passive"))return; synchronized(this) { if(current(c))try {enqueue(c,game->packet);}catch(IOException e){fail(c,"Hàng đợi logic đầy",false);} } },
-                        message -> log.event(c.generation,message),
+                        message -> { log.event(c.generation,message); dispatchNotice(message); },
                         message -> { synchronized(this){if(current(c))fail(c,message,false);} });
                     engine = c.legacy;
                     engine.auto50Reconnect(()->scheduler.execute(()->restartAuto50(c)),resumeAuto50);
@@ -465,15 +475,18 @@ public final class AccountSession implements AutoCloseable {
             if (cmd == -25 && in.available() > 0) message += ": " + in.readUTF();
             g.notice = message;
             log.event(c.generation, "Server: " + message);
+            dispatchNotice("Server: " + message);
             if (state == State.AUTHENTICATING && cmd == -26) fail(c, message, false);
             else if (cmd == -26) c.itemPending = false;
         } else if (cmd == -23) {
             int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
             g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
+            dispatchNotice(g.notice);
         } else if (cmd == -22 || cmd == -21 || cmd == -20 || cmd == -19) {
             String sender = in.readUTF(), message = in.readUTF();
             GameState.end(in);
             g.notice = sender + ": " + message; log.event(c.generation, g.notice);
+            dispatchNotice(g.notice);
         } else if (cmd == -16 || cmd == -17) {
             g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;
             setState(State.ENTERING, "Đang chuyển bản đồ");

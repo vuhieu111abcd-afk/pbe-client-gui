@@ -3,6 +3,7 @@ package pbe;
 import pbe.legacy.LegacyEngine;
 import javax.microedition.lcdui.*;
 import java.io.*;
+import java.lang.reflect.Field;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
@@ -187,6 +188,19 @@ public final class HeadlessCliTests {
             captured.reset();
             var handle=HeadlessCli.class.getDeclaredMethod("handleInput",String.class);handle.setAccessible(true);handle.invoke(cli,"\\messages");
             check(captured.toString(StandardCharsets.UTF_8).contains("Đã lưu cài đặt Auto50"),"CLI exposes native notices without opcode logging");
+            Field liveField = HeadlessCli.class.getDeclaredField("liveMessages");
+            liveField.setAccessible(true);
+            check(liveField.getBoolean(cli), "messages command activates real-time live log mode");
+            Field queueField = HeadlessCli.class.getDeclaredField("liveMessagesQueue");
+            queueField.setAccessible(true);
+            ConcurrentLinkedQueue<?> queue = (ConcurrentLinkedQueue<?>) queueField.get(cli);
+            session.dispatchNotice("Đập đồ riêng: thử nghiệm live log");
+            check(queue.contains("Đập đồ riêng: thử nghiệm live log"), "New notice is enqueued in real-time when live mode is active");
+            handle.invoke(cli, "oms");
+            check(!liveField.getBoolean(cli), "oms command disables real-time live log mode");
+            check(queue.isEmpty(), "oms command clears pending live messages queue");
+            session.dispatchNotice("Đập đồ riêng: tin nhắn sau khi tắt");
+            check(queue.isEmpty(), "Notices are suppressed from live queue when live mode is off");
 
             // Model reaching ONLINE after a reconnect, then explicitly stopping Auto50.
             var gameField=runType.getDeclaredField("game");gameField.setAccessible(true);

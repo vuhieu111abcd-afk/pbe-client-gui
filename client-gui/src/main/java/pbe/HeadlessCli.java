@@ -32,6 +32,16 @@ public final class HeadlessCli {
     private final Map<UUID, Boolean> everOnline = new ConcurrentHashMap<>();
     private volatile long lastScreenRevision = -1;
     private volatile long lastMenuRevision = -1;
+    private volatile boolean liveMessages = false;
+    private final ConcurrentLinkedQueue<String> liveMessagesQueue = new ConcurrentLinkedQueue<>();
+
+    private void onNewNotice(AccountSession session, String text) {
+        if (!liveMessages || text == null || text.isBlank()) return;
+        if (!allSelected && session != selected) return;
+        String prefix = allSelected ? "[" + session.profile().label() + "] " : "";
+        while (liveMessagesQueue.size() > 500) liveMessagesQueue.poll();
+        liveMessagesQueue.add(prefix + text);
+    }
 
     public HeadlessCli(SessionManager manager, ProfileStore store, Path root) {
         this(manager, store, root, System.out);
@@ -45,6 +55,7 @@ public final class HeadlessCli {
         this.out = out;
         for (AccountSession s : manager.all()) {
             lastStates.put(s.profile().id(), s.state());
+            s.addNoticeListener(msg -> onNewNotice(s, msg));
         }
     }
 
@@ -143,8 +154,17 @@ public final class HeadlessCli {
     private void watchLoop() {
         while (running) {
             try {
-                Thread.sleep(250);
+                Thread.sleep(150);
                 boolean reprintPrompt = false;
+
+                // 0. Drain and print real-time live messages
+                if (liveMessages && !liveMessagesQueue.isEmpty()) {
+                    String msg;
+                    while ((msg = liveMessagesQueue.poll()) != null) {
+                        out.println(msg);
+                        reprintPrompt = true;
+                    }
+                }
 
                 // 1. Check state changes across ALL sessions (notices are shown in \status to avoid interrupting command typing)
                 for (AccountSession session : manager.all()) {
@@ -269,7 +289,8 @@ public final class HeadlessCli {
             }
             boolean broadcast=switch(cmd) {
                 case "help","h","?","acc","accounts","list","ls","select","sel","add",
-                     "del","delete","remove","exit","quit","q" -> false;
+                     "del","delete","remove","messages","msg","oms","offmessages","offmsg",
+                     "exit","quit","q" -> false;
                 case "login","logout","disconnect","disc","status","stat","st" -> args.isBlank();
                 default -> true;
             };
@@ -326,10 +347,8 @@ public final class HeadlessCli {
             case "nst" -> handleOpenNstMenu();
             case "auto50" -> handleOpenAuto50Menu();
             case "dapdo" -> handleGameCommand("dapdo");
-            case "messages" -> {
-                LegacyEngine engine=getReadyEngine();
-                if(engine!=null)engine.messages().forEach(out::println);
-            }
+            case "messages", "msg" -> handleOpenLiveMessages(args);
+            case "oms", "offmessages", "offmsg" -> handleCloseLiveMessages();
             case "tasks", "task", "auto" -> handleOpenTaskMenu();
             case "choose", "ch", "opt" -> handleChoose(args);
             case "form" -> handleShowForm();
@@ -456,7 +475,8 @@ public final class HeadlessCli {
               \\nst                    : Mở Menu NST (A.h).
               \\auto50                 : Mở Menu Auto50 trong cùng phiên PBE.
               \\dapdo                  : Lọc đồ, nâng theo giới hạn trang bị và luyện 3 viên đá.
-              \\messages               : Xem thông báo gần nhất của client đang chọn.
+              \\messages (hoặc \\msg)   : Bật theo dõi thông báo / log thời gian thực (real-time).
+              \\oms (hoặc \\offmsg)     : Tắt chế độ theo dõi log real-time.
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
               \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.
               \\choose <số> [input]    : Chọn option trong menu (hoặc gõ thẳng số 0, 1, 2...).
@@ -476,6 +496,55 @@ public final class HeadlessCli {
               layall, catall           : Lấy hết / Cất hết đồ vào rương.
             ==================================================================================
             """);
+    }
+
+    private void handleOpenLiveMessages(String args) {
+        if (args.equalsIgnoreCase("off") || args.equalsIgnoreCase("stop") || args.equalsIgnoreCase("tat") || args.equalsIgnoreCase("tắt")) {
+            handleCloseLiveMessages();
+            return;
+        }
+        liveMessages = true;
+        liveMessagesQueue.clear();
+        AccountSession cur = commandSession();
+        if (allSelected) {
+            out.println("================================================================================");
+            out.println("🟢 [LIVE LOG: BẬT] Đang phát log real-time của TẤT CẢ tài khoản.");
+            out.println("👉 Gõ 'oms' (hoặc '\\oms') để dừng xem log.");
+            out.println("================================================================================");
+            return;
+        }
+        if (cur == null) {
+            out.println("Chưa chọn tài khoản.");
+            return;
+        }
+        LegacyEngine engine = cur.legacy();
+        if (engine != null && engine.ready() && cur.state() == AccountSession.State.ONLINE) {
+            List<String> history = engine.messages();
+            if (!history.isEmpty()) {
+                int count = 25;
+                if (!args.isBlank()) {
+                    try { count = Integer.parseInt(args.trim()); } catch (NumberFormatException ignored) {}
+                }
+                out.println("--- Thông báo gần nhất ---");
+                int start = Math.max(0, history.size() - count);
+                for (int i = start; i < history.size(); i++) {
+                    out.println(history.get(i));
+                }
+            }
+        }
+        out.println("--------------------------------------------------------------------------------");
+        out.printf("🟢 [LIVE LOG: BẬT] Đang phát log real-time của [%s]. Gõ 'oms' để tắt.%n", cur.profile().label());
+        out.println("--------------------------------------------------------------------------------");
+    }
+
+    private void handleCloseLiveMessages() {
+        if (!liveMessages) {
+            out.println("ℹ️ Chế độ xem log real-time hiện đang TẮT. Gõ 'messages' để bật.");
+            return;
+        }
+        liveMessages = false;
+        liveMessagesQueue.clear();
+        out.println("🔴 [LIVE LOG: TẮT] Đã dừng xem log real-time. (Gõ 'messages' khi cần xem lại).");
     }
 
     private void handleStatus(String arg) {
@@ -788,6 +857,7 @@ public final class HeadlessCli {
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
+            s.addNoticeListener(msg -> onNewNotice(s, msg));
             if (pass.length > 0) secrets.put(p.id(), pass);
             selectSessionInternal(s);
 
