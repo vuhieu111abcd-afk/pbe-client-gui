@@ -34,6 +34,7 @@ final class GearRuntime {
     private final Map<Integer, Long> skipUpgradeTemplateId=new HashMap<>();
     private final Map<Integer, Integer> upgradeTimeouts=new HashMap<>();
     private volatile String lastPendingNotice="";
+    private long lastReviveTime;
     private volatile boolean kojinBlocked;
     private long kojinNavStartTime;
     private int toneZone=-1;
@@ -180,6 +181,22 @@ final class GearRuntime {
             ||lower.contains("cửa này vẫn chưa được mở")||lower.contains("cua nay van chua duoc mo")
             ||(returningToVillage&&!kojinBlocked&&(lower.contains("không thể chuyển map")||lower.contains("hop fail")))){
             markKojinBlocked("Bị chặn nhiệm vụ/chuyển map ("+text.trim()+")");
+        }
+        if(p!=null&&p.action==Action.UPGRADE&&!p.ack){
+            boolean isRejection=lower.contains("không đủ")||lower.contains("khong du")
+                ||lower.contains("chưa đủ")||lower.contains("chua du")
+                ||lower.contains("không thể nâng")||lower.contains("khong the nang")
+                ||lower.contains("hành trang không đủ")||lower.contains("hanh trang khong du")
+                ||lower.contains("cần thêm đá")||lower.contains("can them da");
+            if(isRejection){
+                e.notice("[Đập đồ riêng] Server từ chối nâng: "+text.trim());
+                skipUpgrade(p.item,120000);
+                if(toWear!=null){
+                    try{int slot=bagSlot(player(),toWear);if(slot>=0)service("f",slot);}catch(Throwable ignored){}
+                    toWear=null;
+                }
+                pending=null;
+            }
         }
     }
     private boolean isSkipped(Object item){
@@ -433,7 +450,21 @@ final class GearRuntime {
             if(!enabled)return false;
             if(task==null&&!isPausingAuto())return false;
             Object me=player();
-            if(me==null||(Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me))return false;
+            if(me==null)return false;
+            boolean dead=(Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me);
+            if(dead||number(me,"aL","q")<=0){
+                if(isPausingAuto()){
+                    long now=System.currentTimeMillis();
+                    if(now-lastReviveTime>=3000){
+                        lastReviveTime=now;
+                        e.notice("Đập đồ riêng: nhân vật kiệt sức trên đường đi; thực hiện hồi sinh về làng...");
+                        try{e.call(service(),"bK","y",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                        try{e.call(null,"c","a",void.class,new Class<?>[]{boolean.class},false);}catch(Throwable ignored){}
+                    }
+                    return true;
+                }
+                return false;
+            }
             if(blocked){
                 if(toWear!=null){
                     if(worn(me,toWear)){toWear=null;return false;}
@@ -1258,7 +1289,7 @@ final class GearRuntime {
             case OPEN_STONE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==12;
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
-            case UPGRADE -> cmd==21&&packet.size()>=14&&(packet.bytes()[0]==0||packet.bytes()[0]==1)&&number(p.item,"aS","f")==packet.bytes()[13];
+            case UPGRADE -> cmd==21&&packet.size()>=14&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
             case STONE -> cmd==20&&packet.size()>=10;
         };
         if(ack&&!p.ack){
@@ -1270,6 +1301,7 @@ final class GearRuntime {
                 int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);
                 int newLevel=packet.bytes()[13]&0xFF;
+                e.set(p.item,"aS","f",int.class,newLevel);
                 int yen=0;
                 try{
                     var r=packet.reader();

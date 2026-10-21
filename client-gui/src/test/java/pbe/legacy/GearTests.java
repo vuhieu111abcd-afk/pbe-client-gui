@@ -557,6 +557,19 @@ public final class GearTests {
             check(e.gear().isReturningToFarm(),"returningToFarm activated after consecutive timeouts");
             check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map 52 Khu 23 (Lệnh auto: ts)")),"Returning to farm log recorded");
 
+            // Test 18: Pausing auto with HP <= 0 triggers revival notice and handles revival without stalling
+            run(e,()->{
+                e.set(me(e),"aL","q",int.class,0);
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field retVillField=GearRuntime.class.getDeclaredField("returningToVillage");retVillField.setAccessible(true);retVillField.setBoolean(e.gear(),true);
+            });
+            tick(e);
+            check(e.messages().stream().anyMatch(m->m.contains("nhân vật kiệt sức trên đường đi; thực hiện hồi sinh")),"HP <= 0 while pausing auto triggers revival notice");
+            run(e,()->{
+                e.set(me(e),"aL","q",int.class,100);
+                e.gear().cancelReturn();
+            });
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
