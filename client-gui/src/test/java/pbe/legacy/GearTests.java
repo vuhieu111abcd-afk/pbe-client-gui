@@ -594,6 +594,46 @@ public final class GearTests {
                 e.gear().cancelReturn();
             });
 
+            // Test 19: Upgrade aborted at furnace time applies 60s cooldown, equips item, logs reason, and prevents loop
+            run(e,()->{
+                e.gear().cancelReturn();
+                Field farmMapField=GearRuntime.class.getDeclaredField("farmMap");farmMapField.setAccessible(true);farmMapField.setInt(e.gear(),52);
+                Field farmZoneField=GearRuntime.class.getDeclaredField("farmZone");farmZoneField.setAccessible(true);farmZoneField.setInt(e.gear(),23);
+                Field farmCmdField=GearRuntime.class.getDeclaredField("farmCommand");farmCmdField.setAccessible(true);farmCmdField.set(e.gear(),"ts");
+                e.set(null,"cG","a",short.class,(short)22);
+                e.set(null,"cG","b",byte.class,(byte)1);
+                e.set(me(e),"aL","X",int.class,20000);
+                e.set(null,"A","a",e.type("c"),make(e,"v"));
+                Object[] b19=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                Object[] worn=(Object[])e.field(me(e),"aL","c",e.type("[LaS;"));
+                Arrays.fill(b19,null);
+                Arrays.fill(worn,null);
+                worn[0]=item(e,128,0,0,100);goodArmor(e,worn[0]);e.set(worn[0],"aS","f",int.class,4);e.set(worn[0],"aS","k",int.class,5);
+                for(int i=0;i<2;i++)b19[i]=item(e,0,26,i,5);
+                e.gear().configure(true,10000);
+            });
+            // Initial unequip
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==15),"Upgrade initiates with unequip");
+            receive(e,Protocol.packet(15,o->{o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);o.writeByte(0);o.writeByte(2);o.writeShort(0);}));
+            tick(e);
+            // Server responds with menu 10
+            receive(e,Protocol.packet(30,o->o.writeByte(10)));
+            // Now remove the stones from bag so upgrade(me, item) cannot find stones
+            run(e,()->{
+                Object[] b19=(Object[])e.field(me(e),"aL","a",e.type("[LaS;"));
+                b19[0]=null;b19[1]=null;
+            });
+            sent.clear();tick(e);
+            check(sent.stream().anyMatch(p->p.command()==11&&p.bytes()[0]==2),"Aborted upgrade immediately requests re-equip");
+            check(e.messages().stream().anyMatch(m->m.contains("[Đập đồ riêng] Không thể gửi nâng cấp")&&m.contains("Mặc lại trang bị và tạm hoãn 60s")),"Aborted upgrade logs descriptive notice and 60s cooldown");
+            receive(e,Protocol.packet(11,o->{o.writeByte(2);o.writeByte(1);o.writeInt(100);o.writeInt(100);o.writeShort(0);o.writeShort(0);}));
+            sent.clear();tick(e);
+            tick(e);
+            // On next tick, verify item is NOT unequipped again!
+            check(sent.stream().noneMatch(p->p.command()==15),"Item with 60s cooldown is NOT unequipped again");
+            check(e.gear().isReturningToFarm(),"Returning to farm proceeds cleanly instead of infinite unequip loop");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

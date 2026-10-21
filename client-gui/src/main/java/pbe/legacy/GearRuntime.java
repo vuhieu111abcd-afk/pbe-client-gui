@@ -348,13 +348,22 @@ final class GearRuntime {
             &&(Byte)get(template(item),"aV","c",byte.class)>=10&&maxUpgrade(item)>0;
     }
     Object target(Object me)throws Exception {
-        Object best=null;Object[] worn=items(me,"c");if(worn==null)return null;
-        for(Object item:worn){
-            if(item==baitItem||!upgradeable(item)||!acceptable(item)||isUpgradeSkipped(item))continue;
-            int upgrade=number(item,"aS","f");
-            if(upgrade>=maxUpgrade(item))continue;
-            if(best==null||upgrade<number(best,"aS","f"))best=item;
-        }return best;
+        Object best=null;Object[] worn=items(me,"c");
+        if(worn!=null){
+            for(Object item:worn){
+                if(item==null||item==baitItem||!upgradeable(item)||!acceptable(item)||isUpgradeSkipped(item))continue;
+                int upgrade=number(item,"aS","f");
+                if(upgrade>=maxUpgrade(item))continue;
+                if(best==null||upgrade<number(best,"aS","f"))best=item;
+            }
+        }
+        if(toWear!=null&&!isUpgradeSkipped(toWear)&&upgradeable(toWear)&&acceptable(toWear)){
+            int upgrade=number(toWear,"aS","f");
+            if(upgrade<maxUpgrade(toWear)){
+                if(best==null||upgrade<=number(best,"aS","f"))best=toWear;
+            }
+        }
+        return best;
     }
     private int score(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_a",int.class,new Class<?>[]{e.type("aS")},item);}
     private int fee(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_b",int.class,new Class<?>[]{e.type("aS")},item);}
@@ -986,10 +995,17 @@ final class GearRuntime {
             if(item!=null&&kind(item)==26&&id(item)==id&&!listed(item)&&!reserved.contains(item))return List.of(item);
         return List.of();
     }
+    private boolean inReservedStones = false;
     private List<Object> reservedStones(Object me)throws Exception{
-        if(!baitEnabled)return List.of();
+        if(!baitEnabled||inReservedStones)return List.of();
         Object main=target(me);
-        return main!=null&&number(main,"aS","f")>=9&&canUpgrade(me,main)?stones(me,main):List.of();
+        if(main==null||number(main,"aS","f")<9)return List.of();
+        inReservedStones=true;
+        try{
+            return canUpgrade(me,main)?stones(me,main):List.of();
+        }finally{
+            inReservedStones=false;
+        }
     }
     private void baitNotice(String text){
         if(System.currentTimeMillis()-baitNoticeAt<10000)return;
@@ -1123,7 +1139,7 @@ final class GearRuntime {
             e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không mở lò");
             return;
         }
-        closeFurnace();
+        cleanupFurnaceTrays();
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
         if(upgrade){
@@ -1313,7 +1329,7 @@ final class GearRuntime {
             }
         }return true;
     }
-    private void closeFurnace(){
+    private void cleanupFurnaceTrays(){
         try{
             Object bp=e.call(null,"bP","a",e.type("bP"),new Class<?>[0]);
             if(bp!=null)e.call(bp,"bP","s",void.class,new Class<?>[0]);
@@ -1370,11 +1386,15 @@ final class GearRuntime {
             }
         }catch(Throwable ignored){}
         try{e.set(null,"bP","b",e.type("aS"),null);}catch(Throwable ignored){}
+    }
+    private void closeFurnace(){
+        cleanupFurnaceTrays();
         try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
         try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
     }
     private void upgrade(Object me,Object item)throws Exception{
         if(!atKenshintoVillage()){
+            skipUpgrade(item,60000);
             equip(me,item);
             e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, mặc lại trang bị");
             return;
@@ -1382,9 +1402,18 @@ final class GearRuntime {
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
         int bSlot=bagSlot(me,item);
-        if(bSlot<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){halt("Món đập không còn hợp lệ");return;}
+        if(bSlot<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){
+            skipUpgrade(item,60000);
+            if(bSlot>=0)equip(me,item);
+            halt("Món đập không còn hợp lệ");
+            return;
+        }
         Object[] bag=items(me,"a");
-        if(bSlot>=bag.length||bag[bSlot]==null){halt("Món đập không có trong túi");return;}
+        if(bSlot>=bag.length||bag[bSlot]==null){
+            skipUpgrade(item,60000);
+            halt("Món đập không có trong túi");
+            return;
+        }
         item=bag[bSlot];
         e.set(item,"aS","c",int.class,bSlot);
         toWear=item;
@@ -1392,19 +1421,30 @@ final class GearRuntime {
         boolean bait=item==baitItem;
         if(bait&&!baitEnabled)return;
         bSlot=bagSlot(me,item);
-        if(bSlot<0){halt("Món đập đã đổi ô trong lúc chờ nhịp");return;}
+        if(bSlot<0){
+            skipUpgrade(item,60000);
+            halt("Món đập đã đổi ô trong lúc chờ nhịp");
+            return;
+        }
         item=bag[bSlot];
         e.set(item,"aS","c",int.class,bSlot);
         Object main=bait?target(me):item;
         List<Object> chosen=bait?baitStone(me,main):stones(me,item);
         if(chosen.isEmpty()||!bait&&!canUpgrade(me,item)){
-            if(!bait)equip(me,item);else baitNotice("tài nguyên đã đổi trong lúc chờ, bỏ lượt mồi");return;
+            if(!bait){
+                skipUpgrade(item,60000);
+                e.notice("[Đập đồ riêng] Không thể gửi nâng cấp "+itemName(item)+" (đá hợp lệ="+chosen.size()+", canUpgrade="+canUpgrade(me,item)+") · Mặc lại trang bị và tạm hoãn 60s để tránh lặp tháo/mặc");
+                equip(me,item);
+            }else baitNotice("tài nguyên đã đổi trong lúc chờ, bỏ lượt mồi");
+            return;
         }
         Set<Integer> usedSlots=new HashSet<>();
         usedSlots.add(bSlot);
         for(Object st:chosen){
             int stSlot=bagSlot(me,st);
             if(stSlot<0||usedSlots.contains(stSlot)){
+                skipUpgrade(item,60000);
+                equip(me,item);
                 halt("Lỗi slot đá trùng lặp hoặc không nằm trong túi");
                 return;
             }
@@ -1412,11 +1452,19 @@ final class GearRuntime {
             e.set(st,"aS","c",int.class,stSlot);
         }
         boolean track=baitEnabled&&(bait||seeds.size()>0);
-        if(track&&seeds.size()>=512){halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");return;}
+        if(track&&seeds.size()>=512){
+            skipUpgrade(item,60000);
+            equip(me,item);
+            halt("Đã đạt giới hạn 512 kết quả của chuỗi mồi");
+            return;
+        }
         int chance=percent(item,chosen);
         // Re-check the actual material selection at send time, after unequip and waiting.
         if(!bait&&baitEnabled&&number(item,"aS","f")>=9&&(seeds.prediction()<0||seeds.prediction()>=chance)){
-            equip(me,item);return;
+            skipUpgrade(item,30000);
+            e.notice("[Đập đồ riêng] Chưa khớp seed đập món chính "+itemName(item)+" (dự đoán="+seeds.prediction()+", tỷ lệ="+chance+"%) · Mặc lại đồ và chờ lượt mồi tiếp theo");
+            equip(me,item);
+            return;
         }
         int curUpgrade=number(item,"aS","f");
         int nextUpgrade=curUpgrade+1;
