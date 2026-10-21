@@ -307,6 +307,30 @@ public final class GearTests {
             sinceUp.setLong(pendingUp,System.currentTimeMillis()-20000);
             tick(e);
             check(!blockedField.getBoolean(e.gear()),"Upgrade timeout does not halt gear runtime");
+
+            // Test 5b: 3 consecutive upgrade timeouts trigger gearReconnect callback to clear ghost stones
+            java.util.concurrent.atomic.AtomicInteger reconnectCalls=new java.util.concurrent.atomic.AtomicInteger();
+            e.gearReconnect(reconnectCalls::incrementAndGet);
+            // 2nd timeout
+            set(e.gear(),"pending",pendingCtor.newInstance(upAction,upgradeItem,0));
+            pendingUp=field(e.gear(),"pending");
+            sinceUp=pendingUp.getClass().getDeclaredField("since");sinceUp.setAccessible(true);
+            sinceUp.setLong(pendingUp,System.currentTimeMillis()-20000);
+            tick(e);
+            check(reconnectCalls.get()==0,"2nd upgrade timeout does not yet trigger gear reconnect");
+            // 3rd timeout
+            set(e.gear(),"pending",pendingCtor.newInstance(upAction,upgradeItem,0));
+            pendingUp=field(e.gear(),"pending");
+            sinceUp=pendingUp.getClass().getDeclaredField("since");sinceUp.setAccessible(true);
+            sinceUp.setLong(pendingUp,System.currentTimeMillis()-20000);
+            tick(e);
+            check(reconnectCalls.get()==1,"3rd consecutive upgrade timeout triggers automatic gear reconnect to clear ghost items");
+
+            // Test 5c: closeFurnace clears furnace trays and bP.a
+            var closeMethod=GearRuntime.class.getDeclaredMethod("closeFurnace");
+            closeMethod.setAccessible(true);
+            closeMethod.invoke(e.gear());
+            check(e.field(null,"bP","a",e.type("aS"))==null,"closeFurnace nulls bP.a");
             // Test 6: Free space > 5 at monster map stays at farming map and does not return to village or combine stones
             run(e,()->{
                 e.set(null,"cG","a",short.class,(short)52);

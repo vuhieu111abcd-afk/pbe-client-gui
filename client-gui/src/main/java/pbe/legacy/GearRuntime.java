@@ -33,6 +33,7 @@ final class GearRuntime {
     private final Map<Object, Long> skipUntil=new IdentityHashMap<>();
     private final Map<Integer, Long> skipUpgradeTemplateId=new HashMap<>();
     private final Map<Integer, Integer> upgradeTimeouts=new HashMap<>();
+    private int consecutiveUpgradeTimeouts;
     private volatile String lastPendingNotice="";
     private long lastReviveTime;
     private volatile boolean kojinBlocked;
@@ -607,6 +608,7 @@ final class GearRuntime {
         blocked=true;
         pending=null;
         cancelReturn();
+        closeFurnace();
         e.notice("Đập đồ riêng đã tạm dừng: "+reason+".");
         try{
             Object me=player();
@@ -1121,6 +1123,7 @@ final class GearRuntime {
             e.notice("Đập đồ riêng: chưa ở làng có Kenshinto, không mở lò");
             return;
         }
+        closeFurnace();
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
         if(upgrade){
@@ -1153,6 +1156,7 @@ final class GearRuntime {
                         return false;
                     }
                     case OPEN_UPGRADE -> {
+                        closeFurnace();
                         int slot=bagSlot(me,p.item);
                         if(slot<0)slot=p.slot;
                         String itemDesc=itemName(p.item);
@@ -1174,11 +1178,13 @@ final class GearRuntime {
                         return false;
                     }
                     case OPEN_STONE -> {
+                        closeFurnace();
                         pending=null;
                         e.notice("Đập đồ riêng: mở lò luyện đá chưa có phản hồi · thử lại sau");
                         return false;
                     }
                     case OPEN_SPLIT -> {
+                        closeFurnace();
                         pending=null;
                         e.notice("Đập đồ riêng: mở lò tách trang bị chưa có phản hồi · thử lại sau");
                         return false;
@@ -1212,6 +1218,7 @@ final class GearRuntime {
                     }
                     case UPGRADE -> {
                         if(elapsed<15000)return true;
+                        closeFurnace();
                         int slot=bagSlot(me,p.item);
                         if(slot<0)slot=p.slot;
                         String itemDesc=itemName(p.item);
@@ -1238,11 +1245,24 @@ final class GearRuntime {
                             toWear=null;
                         }
                         pending=null;
+                        consecutiveUpgradeTimeouts++;
+                        if(consecutiveUpgradeTimeouts>=3){
+                            consecutiveUpgradeTimeouts=0;
+                            e.notice("[Đập đồ riêng] Phát hiện túi đồ lệch đồng bộ / đá ảo (3 lần timeout liên tiếp) -> Tự động kết nối lại để đồng bộ túi đồ từ server!");
+                            e.requestGearReconnect();
+                        }
                         return false;
                     }
                     case STONE -> {
+                        closeFurnace();
                         pending=null;
                         e.notice("Đập đồ riêng: chưa nhận phản hồi luyện đá · bỏ qua và tiếp tục auto");
+                        consecutiveUpgradeTimeouts++;
+                        if(consecutiveUpgradeTimeouts>=3){
+                            consecutiveUpgradeTimeouts=0;
+                            e.notice("[Đập đồ riêng] Phát hiện túi đồ lệch đồng bộ / đá ảo (3 lần timeout liên tiếp) -> Tự động kết nối lại để đồng bộ túi đồ từ server!");
+                            e.requestGearReconnect();
+                        }
                         return false;
                     }
                     default -> {
@@ -1282,16 +1302,76 @@ final class GearRuntime {
             case OPEN_UPGRADE -> upgrade(me,p.item);
             case OPEN_STONE -> combine(me,p.slot);
             case OPEN_SPLIT -> split(me,p.item);
-            case SPLIT -> {e.set(null,"bP","b",e.type("aS"),null);splitDeadline=0;}
+            case SPLIT -> {closeFurnace();splitDeadline=0;}
             case UPGRADE -> {
-                e.set(null,"bP","a",e.type("aS"),null);
+                closeFurnace();
                 if(p.item==baitItem){if(number(p.item,"aS","f")>0)openSplit(me);}
                 else equip(me,p.item);
             }
             case STONE -> {
-                // Bag reconciliation is performed on receipt, also when the user has stopped auto.
+                closeFurnace();
             }
         }return true;
+    }
+    private void closeFurnace(){
+        try{
+            Object bp=e.call(null,"bP","a",e.type("bP"),new Class<?>[0]);
+            if(bp!=null)e.call(bp,"bP","s",void.class,new Class<?>[0]);
+        }catch(Throwable ignored){}
+        Object[] bag=null;
+        try{
+            Object p=player();
+            if(p!=null)bag=items(p,"a");
+        }catch(Throwable ignored){}
+        try{
+            Object[] yTray=(Object[])get(null,"bP","y",e.type("[LaS;"));
+            if(yTray!=null){
+                for(int i=0;i<yTray.length;i++){
+                    if(yTray[i]!=null){
+                        try{
+                            int slot=number(yTray[i],"aS","c");
+                            if(slot>=0&&bag!=null&&slot<bag.length&&bag[slot]==null){
+                                bag[slot]=yTray[i];
+                            }
+                        }catch(Throwable ignored){}
+                        yTray[i]=null;
+                    }
+                }
+                e.set(null,"bP","y",yTray.getClass(),yTray);
+            }
+        }catch(Throwable ignored){}
+        try{
+            Object[] zTray=(Object[])get(null,"bP","z",e.type("[LaS;"));
+            if(zTray!=null){
+                for(int i=0;i<zTray.length;i++){
+                    if(zTray[i]!=null){
+                        try{
+                            int slot=number(zTray[i],"aS","c");
+                            if(slot>=0&&bag!=null&&slot<bag.length&&bag[slot]==null){
+                                bag[slot]=zTray[i];
+                            }
+                        }catch(Throwable ignored){}
+                        zTray[i]=null;
+                    }
+                }
+                e.set(null,"bP","z",zTray.getClass(),zTray);
+            }
+        }catch(Throwable ignored){}
+        try{
+            Object mainItem=get(null,"bP","a",e.type("aS"));
+            if(mainItem!=null){
+                try{
+                    int slot=number(mainItem,"aS","c");
+                    if(slot>=0&&bag!=null&&slot<bag.length&&bag[slot]==null){
+                        bag[slot]=mainItem;
+                    }
+                }catch(Throwable ignored){}
+                e.set(null,"bP","a",e.type("aS"),null);
+            }
+        }catch(Throwable ignored){}
+        try{e.set(null,"bP","b",e.type("aS"),null);}catch(Throwable ignored){}
+        try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+        try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
     }
     private void upgrade(Object me,Object item)throws Exception{
         if(!atKenshintoVillage()){
@@ -1442,6 +1522,7 @@ final class GearRuntime {
             for(Object item:p.consumed)if(bagSlot(player(),item)<0){halt("Đá đã đổi ô khi nhận kết quả");return;}
             for(Object item:p.consumed)bag[number(item,"aS","c")]=null;
             if(p.action==Action.UPGRADE){
+                consecutiveUpgradeTimeouts=0;
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
                 int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);
@@ -1457,15 +1538,22 @@ final class GearRuntime {
                 }catch(Exception ignored){}
                 if(yen==0)try{yen=number(player(),"aL","X");}catch(Exception ignored){}
                 e.notice("[Đập đồ riêng] Server phản hồi nâng cấp "+itemName(p.item)+": "+(success?"THÀNH CÔNG":"THẤT BẠI")+" -> Cấp hiện tại: +"+newLevel+" (Yên còn: "+yen+")");
+                closeFurnace();
             }
             if(p.action==Action.STONE){
-                Object[] tray=(Object[])get(null,"bP","y",e.type("[LaS;"));Object result=tray[0];
+                consecutiveUpgradeTimeouts=0;
+                Object[] tray=(Object[])get(null,"bP","y",e.type("[LaS;"));Object result=(tray!=null&&tray.length>0)?tray[0]:null;
                 if(result==null){halt("Không có kết quả luyện đá");return;}
                 int slot=number(result,"aS","c");
                 if(slot<0||slot>=bag.length||bag[slot]!=null&&bag[slot]!=result){halt("Ô nhận đá đã đổi");return;}
-                bag[slot]=result;tray[0]=null;
+                bag[slot]=result;
+                if(tray!=null){
+                    for(int i=0;i<tray.length;i++)tray[i]=null;
+                    try{e.set(null,"bP","y",tray.getClass(),tray);}catch(Exception ignored){}
+                }
                 boolean success=(packet.bytes()[0]==1);
                 e.notice("[Đập đồ riêng] Server phản hồi luyện đá: "+(success?"THÀNH CÔNG":"THẤT BẠI"));
+                closeFurnace();
             }
             if(p.action==Action.DROP){
                 var input=packet.reader();input.readByte();int groundId=input.readUnsignedShort();
