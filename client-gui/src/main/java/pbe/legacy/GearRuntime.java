@@ -799,7 +799,7 @@ final class GearRuntime {
                 return true;
             }
             long now=System.currentTimeMillis();
-            if(now-mapArrivalTime<9000){
+            if(now-mapArrivalTime<12000){
                 returning=true;
                 return true;
             }
@@ -841,7 +841,7 @@ final class GearRuntime {
                 return true;
             }
             long now=System.currentTimeMillis();
-            if(now-mapArrivalTime<9000){
+            if(now-mapArrivalTime<12000){
                 returning=true;
                 return true;
             }
@@ -1549,7 +1549,7 @@ final class GearRuntime {
         if(cmd==40){
             e.notice("[Đập đồ riêng] Server gửi menu NPC (opcode 40) khi đang chờ "+p.action);
         }
-        if(p.action==Action.UPGRADE&&cmd!=21&&cmd!=30&&cmd!=40&&cmd!=-26){
+        if(p.action==Action.UPGRADE&&cmd!=21&&cmd!=30&&cmd!=40&&cmd!=-26&&cmd!=52){
             e.notice("[Đập đồ riêng] Server gửi packet opcode "+cmd+" (size="+packet.size()+") khi đang chờ UPGRADE");
         }
         boolean ack=switch(p.action){

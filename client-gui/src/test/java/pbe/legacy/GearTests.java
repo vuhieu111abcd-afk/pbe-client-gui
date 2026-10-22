@@ -402,7 +402,7 @@ public final class GearTests {
             receive(e,Protocol.packet(30,o->o.writeByte(12)));sent.clear();tick(e);
             check(sent.stream().anyMatch(p->p.command()==20),"Combines stones at Kenshinto");
 
-            // Test 10: Zone switching retries max 3 times with 9s map entry delay, then stays in current zone
+            // Test 10: Zone switching retries max 3 times with 12s map entry delay, then stays in current zone
             run(e,()->{
                 Field pendField=GearRuntime.class.getDeclaredField("pending");pendField.setAccessible(true);pendField.set(e.gear(),null);
                 e.gear().resetKojinBlocked();
@@ -411,9 +411,9 @@ public final class GearTests {
                 e.set(null,"cG","b",byte.class,(byte)5); // Currently in zone 5, target is 20
                 Field retVill=GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(),true);
                 Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),10);
-                // Simulate arrived at map 10 seconds ago (over 9s cooldown)
+                // Simulate arrived at map 13 seconds ago (over 12s cooldown)
                 Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);
-                mapArrField.setLong(e.gear(),System.currentTimeMillis()-10000);
+                mapArrField.setLong(e.gear(),System.currentTimeMillis()-13000);
             });
             tick(e);
             check(e.gear().getZoneTries()==1,"First zone switch attempt recorded");
@@ -459,7 +459,7 @@ public final class GearTests {
                 e.set(null,"cG","b",byte.class,(byte)20); // Arrived at Map 52 Zone 20
                 Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),52);
                 Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);
-                mapArrField.setLong(e.gear(),System.currentTimeMillis()-10000);
+                mapArrField.setLong(e.gear(),System.currentTimeMillis()-13000);
             });
             tick(e);
             check(!e.gear().isReturningToFarm(),"Returning to farm finishes upon reaching destination map & zone");
