@@ -292,7 +292,7 @@ public final class AccountSession implements AutoCloseable {
         } else if(shouldReconnect&&c.legacy!=null&&!c.legacy.auto50Running()){
             String task=c.legacy.autoTaskCommand();
             if(!task.isEmpty())resumeTaskCommand=task;
-            else if(c.legacy.ready()&&!c.legacy.isResuming()&&!c.legacy.autoTaskRunning())resumeTaskCommand="";
+            else if(c.legacy.ready()&&!c.legacy.isResuming()&&!c.legacy.autoTaskRunning()&&(c.legacy.gear()==null||!c.legacy.gear().isPausingAuto()))resumeTaskCommand="";
             if(c.legacy.isResumeComplete()){
                 resumePkNegative=c.legacy.pkNegativeResumePending();
             } else {
@@ -301,7 +301,7 @@ public final class AccountSession implements AutoCloseable {
             if(resumeTaskCommand.isEmpty())resumePkNegative=false;
         }
         if(shouldReconnect&&!resumeAuto50)captureResumeLocation(c);
-        if(resumeTaskCommand.isEmpty()&&!resumeAuto50){resumeMapId=-1;resumeZone=-1;}
+        if(resumeTaskCommand.isEmpty()&&!resumeAuto50&&(c.legacy==null||c.legacy.gear()==null||!c.legacy.gear().isPausingAuto())){resumeMapId=-1;resumeZone=-1;}
         if((resumeAuto50||!resumeTaskCommand.isEmpty())&&!c.game.name.isEmpty())auto50Character=c.game.name;
         stopRun(c);
         boolean sameIdentity = profile.username().equals(c.profile.username()) && profile.host().equals(c.profile.host())
@@ -352,6 +352,7 @@ public final class AccountSession implements AutoCloseable {
         lastGearReconnect=now;
         String task=c.legacy.autoTaskCommand();
         if(!task.isEmpty())resumeTaskCommand=task;
+        else if(c.legacy.gear()!=null&&!c.legacy.gear().farmCommand().isEmpty())resumeTaskCommand=c.legacy.gear().farmCommand();
         captureResumeLocation(c);
         if(!c.game.name.isEmpty())auto50Character=c.game.name;
         log.event(c.generation,"Đập đồ riêng: kết nối lại để đồng bộ túi đồ");
@@ -390,6 +391,10 @@ public final class AccountSession implements AutoCloseable {
     private void captureResumeLocation(Run c) {
         if(c.legacy==null||resumeAuto50)return;
         int mapId=c.legacy.resumeMapId(),zone=c.legacy.resumeZone();
+        if((mapId<0||c.legacy.isVillage(mapId))&&c.legacy.gear()!=null&&c.legacy.gear().farmMap()>=0&&!c.legacy.isVillage(c.legacy.gear().farmMap())){
+            mapId=c.legacy.gear().farmMap();
+            zone=c.legacy.gear().farmZone();
+        }
         if(mapId>=0&&zone>=0&&!c.legacy.isVillage(mapId)){resumeMapId=mapId;resumeZone=zone;}
     }
 

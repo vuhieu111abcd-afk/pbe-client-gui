@@ -634,6 +634,69 @@ public final class GearTests {
             check(sent.stream().noneMatch(p->p.command()==15),"Item with 60s cooldown is NOT unequipped again");
             check(e.gear().isReturningToFarm(),"Returning to farm proceeds cleanly instead of infinite unequip loop");
 
+            // Test 19: Opcode 42 container types (3 for bag, 5 for body), 1.5s timeout with 300s skip, and return-to-farm preservation
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.set(null, "cG", "a", short.class, (short) 10);
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                Object[] b19a = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object[] worn = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(b19a, null);
+                Arrays.fill(worn, null);
+                Object bagItem = item(e, 169, 0, 5, 100);
+                e.set(bagItem, "aS", "c", boolean.class, false);
+                b19a[5] = bagItem;
+                e.gear().configure(true, 10000);
+            });
+            sent.clear(); tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes().length >= 2 && p.bytes()[0] == 3 && p.bytes()[1] == 5),
+                "Bag item info query sends opcode 42 with type=3 and slot=5");
+
+            // Advance pending.since to trigger 1.5s timeout
+            run(e, () -> {
+                Object pending = field(e.gear(), "pending");
+                set(pending, "since", System.currentTimeMillis() - 2000);
+            });
+            tick(e);
+            check(field(e.gear(), "pending") == null, "Pending is cleared after 1.5s timeout");
+            check(e.messages().stream().anyMatch(m -> m.contains("chưa nhận phản hồi kiểm tra đồ · bỏ qua tạm thời")),
+                "Timeout notice recorded");
+
+            // On next tick, verify item is skipped and NOT queried again
+            sent.clear(); tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 42), "Skipped item is NOT queried again on next tick");
+
+            // Now test equipped body item info query with type 5
+            run(e, () -> {
+                e.gear().cancelReturn();
+                Object[] b19b = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object[] worn = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(b19b, null);
+                Arrays.fill(worn, null);
+                Object bodyItem = item(e, 170, 2, 0, 100);
+                e.set(bodyItem, "aS", "c", boolean.class, false);
+                worn[2] = bodyItem;
+                e.gear().configure(true, 10000);
+            });
+            sent.clear(); tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes().length >= 2 && p.bytes()[0] == 5 && p.bytes()[1] == 2),
+                "Equipped item info query sends opcode 42 with type=5 and slot=2");
+
+            // Test immediate return to farm map when idle in village without village work
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.resumeLocation(52, 23);
+                e.resumeAutoTask("ts");
+                Object[] b19c = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object[] worn = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(b19c, null);
+                Arrays.fill(worn, null);
+                e.gear().configure(true, 10000);
+            });
+            sent.clear(); tick(e);
+            check(e.gear().isReturningToFarm(), "Idle in village with farm destination immediately initiates returningToFarm");
+            check(e.gear().farmMap() == 52 && e.gear().farmZone() == 23, "Farm destination map 52 zone 23 preserved");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

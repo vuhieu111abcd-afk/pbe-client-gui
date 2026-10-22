@@ -238,7 +238,7 @@ public final class LegacyEngine implements AutoCloseable {
         try{if(gear!=null&&!gear.allowPacket(Protocol.packet(11,out->out.writeByte(slot))))throw new IllegalStateException("Đồ mồi đang được bảo vệ");}
         catch(RuntimeException ex){throw ex;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được đồ mồi",ex);}
     }
-    GearRuntime gear(){return gear;}
+    public GearRuntime gear(){return gear;}
     PkNegativeRuntime pkNegative(){return pkNegative;}
     public boolean auto50Running(){return auto50!=null&&auto50.running();}
     public boolean auto50ResumePending(){return resumeAuto50;}
@@ -249,12 +249,13 @@ public final class LegacyEngine implements AutoCloseable {
     void scheduledDisconnect(){Runnable callback=scheduledReconnect;if(callback!=null)callback.run();}
     public boolean isVillage(int map){
         if(map<0)return false;
+        if(map==10||map==17||map==22||map==32||map==38||map==43||map==48
+            ||map==1||map==27||map==72||map==24||map==31)return true;
         try{
             return (Boolean)call(null,"cG","a",boolean.class,new Class<?>[]{int.class},map)
                 ||(Boolean)call(null,"cG","c",boolean.class,new Class<?>[]{int.class},map);
         }catch(Exception e){
-            return map==22||map==1||map==27||map==32||map==38||map==43||map==48
-                ||map==10||map==17||map==24||map==31;
+            return false;
         }
     }
     public String autoTaskCommand(){
@@ -268,6 +269,14 @@ public final class LegacyEngine implements AutoCloseable {
                     resumeTaskCommand=monster<0?(group?"tsn":"ts"):(group?"tsnx ":"tsx ")+monster;
                 }
                 captureFarmingLocation(task);
+            } else if(gear!=null&&gear.isPausingAuto()){
+                if(gear.farmMap()>=0&&!isVillage(gear.farmMap())){
+                    resumeMapId=gear.farmMap();
+                    resumeZone=gear.farmZone()>=0?gear.farmZone():20;
+                }
+                if(!gear.farmCommand().isEmpty()){
+                    resumeTaskCommand=gear.farmCommand();
+                }
             }
         } catch(Exception ignored) { /* Keep the previously captured command during login/teardown. */ }
         return resumeTaskCommand;
@@ -350,8 +359,18 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
-    public int resumeMapId(){return resumeMapId;}
-    public int resumeZone(){return resumeZone;}
+    public int resumeMapId(){
+        if((resumeMapId<0||isVillage(resumeMapId))&&gear!=null&&gear.farmMap()>=0&&!isVillage(gear.farmMap())){
+            return gear.farmMap();
+        }
+        return resumeMapId;
+    }
+    public int resumeZone(){
+        if(resumeZone<0&&gear!=null&&gear.farmZone()>=0){
+            return gear.farmZone();
+        }
+        return resumeZone;
+    }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}}
     void sendAuto50(Protocol.Packet packet){if(!closed){
@@ -548,6 +567,11 @@ public final class LegacyEngine implements AutoCloseable {
                         resumeAuto50=false;
                         resumeComplete=true;
                     }).get(10,TimeUnit.SECONDS);
+                    return;
+                }
+                if(gear!=null&&gear.isPausingAuto()){
+                    notice("Đang tạm hoãn bật lại tác vụ auto để hoàn tất xử lý trang bị tại làng...");
+                    resumeComplete=true;
                     return;
                 }
                 if(resumeMapId>=0&&resumeZone>=0){
