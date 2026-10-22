@@ -45,6 +45,7 @@ public final class GearRuntime {
     private String farmCommand="";
     private boolean returningToVillage;
     private boolean returningToFarm;
+    private boolean inVillageMaintenance;
 
     private long lastMapNavTime;
     private long mapArrivalTime;
@@ -101,7 +102,7 @@ public final class GearRuntime {
         boolean hasFarm=hasFarmDestination();
         boolean inVillage=false;
         try{inVillage=village();}catch(Throwable ignored){}
-        boolean pausing=returningToVillage||returningToFarm||(inVillage&&hasFarm);
+        boolean pausing=returningToVillage||returningToFarm||(inVillage&&(hasFarm||inVillageMaintenance));
         if(pausing&&!e.closed)ensurePauseTicker();
         return pausing;
     }
@@ -110,6 +111,7 @@ public final class GearRuntime {
         returning=false;
         returningToVillage=false;
         returningToFarm=false;
+        inVillageMaintenance=false;
         farmMap=-1;
         farmZone=-1;
         farmCommand="";
@@ -361,12 +363,17 @@ public final class GearRuntime {
         if(item==baitItem||isSkipped(item))return Verdict.KEEP;
         int type=kind(item);
         if(listed(item)||number(item,"aS","f")>0)return Verdict.KEEP;
-        if(type<0||type>9&&(type<29||type>32))return Verdict.KEEP;
+        if(type<0||type>9){
+            if(type>=29&&type<=32){
+                int price=number(item,"aS","j");
+                return price>0?Verdict.KEEP:Verdict.SELL;
+            }
+            return Verdict.KEEP;
+        }
         // Do not trust the legacy cached keep flag: a Wanted ID alone is not acceptance.
         if(!flag(item,"aS","c"))return Verdict.INFO;
         if(option(item,85))return Verdict.KEEP;
         int price=number(item,"aS","j");
-        if(type>=29)return price>0?Verdict.KEEP:Verdict.SELL;
         if(price==5&&id(item)<=780)return flag(item,"aS","a")?Verdict.SELL:Verdict.DROP;
         boolean good=category(item,2)>0;
         if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
@@ -726,6 +733,8 @@ public final class GearRuntime {
             }
         }
         final int finalType=type,finalSlot=slot;
+        String desc=itemName(item)+" (ID: "+id(item)+", Slot: "+slot+", Vị trí: "+(type==3?"Túi":"Người")+")";
+        e.notice("[Đập đồ riêng] Gửi kiểm tra chỉ số: "+desc);
         request(Action.INFO,item,slot,()->e.call(service(),"bK","c",void.class,new Class<?>[]{int.class,int.class},finalType,finalSlot));
     }
     private void info(Object item)throws Exception{info(player(),item);}
@@ -825,10 +834,13 @@ public final class GearRuntime {
                 if(cmd!=null&&!cmd.isEmpty())farmCommand=cmd;
                 else if(!e.resumeTaskCommand().isEmpty())farmCommand=e.resumeTaskCommand();
                 else if(farmCommand.isEmpty())farmCommand="ts";
+                e.resumeLocation(farmMap,farmZone);
+                e.resumeAutoTask(farmCommand);
             }
             if(free(me)>5||!needVillage){
                 returning=false;
                 returningToVillage=false;
+                inVillageMaintenance=false;
                 kojinNavStartTime=0;
                 resetZoneSwitch();
                 if(free(me)>2){
@@ -846,9 +858,15 @@ public final class GearRuntime {
                 }
                 return false;
             }
+            farmMap=map;
+            farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+            e.resumeLocation(farmMap,farmZone);
+            if(farmCommand.isEmpty())farmCommand=!e.resumeTaskCommand().isEmpty()?e.resumeTaskCommand():"ts";
+            e.resumeAutoTask(farmCommand);
             e.notice("Đập đồ riêng: hành trang còn "+free(me)+" ô trống (<= 5); tạm dừng tàn sát tại bãi map "+farmMap+" khu "+farmZone+" để về làng xử lý");
             returning=true;
             returningToVillage=true;
+            inVillageMaintenance=true;
             if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
             resetZoneSwitch();
             lastMapNavTime=0;
@@ -996,41 +1014,66 @@ public final class GearRuntime {
                     targetFarmMap=e.resumeMapId();
                     targetFarmZone=e.resumeZone();
                 }
+                String cmd=farmCommand;
+                if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
+                if(cmd==null||cmd.isEmpty())cmd="ts";
                 if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)){
                     returningToFarm=true;
+                    inVillageMaintenance=false;
                     farmMap=targetFarmMap;
                     farmZone=targetFarmZone>=0?targetFarmZone:(e.resumeZone()>=0?e.resumeZone():20);
                     resetZoneSwitch();
                     try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
-                    String cmd=farmCommand;
-                    if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
-                    if(cmd==null||cmd.isEmpty())cmd="ts";
                     e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map "+farmMap+" Khu "+farmZone+" (Lệnh auto: "+cmd+")");
                     return true;
+                } else {
+                    returningToVillage=false;
+                    returningToFarm=false;
+                    inVillageMaintenance=false;
+                    returning=false;
+                    resetZoneSwitch();
+                    try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                    try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                    e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
+                    try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+                    return false;
                 }
             }
         }
 
         if(isTown&&!returningToVillage&&!returningToFarm&&!needVillage&&toWear==null){
+            if(task!=null)return false; // Native auto is already running and navigating
             int targetFarmMap=farmMap;
             int targetFarmZone=farmZone;
             if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
                 targetFarmMap=e.resumeMapId();
                 targetFarmZone=e.resumeZone();
             }
+            String cmd=farmCommand;
+            if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
+            if(cmd==null||cmd.isEmpty())cmd="ts";
             if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)){
                 returningToFarm=true;
+                inVillageMaintenance=false;
                 farmMap=targetFarmMap;
                 farmZone=targetFarmZone>=0?targetFarmZone:(e.resumeZone()>=0?e.resumeZone():20);
                 resetZoneSwitch();
                 try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                 try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
-                String cmd=farmCommand;
-                if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
-                if(cmd==null||cmd.isEmpty())cmd="ts";
                 e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map "+farmMap+" Khu "+farmZone+" (Lệnh auto: "+cmd+")");
                 return true;
+            } else {
+                returningToVillage=false;
+                returningToFarm=false;
+                inVillageMaintenance=false;
+                returning=false;
+                resetZoneSwitch();
+                try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
+                try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+                return false;
             }
         }
 
@@ -1255,6 +1298,7 @@ public final class GearRuntime {
                 switch(p.action){
                     case INFO -> {
                         skipItem(p.item,300000);pending=null;
+                        e.notice("[Đập đồ riêng] Server không phản hồi kiểm tra đồ "+itemName(p.item)+" (slot "+p.slot+") · bỏ qua tạm thời 5 phút để tiếp tục auto");
                         e.notice("Đập đồ riêng: chưa nhận phản hồi kiểm tra đồ · bỏ qua tạm thời");
                         return false;
                     }
@@ -1389,7 +1433,23 @@ public final class GearRuntime {
         }
         pending=null;
         switch(p.action){
-            case INFO -> {if(!flag(p.item,"aS","c")){skipItem(p.item,300000);e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");}}
+            case INFO -> {
+                boolean hasOptions=flag(p.item,"aS","c");
+                if(!hasOptions){
+                    try{
+                        Object[] bag=items(me,"a");
+                        if(p.slot>=0&&p.slot<bag.length&&bag[p.slot]!=null){
+                            hasOptions=flag(bag[p.slot],"aS","c");
+                        }
+                    }catch(Throwable ignored){}
+                }
+                if(hasOptions){
+                    e.notice("[Đập đồ riêng] Đã cập nhật chỉ số cho "+itemName(p.item));
+                } else {
+                    skipItem(p.item,300000);
+                    e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");
+                }
+            }
             case DROP,SELL -> {if(bagSlot(me,p.item)>=0){skipItem(p.item,30000);e.notice("Đập đồ riêng: túi đồ chưa xác nhận xóa vật phẩm");}}
             case UNEQUIP -> {
                 int bSlot=bagSlot(me,p.item);
@@ -1649,8 +1709,11 @@ public final class GearRuntime {
         if(p.action==Action.UPGRADE&&cmd!=21&&cmd!=30&&cmd!=40&&cmd!=-26&&cmd!=52){
             e.notice("[Đập đồ riêng] Server gửi packet opcode "+cmd+" (size="+packet.size()+") khi đang chờ UPGRADE");
         }
+        if(cmd==42){
+            e.notice("[Đập đồ riêng] Nhận phản hồi chỉ số trang bị (opcode 42, size="+packet.size()+")");
+        }
         boolean ack=switch(p.action){
-            case INFO -> cmd==42&&flag(p.item,"aS","c");
+            case INFO -> cmd==42;
             case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&bagSlot(player(),p.item)<0;
             case SELL -> cmd==14&&bagSlot(player(),p.item)<0;
             case UNEQUIP -> cmd==15&&bagSlot(player(),p.item)>=0;

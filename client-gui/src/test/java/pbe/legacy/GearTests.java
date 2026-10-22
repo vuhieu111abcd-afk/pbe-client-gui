@@ -697,6 +697,58 @@ public final class GearTests {
             check(e.gear().isReturningToFarm(), "Idle in village with farm destination immediately initiates returningToFarm");
             check(e.gear().farmMap() == 52 && e.gear().farmZone() == 23, "Farm destination map 52 zone 23 preserved");
 
+            // Test 20: Type 29-32 items bypass opcode 42 INFO, opcode 42 ack, and fallback auto command when map is unknown
+            run(e, () -> {
+                Object gem = item(e, 900, 29, 0, 100);
+                e.set(gem, "aS", "c", boolean.class, false);
+                check(e.gear().classify(gem) == GearRuntime.Verdict.KEEP, "Priced gems type 29 keep directly without INFO query");
+                Object zeroGem = item(e, 901, 29, 0, 0);
+                e.set(zeroGem, "aS", "c", boolean.class, false);
+                check(e.gear().classify(zeroGem) == GearRuntime.Verdict.SELL, "Unpriced gems type 29 sell directly without INFO query");
+            });
+
+            // Opcode 42 receives response and acknowledges immediately
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.set(null, "cG", "a", short.class, (short) 10);
+                Object[] b20 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(b20, null);
+                Object sword = item(e, 169, 1, 0, 100);
+                e.set(sword, "aS", "c", boolean.class, false);
+                b20[3] = sword;
+                e.gear().configure(true, 10000);
+            });
+            sent.clear(); tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes()[0] == 3 && p.bytes()[1] == 3), "Sword sends opcode 42 for slot 3");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(3); // type
+                o.writeByte(3); // slot
+                o.writeLong(0); // expire
+                o.writeInt(0);  // g
+                o.writeInt(0);  // h
+                o.writeInt(0);  // i
+                o.writeByte(0); // e
+                o.writeByte(85);// option id 85
+                o.writeInt(1);  // option param
+            }));
+            tick(e);
+            check(e.messages().stream().anyMatch(m -> m.contains("Đã cập nhật chỉ số cho")), "Opcode 42 successfully updates item options");
+
+            // When idle in village and farm destination is unknown, fallback command triggers auto
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.resumeLocation(-1, -1);
+                e.resumeAutoTask("ts");
+                Object[] b20b = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object[] worn20 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(b20b, null);
+                Arrays.fill(worn20, null);
+                e.gear().configure(true, 10000);
+            });
+            tick(e);
+            check(e.messages().stream().anyMatch(m -> m.contains("Kích hoạt lệnh auto (ts) để tiếp tục auto")),
+                "Fallback auto command fired when farm map is unknown, preventing village hanging");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
