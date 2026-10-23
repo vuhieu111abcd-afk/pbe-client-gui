@@ -735,6 +735,103 @@ public final class GearTests {
             check(e.messages().stream().anyMatch(m -> m.contains("Kích hoạt lệnh auto (ts) để tiếp tục auto")),
                 "Fallback auto command fired when farm map is unknown, preventing village hanging");
 
+            // Test 21: Mode 1 - Loot only, auto-disable when bag <= 5 with no trash
+            run(e, () -> {
+                sent.clear();
+                e.gear().configure(true, true, false, 1, 10000, true, false);
+                check(e.gear().lootGearEnabled(), "Loot gear is enabled");
+                check(!e.gear().upgradeGearEnabled(), "Upgrade gear is disabled");
+                check(e.gear().minStoneLevel() == 1, "Min stone level defaults to 1");
+
+                // Set bag to <= 5 free slots with only KEEP items
+                Object[] worn21 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn21, null);
+                Object wornArmor = item(e, 128, 0, 0, 100);
+                goodArmor(e, wornArmor);
+                worn21[0] = wornArmor;
+
+                Object[] bag21 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag21, null);
+                for (int i = 0; i < 20; i++) {
+                    Object good = item(e, 128, 0, i, 100);
+                    goodArmor(e, good);
+                    bag21[i] = good; // all 20 are keepers
+                }
+                // Simulate standing at Kenshinto village
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+                Field retVill=GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(),false);
+                Field retFarm=GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(),false);
+                Field trackField=GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(),22);
+                Field mapArrField=GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(),System.currentTimeMillis()-15000);
+            });
+            tick(e);
+            check(!e.gear().lootGearEnabled(), "Auto-disabled loot gear when bag <= 5 and no sellable rubbish");
+            check(e.messages().stream().anyMatch(m -> m.contains("Tự động TẮT chế độ nhặt đồ")),
+                "Logged auto-disable notice for loot gear");
+
+            // Test 22: Mode 2 - Upgrade only with minStoneLevel, ground drop filtering, opcode 42 suppression
+            run(e, () -> {
+                sent.clear();
+                e.gear().configure(true, false, true, 3, 10000, true, false);
+                check(!e.gear().lootGearEnabled(), "Loot gear is disabled");
+                check(e.gear().upgradeGearEnabled(), "Upgrade gear is enabled");
+                check(e.gear().minStoneLevel() == 3, "Min stone level is 3");
+
+                // Check ground drop filtering at farm map
+                e.set(null, "cG", "a", short.class, (short) 52); // Farm map
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                e.resumeLocation(52, 20);
+                e.resumeAutoTask("ts");
+                Vector<Object> g = ground(e);
+                g.clear();
+
+                // Drop 1: Wanted gear (ID 96) -> should be skipped because lootGearEnabled is false
+                Object tplGear = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                    .newInstance((short) 96, (byte) 1, (byte) 1, "sword", "", (byte) 30, (short) 0, (short) 0, false);
+                Object dropGear = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short) 0, (short) 0, 96, 101);
+                e.set(dropGear, "cB", "a", e.type("aV"), tplGear);
+                e.set(dropGear, "cB", "g", int.class, 101);
+                g.add(dropGear);
+
+                // Drop 2: Low stone (ID 0 = Stone tier 1) -> should be skipped because tier 1 < minStoneLevel 3
+                Object tplStone1 = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                    .newInstance((short) 0, (byte) 26, (byte) 0, "stone1", "", (byte) 1, (short) 0, (short) 0, false);
+                Object dropStone1 = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short) 0, (short) 0, 0, 102);
+                e.set(dropStone1, "cB", "a", e.type("aV"), tplStone1);
+                e.set(dropStone1, "cB", "g", int.class, 102);
+                g.add(dropStone1);
+
+                // Drop 3: Stone tier 3 (ID 2 = Stone tier 3) -> should be picked up!
+                Object tplStone3 = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                    .newInstance((short) 2, (byte) 26, (byte) 0, "stone3", "", (byte) 1, (short) 0, (short) 0, false);
+                Object dropStone3 = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short) 0, (short) 0, 2, 103);
+                e.set(dropStone3, "cB", "a", e.type("aV"), tplStone3);
+                e.set(dropStone3, "cB", "g", int.class, 103);
+                g.add(dropStone3);
+
+                Object[] worn = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn, null);
+                Object swordWorn = item(e, 96, 1, 1, 100);
+                e.set(swordWorn, "aS", "c", boolean.class, false); // No opcode 42 loaded
+                e.set(swordWorn, "aS", "f", int.class, 6);
+                worn[1] = swordWorn;
+
+                Object armorWorn = item(e, 128, 0, 2, 100);
+                e.set(armorWorn, "aS", "c", boolean.class, false); // No opcode 42 loaded
+                e.set(armorWorn, "aS", "f", int.class, 4); // lowest level!
+                worn[2] = armorWorn;
+            });
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 42), "No opcode 42 queries sent when loot gear is disabled");
+            check((Boolean) e.field(ground(e).get(0), "cB", "a", boolean.class), "Ground gear skipped when loot is disabled");
+            check((Boolean) e.field(ground(e).get(1), "cB", "a", boolean.class), "Ground stone tier 1 skipped when minStoneLevel is 3");
+            check(e.gear().target(me(e)) != null, "Target selected without opcode 42 inspection");
+            check((Integer) e.field(e.gear().target(me(e)), "aS", "f", int.class) == 4, "Lowest worn item (level 4) selected as upgrade target");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

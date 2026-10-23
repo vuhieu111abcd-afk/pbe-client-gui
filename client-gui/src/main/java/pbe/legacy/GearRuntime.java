@@ -14,6 +14,9 @@ public final class GearRuntime {
     private final LegacyEngine e;
     private volatile boolean enabled,blocked,normalHighUpgrades=true;
     private volatile boolean baitEnabled;
+    private volatile boolean lootGearEnabled=true;
+    private volatile boolean upgradeGearEnabled=true;
+    private volatile int minStoneLevel=1;
     private volatile Object baitItem;
     private volatile GearSeedSearch seeds=new GearSeedSearch();
     private final ThreadLocal<Boolean> ownSend=ThreadLocal.withInitial(()->false);
@@ -176,16 +179,40 @@ public final class GearRuntime {
         return village()&&e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6)!=null;
     }
     boolean hasSellableTrash(Object me)throws Exception{
+        if(!lootGearEnabled)return false;
         Object[] bag=items(me,"a");if(bag==null)return false;
         for(Object item:bag)if(item!=null&&!isBaitItem(me,item)&&classify(item)==Verdict.SELL)return true;
         return false;
     }
     boolean hasVillageWork(Object me)throws Exception{
-        if(hasSellableTrash(me))return true;
-        if(stoneLevel(me)>=0)return true;
-        Object target=target(me);if(target!=null&&canUpgrade(me,target))return true;
-        if(free(me)<=5&&lowestDisposableStone(me)!=null)return true;
+        if(lootGearEnabled&&hasSellableTrash(me))return true;
+        if(upgradeGearEnabled&&stoneLevel(me)>=0)return true;
+        Object target=target(me);if(upgradeGearEnabled&&target!=null&&canUpgrade(me,target))return true;
+        if(upgradeGearEnabled&&free(me)<=5&&lowestDisposableStone(me)!=null)return true;
         return false;
+    }
+    private void saveSettings() throws Exception {
+        ByteArrayOutputStream bytes=new ByteArrayOutputStream();
+        try(var out=new DataOutputStream(bytes)){
+            out.writeInt(4);
+            out.writeBoolean(enabled);
+            out.writeInt(reserve);
+            out.writeBoolean(normalHighUpgrades);
+            out.writeBoolean(baitEnabled);
+            out.writeBoolean(lootGearEnabled);
+            out.writeBoolean(upgradeGearEnabled);
+            out.writeInt(minStoneLevel);
+        }
+        e.record(RECORD,bytes.toByteArray());
+    }
+    private void autoDisableLootGear(){
+        try{
+            lootGearEnabled=false;
+            if(!upgradeGearEnabled)enabled=false;
+            saveSettings();
+            syncPickupSettings();
+            e.notice("[Đập đồ riêng] Hành trang <= 5 ô trống ("+free(player())+") nhưng không còn đồ rác để bán (túi chứa đồ giữ/đá). Tự động TẮT chế độ nhặt đồ để tiếp tục auto!");
+        }catch(Throwable ignored){}
     }
     void onNotice(String text){
         if(text==null)return;
@@ -316,10 +343,19 @@ public final class GearRuntime {
     GearRuntime(LegacyEngine e)throws Exception {
         this.e=e;byte[] saved=e.record(RECORD);
         if(saved!=null)try(var in=new DataInputStream(new ByteArrayInputStream(saved))){
-            int version=in.readInt();if(version<1||version>3)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
+            int version=in.readInt();if(version<1||version>4)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
             enabled=in.readBoolean();reserve=Math.max(10000,in.readInt());
             normalHighUpgrades=version<2||in.readBoolean();
             baitEnabled=version>=3&&in.readBoolean();
+            if(version>=4){
+                lootGearEnabled=in.readBoolean();
+                upgradeGearEnabled=in.readBoolean();
+                minStoneLevel=Math.max(1,Math.min(12,in.readInt()));
+            }else{
+                lootGearEnabled=enabled;
+                upgradeGearEnabled=enabled;
+                minStoneLevel=1;
+            }
         }
         byte[] audit=e.record("GearBaitHistory");
         if(audit!=null){String[] lines=new String(audit,java.nio.charset.StandardCharsets.UTF_8).split("\n");
@@ -333,7 +369,10 @@ public final class GearRuntime {
         if(enabled)syncPickupSettings();
     }
     boolean enabled(){return enabled;}
-    boolean ownsFilters()throws Exception{return enabled&&(active()!=null||isPausingAuto());}
+    public boolean lootGearEnabled(){return lootGearEnabled&&enabled;}
+    public boolean upgradeGearEnabled(){return upgradeGearEnabled&&enabled;}
+    public int minStoneLevel(){return minStoneLevel;}
+    boolean ownsFilters()throws Exception{return enabled&&(lootGearEnabled||upgradeGearEnabled)&&(active()!=null||isPausingAuto());}
     private Object active()throws Exception{return e.field(null,"A","a",e.type("c"));}
     private Object player()throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
     private Object get(Object o,String cls,String name,Class<?> type)throws Exception{return e.field(o,cls,name,type);}
@@ -419,16 +458,18 @@ public final class GearRuntime {
             &&(Byte)get(template(item),"aV","c",byte.class)>=10&&maxUpgrade(item)>0;
     }
     Object target(Object me)throws Exception {
+        if(!upgradeGearEnabled)return null;
         Object best=null;Object[] worn=items(me,"c");
         if(worn!=null){
             for(Object item:worn){
-                if(item==null||item==baitItem||!upgradeable(item)||!acceptable(item)||isUpgradeSkipped(item))continue;
+                if(item==null||item==baitItem||!upgradeable(item)||isUpgradeSkipped(item))continue;
+                if(lootGearEnabled&&!acceptable(item))continue;
                 int upgrade=number(item,"aS","f");
                 if(upgrade>=maxUpgrade(item))continue;
                 if(best==null||upgrade<number(best,"aS","f"))best=item;
             }
         }
-        if(toWear!=null&&!isUpgradeSkipped(toWear)&&upgradeable(toWear)&&acceptable(toWear)){
+        if(toWear!=null&&!isUpgradeSkipped(toWear)&&upgradeable(toWear)&&(!lootGearEnabled||acceptable(toWear))){
             int upgrade=number(toWear,"aS","f");
             if(upgrade<maxUpgrade(toWear)){
                 if(best==null||upgrade<=number(best,"aS","f"))best=toWear;
@@ -574,8 +615,8 @@ public final class GearRuntime {
         return selectStones(me,target,full,cap,18,maxId);
     }
     boolean canUpgrade(Object me,Object item)throws Exception {
-        if(item==null||isUpgradeSkipped(item))return false;
-        if(!upgradeable(item)||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item))return false;
+        if(!upgradeGearEnabled||item==null||isUpgradeSkipped(item))return false;
+        if(!upgradeable(item)||(lootGearEnabled&&!acceptable(item))||number(item,"aS","f")>=maxUpgrade(item))return false;
         if(number(item,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled)return false;
         int cost=fee(item);
         if(cost<=0||(long)number(me,"aL","X")-2L*cost<reserve)return false;
@@ -587,6 +628,7 @@ public final class GearRuntime {
         return total;
     }
     int stoneLevel(Object me)throws Exception {
+        if(!upgradeGearEnabled)return -1;
         int[] costs=table("e");if(costs==null)return -1;
         Object target=target(me);
         if(target!=null&&canUpgrade(me,target))return -1;
@@ -601,38 +643,76 @@ public final class GearRuntime {
     }
     void settings() {
         Form f=new Form("Đập đồ riêng · Lọc và nâng trang bị");
-        ChoiceGroup flags=new ChoiceGroup("Kích hoạt",2,new String[]{"Chạy kèm auto đang bật"},null);flags.setSelectedIndex(0,enabled);f.append(flags);
-        TextField money=new TextField("Yên giữ lại (tối thiểu 10000)",String.valueOf(reserve),10,2);f.append(money);
+        ChoiceGroup modes=new ChoiceGroup("Chế độ hoạt động",2,new String[]{
+            "Nhặt & lọc trang bị (quét chỉ số, bán rác)",
+            "Nâng cấp trang bị & Luyện đá"
+        },null);
+        modes.setSelectedIndex(0,lootGearEnabled&&enabled);
+        modes.setSelectedIndex(1,upgradeGearEnabled&&enabled);
+        f.append(modes);
+
+        TextField money=new TextField("Yên giữ lại (tối thiểu 10000)",String.valueOf(reserve),10,2);
+        f.append(money);
+
         ChoiceGroup high=new ChoiceGroup("Nâng từ +9 lên +10 trở lên",2,new String[]{"Cho phép nâng bình thường theo tỷ lệ game, không dùng mồi"},null);
-        high.setSelectedIndex(0,normalHighUpgrades);f.append(high);
+        high.setSelectedIndex(0,normalHighUpgrades);
+        f.append(high);
+
         ChoiceGroup bait=new ChoiceGroup("Mồi từ +9 lên +10 trở lên · thử nghiệm",2,new String[]{"Mồi 15 lượt rồi lọc seed, nhịp gửi 5000 ms"},null);
-        bait.setSelectedIndex(0,baitEnabled);f.append(bait);
-        f.append("Nâng mọi trang bị đang mặc hợp lệ, không giới hạn ID Wanted 3x. Wanted chỉ dùng để nhặt/mặc bổ sung sau lọc; không thay đồ tốt đang mặc bằng Wanted. Không có điều kiện cấp 30 để bật.");
-        f.append("Giữ Option 85 và Item Nhặt. Vứt đồ rác 5 yên tại bãi quái; chỉ về làng khi hành trang còn trống <= 5 ô và có việc ở làng (bán rác, luyện đá, đập đồ, bán đá thấp). Ưu tiên Làng Kojin Khu 26, kẹt nhiệm vụ về Làng Tone khu ngẫu nhiên (5..29). Hoàn thành sẽ tự động quay lại bãi quái.");
-        f.append("Mức nâng đích +1–5: đá tối đa cấp 5; +6–8: cấp 7; +9–12: cấp 8; +13–14: cấp 9; +15–16: cấp 10. Luyện 3 viên có thể trượt; nâng đồ cao có thể tụt cấp khi trượt.");
-        f.append("Khi bật mồi, ưu tiên chế độ mồi ở mốc +9 trở lên. Chọn một đồ rác +0, dùng một đá cấp 1→4 (ID 0→3), giữ riêng đá đập món chính. Mồi thành công thì tách. Quá hạn tách 4000 ms sẽ dừng, không gửi chồng lượt đập.");
-        f.append("Seed chỉ khớp mô hình bỏ qua RNG xen ngang; không xác nhận seed server hoặc tăng tỷ lệ. Nhịp 5000 ms là lịch gửi phía client, không bảo đảm thời điểm server xử lý.");
-        f.append("Mồi: "+seeds.status()+". Cờ món mồi theo phiên đăng nhập; lịch sử kết quả lưu riêng account.");
+        bait.setSelectedIndex(0,baitEnabled);
+        f.append(bait);
+
+        TextField stoneMin=new TextField("Cấp đá tối thiểu để nhặt (1..12)",String.valueOf(minStoneLevel),2,2);
+        f.append(stoneMin);
+
+        f.append("Tách riêng 2 tính năng độc lập:\n"
+            + "1. Nhặt & lọc trang bị: Nhặt đồ quái rơi, quét chỉ số (opcode 42). Khi hành trang <= 5 ô về làng bán đồ rác. Nếu túi đầy (<= 5 ô) mà không còn đồ rác để bán, bot tự tắt nhặt đồ và tiếp tục auto bãi quái.\n"
+            + "2. Nâng cấp & Luyện đá: Chỉ nhặt đá (từ cấp min trở lên). Chỉ nâng các trang bị đang mặc trên người (ưu tiên cấp thấp nhất). Không quét opcode 42. Tự luyện đá khi chưa đạt tỷ lệ tối đa; nếu đã luyện hết đá vẫn chưa đủ thì quay về bãi nhặt tiếp.");
         if(blocked)f.append("Đã tạm dừng vì chưa xác nhận được thao tác. Xem thông báo và đăng nhập lại để đồng bộ túi đồ.");
-        Command save=new Command("Lưu",4,0),back=new Command("Quay lại",2,0);f.addCommand(save);f.addCommand(back);
-        f.setCommandListener((c,d)->{try{if(c==save)configure(flags.isSelected(0),Integer.parseInt(money.getString().trim()),high.isSelected(0),bait.isSelected(0));e.rootMenu();}catch(Exception ex){throw new IllegalArgumentException(ex.getMessage(),ex);}});e.display(f);
+        Command save=new Command("Lưu",4,0),back=new Command("Quay lại",2,0);
+        f.addCommand(save);f.addCommand(back);
+        f.setCommandListener((c,d)->{
+            try{
+                if(c==save){
+                    boolean loot=modes.isSelected(0);
+                    boolean up=modes.isSelected(1);
+                    boolean on=loot||up;
+                    int sMin=1;
+                    try{sMin=Integer.parseInt(stoneMin.getString().trim());}catch(Exception ignored){}
+                    int keep=10000;
+                    try{keep=Integer.parseInt(money.getString().trim());}catch(Exception ignored){}
+                    configure(on,loot,up,sMin,keep,high.isSelected(0),bait.isSelected(0));
+                }
+                e.rootMenu();
+            }catch(Exception ex){throw new IllegalArgumentException(ex.getMessage(),ex);}
+        });
+        e.display(f);
     }
     void configure(boolean on,int keep)throws Exception {
-        configure(on,keep,normalHighUpgrades);
+        configure(on,on,on,1,keep,normalHighUpgrades,baitEnabled);
     }
     void configure(boolean on,int keep,boolean allowHigh)throws Exception {
-        configure(on,keep,allowHigh,baitEnabled);
+        configure(on,on,on,1,keep,allowHigh,baitEnabled);
     }
     void configure(boolean on,int keep,boolean allowHigh,boolean useBait)throws Exception {
+        configure(on,on,on,1,keep,allowHigh,useBait);
+    }
+    void configure(boolean on,boolean loot,boolean up,int minStone,int keep,boolean allowHigh,boolean useBait)throws Exception {
         if(keep<10000)throw new IllegalArgumentException("Yên giữ lại phải từ 10000 trở lên");
         if(!on&&(pending!=null||toWear!=null))throw new IllegalStateException("Đang chờ kết quả/mặc lại đồ. Dùng p để dừng ngay; kết thúc thao tác hoặc đăng nhập lại trước khi tắt menu");
         if(useBait!=baitEnabled&&(pending!=null||toWear!=null))throw new IllegalStateException("Chờ kết thúc thao tác đồ trước khi đổi chế độ mồi");
-        ByteArrayOutputStream bytes=new ByteArrayOutputStream();try(var out=new DataOutputStream(bytes)){out.writeInt(3);out.writeBoolean(on);out.writeInt(keep);out.writeBoolean(allowHigh);out.writeBoolean(useBait);}
-        e.record(RECORD,bytes.toByteArray());reserve=keep;normalHighUpgrades=allowHigh;enabled=on;waitingForBait=false;
+        reserve=keep;
+        normalHighUpgrades=allowHigh;
+        enabled=on;
+        lootGearEnabled=loot&&on;
+        upgradeGearEnabled=up&&on;
+        minStoneLevel=Math.max(1,Math.min(12,minStone));
+        waitingForBait=false;
         if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();}
         baitEnabled=useBait;
+        saveSettings();
         if(on)syncPickupSettings();else cancelReturn();
-        e.notice(on?"Đập đồ riêng: đã bật, sẽ chạy khi có tác vụ auto":"Đập đồ riêng: đã tắt");
+        e.notice(on?("Đập đồ riêng: đã bật [Nhặt đồ: "+(lootGearEnabled?"Bật":"Tắt")+", Nâng đồ: "+(upgradeGearEnabled?"Bật (Đá min cấp "+minStoneLevel+")":"Tắt")+"]"):"Đập đồ riêng: đã tắt");
     }
     void checkActive()throws Exception {
         Object task=executing.get();
@@ -846,7 +926,7 @@ public final class GearRuntime {
         if(pending!=null)return finish(me);
         if(number(me,"aL","q")<=0)return false; // Let the original auto perform its respawn.
         if(toWear!=null){equip(me,toWear);return true;}
-        if(baitEnabled){
+        if(baitEnabled&&upgradeGearEnabled){
             chooseBait(me);
             if(baitItem!=null&&bagSlot(me,baitItem)<0){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
@@ -855,34 +935,36 @@ public final class GearRuntime {
         boolean atKenshinto=atKenshintoVillage();
         boolean isTown=village();
         boolean hasSell=hasSellableTrash(me);
-        for(Object item:items(me,"a")){
-            if(item==null)continue;
-            if(isBaitItem(me,item)){baitItem=item;continue;}
-            Verdict decision=classify(item);
-            if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
-            if(decision==Verdict.DROP)decision=Verdict.SELL;
-            if(decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
-                int slot=bagSlot(me,item);if(slot<0)continue;
-                request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
-                return true;
+        if(lootGearEnabled){
+            for(Object item:items(me,"a")){
+                if(item==null)continue;
+                if(isBaitItem(me,item)){baitItem=item;continue;}
+                Verdict decision=classify(item);
+                if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
+                if(decision==Verdict.DROP)decision=Verdict.SELL;
+                if(decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
+                    int slot=bagSlot(me,item);if(slot<0)continue;
+                    request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
+                    return true;
+                }
+            }
+            for(Object item:items(me,"c"))if(upgradeable(item)&&!isSkipped(item)&&!flag(item,"aS","c")&&!isInspected(item)){info(me,item);return true;}
+            for(Object item:items(me,"a"))if(item!=null&&!isBaitItem(me,item)&&wanted(me,item)&&acceptable(item)){
+                int type=kind(item);Object[] worn=items(me,"c");
+                if(type<0||type>=worn.length||worn[type]!=null&&acceptable(worn[type]))continue;
+                int level=(Byte)get(template(item),"aV","c",byte.class);
+                if(number(me,"aL","n")<level)continue;
+                equip(me,item);return true;
             }
         }
-        for(Object item:items(me,"c"))if(upgradeable(item)&&!isSkipped(item)&&!flag(item,"aS","c")&&!isInspected(item)){info(me,item);return true;}
-        for(Object item:items(me,"a"))if(item!=null&&!isBaitItem(me,item)&&wanted(me,item)&&acceptable(item)){
-            int type=kind(item);Object[] worn=items(me,"c");
-            if(type<0||type>=worn.length||worn[type]!=null&&acceptable(worn[type]))continue;
-            int level=(Byte)get(template(item),"aV","c",byte.class);
-            if(number(me,"aL","n")<level)continue;
-            equip(me,item);return true;
-        }
-        Object target=target(me);boolean upgrade=target!=null&&canUpgrade(me,target);int stone=stoneLevel(me);
-        boolean useBait=baitEnabled&&target!=null&&number(target,"aS","f")>=9;
-        boolean needsBait=target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
+        Object target=target(me);boolean upgrade=upgradeGearEnabled&&target!=null&&canUpgrade(me,target);int stone=upgradeGearEnabled?stoneLevel(me):-1;
+        boolean useBait=baitEnabled&&upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9;
+        boolean needsBait=upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
         if(needsBait&&!waitingForBait)e.notice("Đập đồ riêng: bỏ qua nâng từ +9 lên +10 trở lên; cả nâng thường c1 và mồi c2 đều tắt trong dapdo.");
         waitingForBait=needsBait;
 
         hasSell=hasSellableTrash(me);
-        boolean stoneTrash=free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
+        boolean stoneTrash=upgradeGearEnabled&&free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
         boolean needVillage=upgrade||stone>=0||stoneTrash||hasSell;
 
         int targetMap=targetVillageMap();
@@ -909,13 +991,24 @@ public final class GearRuntime {
                     for(Object drop:ground){
                         if(flag(drop,"cB","a"))continue;
                         Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
-                        boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
-                        if(wanted){
+                        byte kind=(Byte)get(tpl,"aV","a",byte.class);
+                        if(kind==26){
+                            if(!upgradeGearEnabled||(id+1)<minStoneLevel){
+                                skipDropped(drop);
+                                continue;
+                            }
+                            if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
+                        }else{
+                            if(!lootGearEnabled){
+                                skipDropped(drop);
+                                continue;
+                            }
+                            boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
+                            if(!wanted){skipDropped(drop);continue;}
                             boolean found=false;for(String where:new String[]{"a","c"})for(Object it:items(me,where))if(it!=null&&!isBaitItem(me,it)&&id(it)==id&&acceptable(it))found=true;
-                            if(found)continue;
+                            if(found){skipDropped(drop);continue;}
+                            if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
                         }
-                        if(!wanted&&(Byte)get(tpl,"aV","a",byte.class)!=26)continue;
-                        if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
                     }
                 }
                 return false;
@@ -1070,6 +1163,21 @@ public final class GearRuntime {
 
             // All 3 village steps completed! Time to return to farm map!
             if(!upgrade&&stone<0&&!hasSell&&!stoneTrash&&toWear==null){
+                if(lootGearEnabled&&free(me)<=5&&!hasSellableTrash(me)){
+                    boolean hasUninspected=false;
+                    for(Object it:items(me,"a")){
+                        if(it!=null&&!isSkipped(it)&&!isInspected(it)&&classify(it)==Verdict.INFO){
+                            hasUninspected=true;
+                            break;
+                        }
+                    }
+                    if(!hasUninspected){
+                        autoDisableLootGear();
+                    }
+                }
+                if(upgradeGearEnabled&&target!=null){
+                    e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+                }
                 int targetFarmMap=farmMap;
                 int targetFarmZone=farmZone;
                 if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
@@ -1106,6 +1214,21 @@ public final class GearRuntime {
 
         if(isTown&&!returningToVillage&&!returningToFarm&&!needVillage&&toWear==null){
             if(task!=null)return false; // Native auto is already running and navigating
+            if(lootGearEnabled&&free(me)<=5&&!hasSellableTrash(me)){
+                boolean hasUninspected=false;
+                for(Object it:items(me,"a")){
+                    if(it!=null&&!isSkipped(it)&&!isInspected(it)&&classify(it)==Verdict.INFO){
+                        hasUninspected=true;
+                        break;
+                    }
+                }
+                if(!hasUninspected){
+                    autoDisableLootGear();
+                }
+            }
+            if(upgradeGearEnabled&&target!=null&&!upgrade&&stone<0){
+                e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+            }
             int targetFarmMap=farmMap;
             int targetFarmZone=farmZone;
             if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
