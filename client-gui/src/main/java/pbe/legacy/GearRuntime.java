@@ -205,7 +205,10 @@ public final class GearRuntime {
                 e.notice("[Đập đồ riêng] Server từ chối nâng: "+text.trim());
                 skipUpgrade(p.item,120000);
                 if(toWear!=null){
-                    try{int slot=bagSlot(player(),toWear);if(slot>=0)service("f",slot);}catch(Throwable ignored){}
+                    try{
+                        int slot=bagSlot(player(),toWear);
+                        if(slot>=0&&isSafeToEquipSlot(player(),slot,toWear))service("f",slot);
+                    }catch(Throwable ignored){}
                     toWear=null;
                 }
                 pending=null;
@@ -233,6 +236,17 @@ public final class GearRuntime {
         }catch(Exception e){
             return null;
         }
+    }
+    private final Set<String> inspectedKeys=new HashSet<>();
+    private boolean isInspected(Object item){
+        if(item==null)return false;
+        String key=itemKey(item);
+        return key!=null&&inspectedKeys.contains(key);
+    }
+    private void markInspected(Object item){
+        if(item==null)return;
+        String key=itemKey(item);
+        if(key!=null)inspectedKeys.add(key);
     }
     private boolean isSkipped(Object item){
         if(item==null)return false;
@@ -671,21 +685,53 @@ public final class GearRuntime {
             Object me=player();
             if(toWear!=null&&me!=null){
                 if(worn(me,toWear))toWear=null;
-                else{int slot=bagSlot(me,toWear);if(slot>=0)service("f",slot);}
+                else{int slot=bagSlot(me,toWear);if(slot>=0&&isSafeToEquipSlot(me,slot,toWear))service("f",slot);}
             }
         }catch(Exception ignored){}
     }
     int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
     private boolean village()throws Exception{int map=(Short)get(null,"cG","a",short.class);return e.isVillage(map);}
-    private int bagSlot(Object me,Object item)throws Exception{
+    int bagSlot(Object me,Object item)throws Exception{
         if(item==null)return -1;
         Object[] bag=items(me,"a");if(bag==null)return -1;
-        for(int i=0;i<bag.length;i++)if(bag[i]==item)return i;
+        int tId=id(item);
+        int tKind=kind(item);
+        int tLvl=number(item,"aS","f");
         for(int i=0;i<bag.length;i++){
             Object b=bag[i];
-            if(b!=null&&id(b)==id(item)&&kind(b)==kind(item)&&number(b,"aS","f")==number(item,"aS","f"))return i;
+            if(b==item&&b!=null){
+                if(tKind>=0&&tKind<=9){
+                    if(id(b)==tId&&kind(b)==tKind)return i;
+                }else return i;
+            }
+        }
+        for(int i=0;i<bag.length;i++){
+            Object b=bag[i];
+            if(b!=null&&id(b)==tId&&kind(b)==tKind&&number(b,"aS","f")==tLvl)return i;
+        }
+        if(tKind>=0&&tKind<=9){
+            for(int i=0;i<bag.length;i++){
+                Object b=bag[i];
+                if(b!=null&&id(b)==tId&&kind(b)==tKind)return i;
+            }
         }
         return -1;
+    }
+    boolean isSafeToEquipSlot(Object me,int slot,Object targetItem){
+        try{
+            if(slot<0||targetItem==null)return false;
+            Object[] bag=items(me,"a");
+            if(bag==null||slot>=bag.length)return false;
+            Object b=bag[slot];
+            if(b==null)return false;
+            int bKind=kind(b), bId=id(b);
+            int tKind=kind(targetItem), tId=id(targetItem);
+            if(bKind<0||bKind>9)return false;
+            if(bId!=tId||bKind!=tKind)return false;
+            return true;
+        }catch(Exception e){
+            return false;
+        }
     }
     private boolean worn(Object me,Object item)throws Exception{
         if(item==null)return false;
@@ -743,10 +789,21 @@ public final class GearRuntime {
         int slot=bagSlot(me,item);
         if(slot<0){
             toWear=null;
-            e.notice("Đập đồ riêng: món cần mặc không còn trong túi");
+            e.notice("[Đập đồ riêng] Món "+itemName(item)+" không còn trong túi để mặc; hủy lượt mặc");
             return;
         }
-        request(Action.EQUIP,item,slot,()->service("f",slot));
+        if(!isSafeToEquipSlot(me,slot,item)){
+            Object[] bag=items(me,"a");
+            Object actual=(bag!=null&&slot<bag.length)?bag[slot]:null;
+            toWear=null;
+            e.notice("[Đập đồ riêng] CẢNH BÁO: Slot "+slot+" không phải trang bị "+itemName(item)+" (đang chứa "+itemName(actual)+"); HỦY lệnh mặc để tránh bấm nhầm!");
+            return;
+        }
+        Object[] bag=items(me,"a");
+        Object bagItem=bag[slot];
+        toWear=bagItem;
+        e.notice("[Đập đồ riêng] Mặc trang bị: "+itemName(bagItem)+" (ID: "+id(bagItem)+", Bag Slot: "+slot+", Cấp: +"+number(bagItem,"aS","f")+")");
+        request(Action.EQUIP,bagItem,slot,()->service("f",slot));
     }
     private void navigateMap(Object task,int targetMap){
         try{
@@ -793,7 +850,7 @@ public final class GearRuntime {
             if(item==null)continue;
             if(isBaitItem(me,item)){baitItem=item;continue;}
             Verdict decision=classify(item);
-            if(!isSkipped(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
+            if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
             if(decision==Verdict.DROP){
                 int slot=bagSlot(me,item);if(slot<0)continue;
                 request(Action.DROP,item,slot,()->service("r",slot));
@@ -805,7 +862,7 @@ public final class GearRuntime {
                 return true;
             }
         }
-        for(Object item:items(me,"c"))if(upgradeable(item)&&!isSkipped(item)&&!flag(item,"aS","c")){info(me,item);return true;}
+        for(Object item:items(me,"c"))if(upgradeable(item)&&!isSkipped(item)&&!flag(item,"aS","c")&&!isInspected(item)){info(me,item);return true;}
         for(Object item:items(me,"a"))if(item!=null&&!isBaitItem(me,item)&&wanted(me,item)&&acceptable(item)){
             int type=kind(item);Object[] worn=items(me,"c");
             if(type<0||type>=worn.length||worn[type]!=null&&acceptable(worn[type]))continue;
@@ -1326,7 +1383,7 @@ public final class GearRuntime {
                         if(count>=2){
                             skipUpgrade(p.item,60000);
                         }
-                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0){
+                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
                             toWear=p.item;
                             int bs=bagSlot(me,p.item);
                             try{service("f",bs);}catch(Exception ignored){}
@@ -1365,7 +1422,7 @@ public final class GearRuntime {
                     case EQUIP -> {
                         if(worn(me,p.item)){toWear=null;pending=null;return true;}
                         int slot=bagSlot(me,p.item);
-                        if(slot>=0&&elapsed<20000){
+                        if(slot>=0&&elapsed<20000&&isSafeToEquipSlot(me,slot,p.item)){
                             try{service("f",slot);}catch(Exception ignored){}
                             return true;
                         }
@@ -1391,11 +1448,11 @@ public final class GearRuntime {
                         for(Object st:p.consumed){
                             skipItem(st,300000);
                         }
-                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0){
+                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
                             toWear=p.item;
                             int bs=bagSlot(me,p.item);
                             try{service("f",bs);}catch(Exception ignored){}
-                        } else if(toWear!=null&&!worn(me,toWear)&&bagSlot(me,toWear)>=0){
+                        } else if(toWear!=null&&!worn(me,toWear)&&bagSlot(me,toWear)>=0&&isSafeToEquipSlot(me,bagSlot(me,toWear),toWear)){
                             int bs=bagSlot(me,toWear);
                             try{service("f",bs);}catch(Exception ignored){}
                         } else {
@@ -1445,6 +1502,8 @@ public final class GearRuntime {
                 }
                 if(hasOptions){
                     e.notice("[Đập đồ riêng] Đã cập nhật chỉ số cho "+itemName(p.item));
+                    markInspected(p.item);
+                    skipItem(p.item,86_400_000L);
                 } else {
                     skipItem(p.item,300000);
                     e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");
@@ -1465,11 +1524,13 @@ public final class GearRuntime {
                 open(true,bagItem,0);
             }
             case EQUIP -> {
-                if(worn(me,p.item)){toWear=null;}
-                else{
+                if(worn(me,p.item)){
+                    toWear=null;
+                }else{
                     int slot=bagSlot(me,p.item);
-                    if(slot>=0){toWear=p.item;try{service("f",slot);}catch(Exception ignored){}}
-                    else toWear=null;
+                    if(slot<0||!isSafeToEquipSlot(me,slot,p.item)){
+                        toWear=null;
+                    }
                 }
             }
             case OPEN_UPGRADE -> upgrade(me,p.item);
@@ -1543,6 +1604,7 @@ public final class GearRuntime {
             }
         }catch(Throwable ignored){}
         try{e.set(null,"bP","b",e.type("aS"),null);}catch(Throwable ignored){}
+        try{e.set(null,"bP","W",boolean.class,false);}catch(Throwable ignored){}
     }
     private void closeFurnace(){
         cleanupFurnaceTrays();
@@ -1729,6 +1791,10 @@ public final class GearRuntime {
             Object[] bag=items(player(),"a");
             for(Object item:p.consumed)if(bagSlot(player(),item)<0){halt("Đá đã đổi ô khi nhận kết quả");return;}
             for(Object item:p.consumed)bag[number(item,"aS","c")]=null;
+            try{
+                Object[] zTray=(Object[])get(null,"bP","z",e.type("[LaS;"));
+                if(zTray!=null){for(int i=0;i<zTray.length;i++)zTray[i]=null;e.set(null,"bP","z",zTray.getClass(),zTray);}
+            }catch(Throwable ignored){}
             if(p.action==Action.UPGRADE){
                 consecutiveUpgradeTimeouts=0;
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
@@ -1736,6 +1802,10 @@ public final class GearRuntime {
                 boolean success=(resByte==1);
                 int newLevel=packet.bytes().length>=14?(packet.bytes()[13]&0xFF):number(p.item,"aS","f");
                 e.set(p.item,"aS","f",int.class,newLevel);
+                int bSlot=p.slot;
+                if(bSlot>=0&&bag!=null&&bSlot<bag.length&&bag[bSlot]!=null){
+                    e.set(bag[bSlot],"aS","f",int.class,newLevel);
+                }
                 int yen=0;
                 try{
                     var r=packet.reader();
