@@ -54,6 +54,7 @@ public final class GearTests {
                 a.set(null,"A","b",short[].class,new short[]{128});check(a.gear().classify(bad)==GearRuntime.Verdict.KEEP,"Item Nhat explicitly protects item");
                 a.set(null,"A","b",short[].class,new short[]{-1});a.set(bad,"aS","c",boolean.class,true);
                 goodArmor(a,bad);check(a.gear().classify(bad)==GearRuntime.Verdict.KEEP,"Armor with resistance, category 2 and two category 0 passes");
+                Object good5Yen=item(a,128,0,5,5);goodArmor(a,good5Yen);check(a.gear().classify(good5Yen)==GearRuntime.Verdict.KEEP,"Valid +0 armor with 5 yen price is KEPT for upgrade");
                 Object shirt=item(a,168,8,2,100);option(a,shirt,6,0);option(a,shirt,7,0);option(a,shirt,22,2);
                 check(a.gear().classify(shirt)==GearRuntime.Verdict.SELL,"Type 8 requires option 16");option(a,shirt,16,2);check(a.gear().classify(shirt)==GearRuntime.Verdict.KEEP,"Type 8 with option 16 passes");
                 Object weapon=item(a,96,1,3,100);option(a,weapon,0,2);option(a,weapon,1,0);option(a,weapon,8,0);

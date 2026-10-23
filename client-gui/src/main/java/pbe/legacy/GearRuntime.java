@@ -398,8 +398,6 @@ public final class GearRuntime {
         // Do not trust the legacy cached keep flag: a Wanted ID alone is not acceptance.
         if(!flag(item,"aS","c"))return Verdict.INFO;
         if(option(item,85))return Verdict.KEEP;
-        int price=number(item,"aS","j");
-        if(price==5&&id(item)<=780)return Verdict.SELL;
         boolean good=category(item,2)>0;
         if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
         else good&=option(item,6)&&option(item,7)&&category(item,0)>=2&&(type!=8||option(item,16));
