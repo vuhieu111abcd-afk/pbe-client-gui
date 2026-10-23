@@ -399,7 +399,7 @@ public final class GearRuntime {
         if(!flag(item,"aS","c"))return Verdict.INFO;
         if(option(item,85))return Verdict.KEEP;
         int price=number(item,"aS","j");
-        if(price==5&&id(item)<=780)return flag(item,"aS","a")?Verdict.SELL:Verdict.DROP;
+        if(price==5&&id(item)<=780)return Verdict.SELL;
         boolean good=category(item,2)>0;
         if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
         else good&=option(item,6)&&option(item,7)&&category(item,0)>=2&&(type!=8||option(item,16));
@@ -851,7 +851,7 @@ public final class GearRuntime {
         if(baitEnabled){
             chooseBait(me);
             if(baitItem!=null&&bagSlot(me,baitItem)<0){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
-            if(baitItem!=null&&!isSkipped(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
+            if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
             if(baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
         }
         boolean atKenshinto=atKenshintoVillage();
@@ -862,11 +862,7 @@ public final class GearRuntime {
             if(isBaitItem(me,item)){baitItem=item;continue;}
             Verdict decision=classify(item);
             if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
-            if(decision==Verdict.DROP){
-                int slot=bagSlot(me,item);if(slot<0)continue;
-                request(Action.DROP,item,slot,()->service("r",slot));
-                return true;
-            }
+            if(decision==Verdict.DROP)decision=Verdict.SELL;
             if(decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
                 int slot=bagSlot(me,item);if(slot<0)continue;
                 request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
@@ -1161,7 +1157,11 @@ public final class GearRuntime {
             if(verdict!=Verdict.DROP&&verdict!=Verdict.SELL)continue;
             if(java.util.concurrent.ThreadLocalRandom.current().nextInt(++count)==0)chosen=item;
         }
-        if(chosen!=null){baitItem=chosen;e.notice("Mồi thử nghiệm: giữ riêng đồ rác ID "+id(chosen)+" · ô "+bagSlot(me,chosen)+"; không bán/bỏ/mặc");}
+        if(chosen!=null){
+            baitItem=chosen;
+            markInspected(chosen);
+            e.notice("Mồi thử nghiệm: giữ riêng đồ rác ID "+id(chosen)+" · ô "+bagSlot(me,chosen)+"; không bán/bỏ/mặc");
+        }
     }
     private int requiredScore(Object item,int upgrade)throws Exception{
         String[] methods={"m","n","o"},tables={"b","c","d"};
@@ -1516,13 +1516,33 @@ public final class GearRuntime {
                         }
                     }catch(Throwable ignored){}
                 }
-                if(hasOptions){
+                if(!hasOptions){
+                    try{
+                        Object[] worn=items(me,"c");
+                        if(p.slot>=0&&p.slot<worn.length&&worn[p.slot]!=null){
+                            hasOptions=flag(worn[p.slot],"aS","c");
+                        }
+                    }catch(Throwable ignored){}
+                }
+                if(!hasOptions){
+                    try{
+                        Vector<?> opts=(Vector<?>)get(p.item,"aS","a",e.type("cv"));
+                        if(opts!=null&&!opts.isEmpty())hasOptions=true;
+                    }catch(Throwable ignored){}
+                }
+                if(hasOptions||p.ack){
                     e.notice("[Đập đồ riêng] Đã cập nhật chỉ số cho "+itemName(p.item));
                     markInspected(p.item);
                     try{
                         Object[] bag=items(me,"a");
                         if(p.slot>=0&&bag!=null&&p.slot<bag.length&&bag[p.slot]!=null){
                             markInspected(bag[p.slot]);
+                        }
+                    }catch(Throwable ignored){}
+                    try{
+                        Object[] worn=items(me,"c");
+                        if(p.slot>=0&&worn!=null&&p.slot<worn.length&&worn[p.slot]!=null){
+                            markInspected(worn[p.slot]);
                         }
                     }catch(Throwable ignored){}
                 } else {

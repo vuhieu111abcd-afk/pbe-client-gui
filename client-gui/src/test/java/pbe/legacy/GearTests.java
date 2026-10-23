@@ -45,8 +45,8 @@ public final class GearTests {
                 check(!b.gear().enabled(),"Second account remains disabled");
                 try{a.gear().configure(true,9999);throw new AssertionError("Low reserve accepted");}catch(IllegalArgumentException expected){checks++;}
                 check(a.gear().wanted(me)[9]==96,"Wanted weapon follows actual school, not Auto50 configuration");
-                Object junk=item(a,128,0,0,5);check(a.gear().classify(junk)==GearRuntime.Verdict.DROP,"Unlocked 5-yen rubbish is dropped");
-                a.set(junk,"aS","a",boolean.class,true);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"Locked rubbish is never dropped");
+                Object junk=item(a,128,0,0,5);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"5-yen rubbish is sold to NPC instead of dropped on PBE");
+                a.set(junk,"aS","a",boolean.class,true);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"Locked rubbish is also sold");
                 option(a,junk,85,0);check(a.gear().classify(junk)==GearRuntime.Verdict.KEEP,"Option 85 wins even at 5 yen");
                 Object bad=item(a,128,0,1,100);check(a.gear().classify(bad)==GearRuntime.Verdict.SELL,"Wanted ID does not bypass filtering");
                 a.set(bad,"aS","b",boolean.class,true);check(a.gear().classify(bad)==GearRuntime.Verdict.SELL,"Stale cached keep flag does not bypass options");
@@ -126,24 +126,10 @@ public final class GearTests {
                 bag[2]=item(a,128,0,2,5);
             });
             sent.clear();tick(a);
-            check(sent.size()==1&&sent.get(0).command()==-12&&sent.get(0).bytes()[0]==2,"Filter drops bad Wanted before any equip request");
-            tick(a);check(sent.size()==1,"No duplicate destructive request while waiting");
-            run(a,()->a.gear().received(Protocol.packet(-30,o->o.writeByte(-122))));tick(a);check(sent.size()==1,"HP packet does not acknowledge disposal");
+            check(sent.isEmpty(),"Bad Wanted is kept for village sale instead of dropping on ground on PBE");
             run(a,()->{
                 Object[] bag=(Object[])a.field(me(a),"aL","a",a.type("[LaS;"));bag[2]=null;
-                ground(a).add(a.type("cB").getConstructor(short.class,short.class,int.class,int.class).newInstance((short)55,(short)128,0,0));
-                a.gear().received(Protocol.packet(-12,o->{o.writeByte(2);o.writeShort(55);o.writeShort(0);o.writeShort(0);}));
-                Object drop=ground(a).get(0);
-                check((Boolean)a.field(drop,"cB","a",boolean.class)&&(Long)a.field(drop,"cB","a",long.class)>0,"Dropped rubbish is marked with a fresh skip timestamp");
-                a.set(drop,"cB","a",boolean.class,false);a.set(drop,"cB","a",long.class,0L);
-            });tick(a);
-            run(a,()->{
-                check((Boolean)a.field(ground(a).get(0),"cB","a",boolean.class),"Auto refreshes skip state instead of picking its rubbish back up");
-                ground(a).clear();
-                Object replacement=a.type("cB").getConstructor(short.class,short.class,int.class,int.class).newInstance((short)55,(short)500,0,0);
-                a.set(replacement,"cB","a",a.type("aV"),a.field(item(a,500,10,0,100),"aS","a",a.type("aV")));ground(a).add(replacement);
-            });tick(a);
-            run(a,()->{check(!(Boolean)a.field(ground(a).get(0),"cB","a",boolean.class),"Reused ground IDs do not suppress a different item");ground(a).clear();});
+            });
             run(a,()->{
                 Object item=item(a,128,0,3,100);goodArmor(a,item);((Object[])a.field(me(a),"aL","a",a.type("[LaS;")))[3]=item;
                 a.set(me(a),"aL","n",int.class,30);
@@ -345,10 +331,9 @@ public final class GearTests {
                 b[3]=item(e,128,0,3,5);
             });
             sent.clear();tick(e);
-            // Junk item at slot 3 is dropped to ground immediately at monster map
-            check(sent.stream().anyMatch(p->p.command()==-12&&p.bytes()[0]==3),"Monster map drops 5-yen rubbish immediately");
-            receive(e,Protocol.packet(-12,o->{o.writeByte(3);o.writeShort(101);o.writeShort(0);o.writeShort(0);}));
-            // Next tick: bag still has 3 stones, but free slots = 21 (> 5). It must not return to village or combine stones
+            // On PBE server, 5-yen rubbish is kept in bag for village sale instead of dropped to ground
+            check(sent.stream().noneMatch(p->p.command()==-12),"Monster map does not drop rubbish to ground on PBE");
+            // Next tick: bag still has 3 stones, but free slots = 20 (> 5). It must not return to village or combine stones
             sent.clear();tick(e);
             check(sent.stream().noneMatch(p->p.command()==20||p.command()==30),"With free slots > 5, no village forge packet sent from monster map");
             check((Integer)e.field(e.field(null,"A","a",e.type("c")),"c","a",int.class)==52,"With free slots > 5, farming map 52 is retained");
