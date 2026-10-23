@@ -187,8 +187,16 @@ public final class GearRuntime {
     boolean hasVillageWork(Object me)throws Exception{
         if(lootGearEnabled&&hasSellableTrash(me))return true;
         if(upgradeGearEnabled&&stoneLevel(me)>=0)return true;
-        Object target=target(me);if(upgradeGearEnabled&&target!=null&&canUpgrade(me,target))return true;
-        if(upgradeGearEnabled&&free(me)<=5&&lowestDisposableStone(me)!=null)return true;
+        Object target=target(me);
+        if(upgradeGearEnabled&&target!=null){
+            boolean canUpgradeTarget=canUpgrade(me,target);
+            boolean useBait=baitEnabled&&number(target,"aS","f")>=9;
+            boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
+            boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
+            boolean baitReady=!useBait||hasBait||seedMatch;
+            if(canUpgradeTarget&&baitReady)return true;
+        }
+        if(upgradeGearEnabled&&!baitEnabled&&free(me)<=5&&lowestDisposableStone(me)!=null)return true;
         return false;
     }
     private void saveSettings() throws Exception {
@@ -708,7 +716,8 @@ public final class GearRuntime {
         upgradeGearEnabled=up&&on;
         minStoneLevel=Math.max(1,Math.min(12,minStone));
         waitingForBait=false;
-        if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();}
+        if(on)blocked=false;
+        if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();baitItem=null;}
         baitEnabled=useBait;
         saveSettings();
         if(on)syncPickupSettings();else cancelReturn();
@@ -928,7 +937,11 @@ public final class GearRuntime {
         if(toWear!=null){equip(me,toWear);return true;}
         if(baitEnabled&&upgradeGearEnabled){
             chooseBait(me);
-            if(baitItem!=null&&bagSlot(me,baitItem)<0){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
+            if(baitItem!=null&&bagSlot(me,baitItem)<0){
+                if(pending!=null&&pending.action==Action.SPLIT){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
+                baitItem=null;
+                chooseBait(me);
+            }
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
             if(baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
         }
@@ -957,14 +970,20 @@ public final class GearRuntime {
                 equip(me,item);return true;
             }
         }
-        Object target=target(me);boolean upgrade=upgradeGearEnabled&&target!=null&&canUpgrade(me,target);int stone=upgradeGearEnabled?stoneLevel(me):-1;
+        Object target=target(me);
+        boolean canUpgradeTarget=upgradeGearEnabled&&target!=null&&canUpgrade(me,target);
         boolean useBait=baitEnabled&&upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9;
+        boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
+        boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
+        boolean baitReady=!useBait||hasBait||seedMatch;
+        boolean upgrade=canUpgradeTarget&&baitReady;
+        int stone=upgradeGearEnabled?stoneLevel(me):-1;
         boolean needsBait=upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
         if(needsBait&&!waitingForBait)e.notice("Đập đồ riêng: bỏ qua nâng từ +9 lên +10 trở lên; cả nâng thường c1 và mồi c2 đều tắt trong dapdo.");
         waitingForBait=needsBait;
 
         hasSell=hasSellableTrash(me);
-        boolean stoneTrash=upgradeGearEnabled&&free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
+        boolean stoneTrash=upgradeGearEnabled&&!useBait&&free(me)<=5&&stone<0&&!upgrade&&lowestDisposableStone(me)!=null;
         boolean needVillage=upgrade||stone>=0||stoneTrash||hasSell;
 
         int targetMap=targetVillageMap();
@@ -993,7 +1012,8 @@ public final class GearRuntime {
                         Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
                         byte kind=(Byte)get(tpl,"aV","a",byte.class);
                         if(kind==26){
-                            if(!upgradeGearEnabled||(id+1)<minStoneLevel){
+                            boolean needBaitStone=useBait&&canUpgradeTarget&&(id>=0&&id<=3);
+                            if(!upgradeGearEnabled||((id+1)<minStoneLevel&&!needBaitStone)){
                                 skipDropped(drop);
                                 continue;
                             }
@@ -1176,7 +1196,11 @@ public final class GearRuntime {
                     }
                 }
                 if(upgradeGearEnabled&&target!=null){
-                    e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+                    if(useBait&&canUpgradeTarget){
+                        e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4. Tạm dừng việc ở làng, trở lại bãi để nhặt đá mồi!");
+                    } else {
+                        e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+                    }
                 }
                 int targetFarmMap=farmMap;
                 int targetFarmZone=farmZone;
@@ -1227,7 +1251,11 @@ public final class GearRuntime {
                 }
             }
             if(upgradeGearEnabled&&target!=null&&!upgrade&&stone<0){
-                e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+                if(useBait&&canUpgradeTarget){
+                    e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4. Tạm dừng việc ở làng, trở lại bãi để nhặt đá mồi!");
+                } else {
+                    e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
+                }
             }
             int targetFarmMap=farmMap;
             int targetFarmZone=farmZone;

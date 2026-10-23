@@ -832,6 +832,75 @@ public final class GearTests {
             check(e.gear().target(me(e)) != null, "Target selected without opcode 42 inspection");
             check((Integer) e.field(e.gear().target(me(e)), "aS", "f", int.class) == 4, "Lowest worn item (level 4) selected as upgrade target");
 
+            // Test 23: Mode 2 with c3 (Bait from +9) requires stones for +9 first, then gathers bait stones cấp 1-4
+            run(e, () -> {
+                sent.clear();
+                // Configure: on=true, loot=false, up=true, minStoneLevel=4, reserve=10000, allowHigh=false, useBait=true
+                e.gear().configure(true, false, true, 4, 10000, false, true);
+
+                Object[] worn = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn, null);
+                Object sword9 = item(e, 96, 1, 1, 100);
+                e.set(e.field(sword9, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte) 50);
+                e.set(sword9, "aS", "f", int.class, 9); // level +9 target!
+                worn[1] = sword9;
+
+                Object[] bag23 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag23, null);
+
+                // Case 23A: Bag has NO stones for +9 -> canUpgrade is false
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(), 22);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            tick(e);
+            check(e.messages().stream().anyMatch(m -> m.contains("chưa đủ đá để đạt tỷ lệ tối đa")),
+                "When +9 item has insufficient stones, logs notice and pauses village to gather main stones");
+
+            // Case 23B: Target +9 has enough stones for 1 upgrade, but missing bait stones cấp 1-4
+            run(e, () -> {
+                sent.clear();
+                Object[] bag23b = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag23b, null);
+                // Give enough high-level stones (tier 8 / id 7) for sword +9
+                for (int i = 0; i < 18; i++) {
+                    bag23b[i] = item(e, 7, 26, i, 5);
+                }
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(), 22);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            tick(e);
+            check(e.messages().stream().anyMatch(m -> m.contains("đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4")),
+                "When +9 has enough stones for 1 turn but lacks bait stones, logs notice and returns to farm for bait stones");
+
+            // Case 23C: On farm map, when +9 has enough stones, bot specifically picks up bait stones (cấp 1-4) even though minStoneLevel is 4
+            run(e, () -> {
+                sent.clear();
+                e.set(null, "cG", "a", short.class, (short) 52);
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                e.resumeLocation(52, 20);
+                e.resumeAutoTask("ts");
+                Vector<Object> g = ground(e);
+                g.clear();
+
+                // Ground drop 1: Stone tier 1 (id 0 = cấp 1) -> must NOT be skipped (needed for bait)!
+                Object tplStone1 = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                    .newInstance((short) 0, (byte) 26, (byte) 0, "stone1", "", (byte) 1, (short) 0, (short) 0, false);
+                Object dropStone1 = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short) 0, (short) 0, 0, 201);
+                e.set(dropStone1, "cB", "a", e.type("aV"), tplStone1);
+                e.set(dropStone1, "cB", "g", int.class, 201);
+                g.add(dropStone1);
+            });
+            tick(e);
+            check(!(Boolean) e.field(ground(e).get(0), "cB", "a", boolean.class),
+                "Ground stone cấp 1 is NOT skipped when +9 item needs bait stones, despite minStoneLevel=4");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
