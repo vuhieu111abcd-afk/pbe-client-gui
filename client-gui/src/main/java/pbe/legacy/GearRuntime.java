@@ -120,6 +120,8 @@ public final class GearRuntime {
         skipUpgradeTemplateId.clear();
         skipUntil.clear();
         skipItemKeys.clear();
+        inspectedItems.clear();
+        inspectedKeys.clear();
         Thread t=pauseTicker;
         if(t!=null)t.interrupt();
     }
@@ -221,6 +223,12 @@ public final class GearRuntime {
                 ||lower.contains("không thể")||lower.contains("khong the");
             if(isRejection){
                 e.notice("[Đập đồ riêng] Server từ chối luyện đá: "+text.trim());
+                if(p.consumed!=null){
+                    for(Object st:p.consumed){
+                        skipItem(st,300000);
+                    }
+                }
+                closeFurnace();
                 pending=null;
             }
         }
@@ -237,14 +245,17 @@ public final class GearRuntime {
             return null;
         }
     }
+    private final Set<Object> inspectedItems=Collections.newSetFromMap(new IdentityHashMap<>());
     private final Set<String> inspectedKeys=new HashSet<>();
     private boolean isInspected(Object item){
         if(item==null)return false;
+        if(inspectedItems.contains(item))return true;
         String key=itemKey(item);
         return key!=null&&inspectedKeys.contains(key);
     }
     private void markInspected(Object item){
         if(item==null)return;
+        inspectedItems.add(item);
         String key=itemKey(item);
         if(key!=null)inspectedKeys.add(key);
     }
@@ -578,7 +589,7 @@ public final class GearRuntime {
         return total;
     }
     int stoneLevel(Object me)throws Exception {
-        int[] costs=table("e");if(costs==null||free(me)==0)return -1;
+        int[] costs=table("e");if(costs==null)return -1;
         Object target=target(me);
         if(target!=null&&canUpgrade(me,target))return -1;
         int maxId=(target==null?5:stoneCap(target))-1;
@@ -586,7 +597,7 @@ public final class GearRuntime {
         for(int level=0;level<maxId;level++){
             if(level+1>=costs.length||costs[level+1]<=0||(long)number(me,"aL","X")-costs[level+1]<reserve)continue;
             if(!reserved.isEmpty()&&(long)number(me,"aL","X")-costs[level+1]-2L*fee(target)<reserve)continue;
-            int count=0;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item))count++;
+            int count=0;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item))count++;
             if(count>=3)return level;
         }return -1;
     }
@@ -1469,6 +1480,11 @@ public final class GearRuntime {
                     }
                     case STONE -> {
                         closeFurnace();
+                        if(p.consumed!=null){
+                            for(Object st:p.consumed){
+                                skipItem(st,300000);
+                            }
+                        }
                         pending=null;
                         e.notice("Đập đồ riêng: chưa nhận phản hồi luyện đá · bỏ qua và tiếp tục auto");
                         consecutiveUpgradeTimeouts++;
@@ -1503,7 +1519,12 @@ public final class GearRuntime {
                 if(hasOptions){
                     e.notice("[Đập đồ riêng] Đã cập nhật chỉ số cho "+itemName(p.item));
                     markInspected(p.item);
-                    skipItem(p.item,86_400_000L);
+                    try{
+                        Object[] bag=items(me,"a");
+                        if(p.slot>=0&&bag!=null&&p.slot<bag.length&&bag[p.slot]!=null){
+                            markInspected(bag[p.slot]);
+                        }
+                    }catch(Throwable ignored){}
                 } else {
                     skipItem(p.item,300000);
                     e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");
@@ -1712,10 +1733,17 @@ public final class GearRuntime {
         }
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
-        if(stoneLevel(me)!=level)return;
+        if(stoneLevel(me)!=level){
+            closeFurnace();
+            return;
+        }
         List<Object> reserved=reservedStones(me);
         List<Object> chosen=new ArrayList<>();for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)==level&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){chosen.add(item);if(chosen.size()==3)break;}
-        if(chosen.size()!=3)return;
+        if(chosen.size()!=3){
+            closeFurnace();
+            e.notice("[Đập đồ riêng] Không đủ 3 viên đá cấp "+(level+1)+" khả dụng để luyện; hủy thao tác lò");
+            return;
+        }
         Set<Integer> stoneSlots=new HashSet<>();
         for(Object st:chosen){
             int stSlot=bagSlot(me,st);
