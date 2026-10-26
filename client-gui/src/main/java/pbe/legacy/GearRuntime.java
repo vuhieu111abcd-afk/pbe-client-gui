@@ -1811,7 +1811,8 @@ public final class GearRuntime {
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
         int bSlot=bagSlot(me,item);
-        if(bSlot<0||!acceptable(item)||number(item,"aS","f")>=maxUpgrade(item)){
+        boolean bait=item==baitItem;
+        if(bSlot<0||(!bait&&!upgradeable(item))||(!bait&&lootGearEnabled&&!acceptable(item))||number(item,"aS","f")>=maxUpgrade(item)){
             skipUpgrade(item,60000);
             if(bSlot>=0)equip(me,item);
             halt("Món đập không còn hợp lệ");
@@ -1827,7 +1828,6 @@ public final class GearRuntime {
         e.set(item,"aS","c",int.class,bSlot);
         toWear=item;
         awaitUpgradeSlot();
-        boolean bait=item==baitItem;
         if(bait&&!baitEnabled)return;
         bSlot=bagSlot(me,item);
         if(bSlot<0){

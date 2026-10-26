@@ -901,6 +901,43 @@ public final class GearTests {
             check(!(Boolean) e.field(ground(e).get(0), "cB", "a", boolean.class),
                 "Ground stone cấp 1 is NOT skipped when +9 item needs bait stones, despite minStoneLevel=4");
 
+            // Test 24: When lootGearEnabled is false, upgrading uninspected worn item proceeds to send packet 21 without halting
+            run(e, () -> {
+                sent.clear();
+                e.gear().configure(true, false, true, 1, 10000, true, false);
+                Object[] worn24 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn24, null);
+                Object item24 = item(e, 128, 0, 0, 100);
+                e.set(item24, "aS", "c", boolean.class, false); // Not inspected with opcode 42
+                e.set(item24, "aS", "f", int.class, 0); // +0
+                worn24[0] = item24;
+
+                Object[] bag24 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag24, null);
+                // Put a stone in bag slot 0
+                bag24[0] = item(e, 0, 26, 0, 5);
+
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(), 22);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            sent.clear(); tick(e);
+            // Must unequip
+            check(sent.stream().anyMatch(p -> p.command() == 15), "Uninspected item is unequipped for upgrade");
+            receive(e, Protocol.packet(15, o -> { o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0); o.writeByte(0); o.writeByte(2); o.writeShort(0); }));
+            tick(e);
+            // Must open furnace
+            check(sent.stream().anyMatch(p -> p.command() == 1 || p.command() == 29), "Opens upgrade furnace with Kenshinto");
+            receive(e, Protocol.packet(30, o -> o.writeByte(10))); // OPEN_UPGRADE ack
+            sent.clear(); tick(e);
+            // Must send packet 21 UPGRADE! NOT halt with 'Món đập không còn hợp lệ'
+            check(sent.stream().anyMatch(p -> p.command() == 21), "Packet 21 UPGRADE is sent without halting for uninspected item");
+            check(e.messages().stream().noneMatch(m -> m.contains("Món đập không còn hợp lệ")),
+                "No 'Món đập không còn hợp lệ' error when lootGearEnabled is false");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
