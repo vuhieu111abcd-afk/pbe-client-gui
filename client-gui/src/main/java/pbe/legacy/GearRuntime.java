@@ -17,6 +17,7 @@ public final class GearRuntime {
     private volatile boolean lootGearEnabled=true;
     private volatile boolean upgradeGearEnabled=true;
     private volatile int minStoneLevel=1;
+    private volatile int maxOvershootStoneLevel=5;
     private volatile Object baitItem;
     private volatile GearSeedSearch seeds=new GearSeedSearch();
     private final ThreadLocal<Boolean> ownSend=ThreadLocal.withInitial(()->false);
@@ -202,7 +203,7 @@ public final class GearRuntime {
     private void saveSettings() throws Exception {
         ByteArrayOutputStream bytes=new ByteArrayOutputStream();
         try(var out=new DataOutputStream(bytes)){
-            out.writeInt(4);
+            out.writeInt(5);
             out.writeBoolean(enabled);
             out.writeInt(reserve);
             out.writeBoolean(normalHighUpgrades);
@@ -210,6 +211,7 @@ public final class GearRuntime {
             out.writeBoolean(lootGearEnabled);
             out.writeBoolean(upgradeGearEnabled);
             out.writeInt(minStoneLevel);
+            out.writeInt(maxOvershootStoneLevel);
         }
         e.record(RECORD,bytes.toByteArray());
     }
@@ -351,7 +353,7 @@ public final class GearRuntime {
     GearRuntime(LegacyEngine e)throws Exception {
         this.e=e;byte[] saved=e.record(RECORD);
         if(saved!=null)try(var in=new DataInputStream(new ByteArrayInputStream(saved))){
-            int version=in.readInt();if(version<1||version>4)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
+            int version=in.readInt();if(version<1||version>5)throw new IOException("Phiên bản cài đặt đập đồ không hợp lệ");
             enabled=in.readBoolean();reserve=Math.max(10000,in.readInt());
             normalHighUpgrades=version<2||in.readBoolean();
             baitEnabled=version>=3&&in.readBoolean();
@@ -363,6 +365,11 @@ public final class GearRuntime {
                 lootGearEnabled=enabled;
                 upgradeGearEnabled=enabled;
                 minStoneLevel=1;
+            }
+            if(version>=5){
+                maxOvershootStoneLevel=Math.max(1,Math.min(12,in.readInt()));
+            }else{
+                maxOvershootStoneLevel=5;
             }
         }
         byte[] audit=e.record("GearBaitHistory");
@@ -380,6 +387,7 @@ public final class GearRuntime {
     public boolean lootGearEnabled(){return lootGearEnabled&&enabled;}
     public boolean upgradeGearEnabled(){return upgradeGearEnabled&&enabled;}
     public int minStoneLevel(){return minStoneLevel;}
+    public int maxOvershootStoneLevel(){return maxOvershootStoneLevel;}
     boolean ownsFilters()throws Exception{return enabled&&(lootGearEnabled||upgradeGearEnabled)&&(active()!=null||isPausingAuto());}
     private Object active()throws Exception{return e.field(null,"A","a",e.type("c"));}
     private Object player()throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
@@ -534,27 +542,38 @@ public final class GearRuntime {
             long bestOvershoot=Long.MAX_VALUE;
             int bestCount=Integer.MAX_VALUE;
 
+            void checkSolution(long remTarget,int[] curChoice){
+                long overshoot=-remTarget;
+                int stoneCnt=0;
+                for(int i=0;i<=capId;i++){
+                    if(curChoice[i]>0){
+                        stoneCnt+=curChoice[i];
+                        if(overshoot>=power[i])return;
+                    }
+                }
+                long P=target+overshoot;
+                boolean allowOvershoot=((P*100L)/full<=260);
+                if(!allowOvershoot){
+                    int maxTierUsed=-1;
+                    for(int i=capId;i>=0;i--){
+                        if(curChoice[i]>0){maxTierUsed=i;break;}
+                    }
+                    if(maxTierUsed>=0&&maxTierUsed<maxOvershootStoneLevel){
+                        allowOvershoot=true;
+                    }
+                }
+                if(allowOvershoot){
+                    if(overshoot<bestOvershoot||(overshoot==bestOvershoot&&stoneCnt<bestCount)){
+                        bestOvershoot=overshoot;
+                        bestCount=stoneCnt;
+                        bestChoice=curChoice.clone();
+                    }
+                }
+            }
+
             void run(int tier,long remTarget,int remSlots,int[] curChoice){
                 if(remTarget<=0){
-                    long overshoot=-remTarget;
-                    boolean redundant=false;
-                    int stoneCnt=0;
-                    for(int i=0;i<=capId;i++){
-                        if(curChoice[i]>0){
-                            stoneCnt+=curChoice[i];
-                            if(overshoot>=power[i]){redundant=true;break;}
-                        }
-                    }
-                    if(!redundant){
-                        long P=target+overshoot;
-                        if((P*100L)/full<=260){
-                            if(overshoot<bestOvershoot||(overshoot==bestOvershoot&&stoneCnt<bestCount)){
-                                bestOvershoot=overshoot;
-                                bestCount=stoneCnt;
-                                bestChoice=curChoice.clone();
-                            }
-                        }
-                    }
+                    checkSolution(remTarget,curChoice);
                     return;
                 }
                 if(tier<0||remSlots<=0)return;
@@ -566,25 +585,7 @@ public final class GearRuntime {
                     curChoice[tier]=x;
                     long nextRem=remTarget-(long)x*p;
                     if(nextRem<=0){
-                        long overshoot=-nextRem;
-                        boolean redundant=false;
-                        int stoneCnt=0;
-                        for(int i=0;i<=capId;i++){
-                            if(curChoice[i]>0){
-                                stoneCnt+=curChoice[i];
-                                if(overshoot>=power[i]){redundant=true;break;}
-                            }
-                        }
-                        if(!redundant){
-                            long P=target+overshoot;
-                            if((P*100L)/full<=260){
-                                if(overshoot<bestOvershoot||(overshoot==bestOvershoot&&stoneCnt<bestCount)){
-                                    bestOvershoot=overshoot;
-                                    bestCount=stoneCnt;
-                                    bestChoice=curChoice.clone();
-                                }
-                            }
-                        }
+                        checkSolution(nextRem,curChoice);
                     } else {
                         long maxPos=0;int slots=remSlots-x;
                         for(int i=tier-1;i>=0&&slots>0;i--){
@@ -619,7 +620,7 @@ public final class GearRuntime {
         int target=targetScore(item);
         int full=requiredScore(item,curUpgrade);
         int cap=maxPercent(item,curUpgrade);
-        int maxId=stoneCap(item)-1;
+        int maxId=Math.max(stoneCap(item),maxOvershootStoneLevel)-1;
         return selectStones(me,target,full,cap,18,maxId);
     }
     boolean canUpgrade(Object me,Object item)throws Exception {
@@ -640,7 +641,7 @@ public final class GearRuntime {
         int[] costs=table("e");if(costs==null)return -1;
         Object target=target(me);
         if(target!=null&&canUpgrade(me,target))return -1;
-        int maxId=(target==null?5:stoneCap(target))-1;
+        int maxId=(target==null?5:Math.max(stoneCap(target),maxOvershootStoneLevel))-1;
         List<Object> reserved=reservedStones(me);
         for(int level=0;level<maxId;level++){
             if(level+1>=costs.length||costs[level+1]<=0||(long)number(me,"aL","X")-costs[level+1]<reserve)continue;
@@ -673,9 +674,12 @@ public final class GearRuntime {
         TextField stoneMin=new TextField("Cấp đá tối thiểu để nhặt (1..12)",String.valueOf(minStoneLevel),2,2);
         f.append(stoneMin);
 
+        TextField stoneOvershoot=new TextField("Cấp đá tối đa cho phép thừa tỉ lệ (1..12)",String.valueOf(maxOvershootStoneLevel),2,2);
+        f.append(stoneOvershoot);
+
         f.append("Tách riêng 2 tính năng độc lập:\n"
             + "1. Nhặt & lọc trang bị: Nhặt đồ quái rơi, quét chỉ số (opcode 42). Khi hành trang <= 5 ô về làng bán đồ rác. Nếu túi đầy (<= 5 ô) mà không còn đồ rác để bán, bot tự tắt nhặt đồ và tiếp tục auto bãi quái.\n"
-            + "2. Nâng cấp & Luyện đá: Chỉ nhặt đá (từ cấp min trở lên). Chỉ nâng các trang bị đang mặc trên người (ưu tiên cấp thấp nhất). Không quét opcode 42. Tự luyện đá khi chưa đạt tỷ lệ tối đa; nếu đã luyện hết đá vẫn chưa đủ thì quay về bãi nhặt tiếp.");
+            + "2. Nâng cấp & Luyện đá: Chỉ nhặt đá (từ cấp min trở lên). Chỉ nâng các trang bị đang mặc trên người (ưu tiên cấp thấp nhất). Không quét opcode 42. Cho phép thừa tỷ lệ đối với đá cấp thấp (mặc định <= cấp 5, cài đặt tại t2). Tự luyện đá khi chưa đạt tỷ lệ tối đa; nếu đã luyện hết đá vẫn chưa đủ thì quay về bãi nhặt tiếp.");
         if(blocked)f.append("Đã tạm dừng vì chưa xác nhận được thao tác. Xem thông báo và đăng nhập lại để đồng bộ túi đồ.");
         Command save=new Command("Lưu",4,0),back=new Command("Quay lại",2,0);
         f.addCommand(save);f.addCommand(back);
@@ -687,9 +691,11 @@ public final class GearRuntime {
                     boolean on=loot||up;
                     int sMin=1;
                     try{sMin=Integer.parseInt(stoneMin.getString().trim());}catch(Exception ignored){}
+                    int sOver=5;
+                    try{sOver=Integer.parseInt(stoneOvershoot.getString().trim());}catch(Exception ignored){}
                     int keep=10000;
                     try{keep=Integer.parseInt(money.getString().trim());}catch(Exception ignored){}
-                    configure(on,loot,up,sMin,keep,high.isSelected(0),bait.isSelected(0));
+                    configure(on,loot,up,sMin,sOver,keep,high.isSelected(0),bait.isSelected(0));
                 }
                 e.rootMenu();
             }catch(Exception ex){throw new IllegalArgumentException(ex.getMessage(),ex);}
@@ -697,15 +703,18 @@ public final class GearRuntime {
         e.display(f);
     }
     void configure(boolean on,int keep)throws Exception {
-        configure(on,on,on,1,keep,normalHighUpgrades,baitEnabled);
+        configure(on,on,on,1,5,keep,normalHighUpgrades,baitEnabled);
     }
     void configure(boolean on,int keep,boolean allowHigh)throws Exception {
-        configure(on,on,on,1,keep,allowHigh,baitEnabled);
+        configure(on,on,on,1,5,keep,allowHigh,baitEnabled);
     }
     void configure(boolean on,int keep,boolean allowHigh,boolean useBait)throws Exception {
-        configure(on,on,on,1,keep,allowHigh,useBait);
+        configure(on,on,on,1,5,keep,allowHigh,useBait);
     }
     void configure(boolean on,boolean loot,boolean up,int minStone,int keep,boolean allowHigh,boolean useBait)throws Exception {
+        configure(on,loot,up,minStone,5,keep,allowHigh,useBait);
+    }
+    void configure(boolean on,boolean loot,boolean up,int minStone,int maxOvershootStone,int keep,boolean allowHigh,boolean useBait)throws Exception {
         if(keep<10000)throw new IllegalArgumentException("Yên giữ lại phải từ 10000 trở lên");
         if(!on&&(pending!=null||toWear!=null))throw new IllegalStateException("Đang chờ kết quả/mặc lại đồ. Dùng p để dừng ngay; kết thúc thao tác hoặc đăng nhập lại trước khi tắt menu");
         if(useBait!=baitEnabled&&(pending!=null||toWear!=null))throw new IllegalStateException("Chờ kết thúc thao tác đồ trước khi đổi chế độ mồi");
@@ -715,13 +724,14 @@ public final class GearRuntime {
         lootGearEnabled=loot&&on;
         upgradeGearEnabled=up&&on;
         minStoneLevel=Math.max(1,Math.min(12,minStone));
+        maxOvershootStoneLevel=Math.max(1,Math.min(12,maxOvershootStone));
         waitingForBait=false;
         if(on)blocked=false;
         if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();baitItem=null;}
         baitEnabled=useBait;
         saveSettings();
         if(on)syncPickupSettings();else cancelReturn();
-        e.notice(on?("Đập đồ riêng: đã bật [Nhặt đồ: "+(lootGearEnabled?"Bật":"Tắt")+", Nâng đồ: "+(upgradeGearEnabled?"Bật (Đá min cấp "+minStoneLevel+")":"Tắt")+"]"):"Đập đồ riêng: đã tắt");
+        e.notice(on?("Đập đồ riêng: đã bật [Nhặt đồ: "+(lootGearEnabled?"Bật":"Tắt")+", Nâng đồ: "+(upgradeGearEnabled?"Bật (Đá min cấp "+minStoneLevel+", Thừa tỉ lệ <= cấp "+maxOvershootStoneLevel+")":"Tắt")+"]"):"Đập đồ riêng: đã tắt");
     }
     void checkActive()throws Exception {
         Object task=executing.get();

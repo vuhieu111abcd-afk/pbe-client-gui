@@ -938,6 +938,51 @@ public final class GearTests {
             check(e.messages().stream().noneMatch(m -> m.contains("Món đập không còn hợp lệ")),
                 "No 'Món đập không còn hợp lệ' error when lootGearEnabled is false");
 
+            // Test 25: Overshoot stone tier configuration (t2) allows low level gear to upgrade with high level stones
+            run(e, () -> {
+                check(e.gear().maxOvershootStoneLevel() == 5, "maxOvershootStoneLevel defaults to 5");
+                int[] powers = new int[]{1, 3, 9, 27, 81, 243, 729, 2187, 6561, 19683, 59049, 177147};
+                int[] scores = new int[16]; scores[0] = 10;
+                e.set(null, "bP", "a", int[].class, powers);
+                e.set(null, "bP", "b", int[].class, scores);
+                e.set(null, "bP", "c", int[].class, scores);
+                e.set(null, "bP", "d", int[].class, scores);
+
+                Object[] worn25 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn25, null);
+                Object item25 = item(e, 181, 3, 0, 100); // Bạch Ngọc Bội +0
+                e.set(item25, "aS", "f", int.class, 0);
+                worn25[0] = item25;
+
+                Object[] bag25 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag25, null);
+                // Put 1 stone of cấp 4 (ID 3, power 27, 270% rate > 260%)
+                bag25[0] = item(e, 3, 26, 0, 5);
+
+                e.gear().configure(true, false, true, 4, 5, 10000, true, false);
+                check(e.gear().canUpgrade(me(e), item25), "canUpgrade is TRUE for cấp 4 stone when maxOvershootStoneLevel=5");
+                check(e.gear().stones(me(e), item25).size() == 1, "stones() selects 1 cấp 4 stone despite rate > 260%");
+
+                // If maxOvershootStoneLevel is set to 3, cấp 4 stone (tier 3) cannot overshoot > 260%
+                e.gear().configure(true, false, true, 4, 3, 10000, true, false);
+                check(!e.gear().canUpgrade(me(e), item25), "canUpgrade is FALSE when cấp 4 stone exceeds maxOvershootStoneLevel 3");
+                check(e.gear().stones(me(e), item25).isEmpty(), "stones() rejects cấp 4 stone when maxOvershootStoneLevel=3");
+
+                // Put 1 stone of cấp 5 (ID 4, power 81, 810% rate)
+                bag25[0] = item(e, 4, 26, 0, 5);
+                e.gear().configure(true, false, true, 4, 5, 10000, true, false);
+                check(e.gear().canUpgrade(me(e), item25), "canUpgrade is TRUE for cấp 5 stone with 810% rate when maxOvershootStoneLevel=5");
+
+                // Put 1 stone of cấp 6 (ID 5, power 243)
+                bag25[0] = item(e, 5, 26, 0, 5);
+                check(!e.gear().canUpgrade(me(e), item25), "canUpgrade is FALSE for cấp 6 stone when maxOvershootStoneLevel=5");
+                e.gear().configure(true, false, true, 4, 6, 10000, true, false);
+                check(e.gear().canUpgrade(me(e), item25), "canUpgrade is TRUE for cấp 6 stone when maxOvershootStoneLevel=6");
+
+                // Restore mock test tables
+                for(String name:new String[]{"a","b","c","d","e","f","g","h"}){int[] table=new int[16];Arrays.fill(table,100);e.set(null,"bP",name,int[].class,table);}
+            });
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
