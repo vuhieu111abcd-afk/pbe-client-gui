@@ -937,10 +937,15 @@ public final class GearTests {
             check(sent.stream().anyMatch(p -> p.command() == 21), "Packet 21 UPGRADE is sent without halting for uninspected item");
             check(e.messages().stream().noneMatch(m -> m.contains("Món đập không còn hợp lệ")),
                 "No 'Món đập không còn hợp lệ' error when lootGearEnabled is false");
+            receive(e, Protocol.packet(21, o -> { o.writeByte(1); o.writeInt(0); o.writeInt(0); o.writeInt(20000); o.writeByte(1); }));
+            tick(e);
+            receive(e, Protocol.packet(11, o -> { o.writeByte(2); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0); }));
+            tick(e);
 
             // Test 25: Overshoot stone tier configuration (t2) allows low level gear to upgrade with high level stones
             run(e, () -> {
                 check(e.gear().maxOvershootStoneLevel() == 5, "maxOvershootStoneLevel defaults to 5");
+                e.set(me(e), "aL", "X", int.class, 20000);
                 int[] powers = new int[]{1, 3, 9, 27, 81, 243, 729, 2187, 6561, 19683, 59049, 177147};
                 int[] scores = new int[16]; scores[0] = 10;
                 e.set(null, "bP", "a", int[].class, powers);
@@ -982,6 +987,49 @@ public final class GearTests {
                 // Restore mock test tables
                 for(String name:new String[]{"a","b","c","d","e","f","g","h"}){int[] table=new int[16];Arrays.fill(table,100);e.set(null,"bP",name,int[].class,table);}
             });
+
+            // Test 26: Short failure packet 21 acknowledges immediately and drops level correctly without timeout or ghost stones
+            int msgIdx26 = e.messages().size();
+            run(e, () -> {
+                sent.clear();
+                e.gear().configure(true, false, true, 1, 10000, true, false);
+                e.set(me(e), "aL", "X", int.class, 20000);
+                Object[] worn26 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn26, null);
+                Object item26 = item(e, 128, 0, 0, 100); // Armor +5
+                e.set(item26, "aS", "f", int.class, 5);
+                worn26[0] = item26;
+
+                Object[] bag26 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag26, null);
+                bag26[0] = item(e, 3, 26, 0, 5); // 1 stone of cấp 4
+
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage");retVill.setAccessible(true);retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm");retFarm.setAccessible(true);retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker");trackField.setAccessible(true);trackField.setInt(e.gear(), 22);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime");mapArrField.setAccessible(true);mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            sent.clear(); tick(e);
+            // Unequip
+            receive(e, Protocol.packet(15, o -> { o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0); o.writeByte(0); o.writeByte(2); o.writeShort(0); }));
+            tick(e);
+            // Furnace open ack
+            receive(e, Protocol.packet(30, o -> o.writeByte(10)));
+            sent.clear(); tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 21), "Packet 21 UPGRADE sent");
+            sent.clear();
+
+            // Server responds with failure packet 21 (status = 0, new level = 4)
+            receive(e, Protocol.packet(21, o -> { o.writeByte(0); o.writeInt(0); o.writeInt(0); o.writeInt(20000); o.writeByte(4); }));
+            tick(e);
+            check(e.messages().stream().anyMatch(m -> m.contains("Server phản hồi nâng cấp") && m.contains("THẤT BẠI") && m.contains("Cấp hiện tại: +4")),
+                "Failure packet 21 acknowledges immediately and drops +5 to safe milestone +4");
+            check(e.messages().subList(msgIdx26, e.messages().size()).stream().noneMatch(m -> m.contains("Timeout bước UPGRADE")), "No Timeout error for failed upgrade");
+            check(sent.stream().anyMatch(p -> p.command() == 11 && p.bytes()[0] == 2), "Failed upgrade requests re-equip at slot 2");
+            receive(e, Protocol.packet(11, o -> { o.writeByte(2); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0); }));
+            tick(e);
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }

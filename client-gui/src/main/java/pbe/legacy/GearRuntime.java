@@ -1400,6 +1400,7 @@ public final class GearRuntime {
         open(true,baitItem,0);return true;
     }
     private void awaitUpgradeSlot()throws Exception{
+        if(!baitEnabled)return;
         long now=System.nanoTime(),due=nextUpgradeNanos;
         if(due==0)return;
         // Keep the planned grid. A missed slot is skipped; never send a catch-up burst.
@@ -1434,7 +1435,7 @@ public final class GearRuntime {
         Pending p=pending;
         if(ownSend.get()&&p!=null&&(packet.command()==21&&p.action==Action.UPGRADE||packet.command()==20&&p.action==Action.STONE)){
             long now=System.nanoTime();p.sentNanos=now;p.sentMillis=System.currentTimeMillis();
-            if(p.action==Action.STONE)return;
+            if(p.action==Action.STONE||!baitEnabled)return;
             long gap=lastUpgradeNanos==0?0:(now-lastUpgradeNanos)/1_000_000L;
             lastUpgradeNanos=now;nextUpgradeNanos=now+5_000_000_000L;
             if(p.track)e.notice("Mồi/đập: gửi lúc "+p.sentMillis+" · cách lượt trước "+gap+" ms · tỷ lệ tính "+p.percent+"% · dự đoán "+p.prediction);
@@ -1749,6 +1750,13 @@ public final class GearRuntime {
     }
     private void cleanupFurnaceTrays(){
         try{
+            Object[] zTray=(Object[])get(null,"bP","z",e.type("[LaS;"));
+            if(zTray!=null){
+                for(int i=0;i<zTray.length;i++)zTray[i]=null;
+                e.set(null,"bP","z",zTray.getClass(),zTray);
+            }
+        }catch(Throwable ignored){}
+        try{
             Object bp=e.call(null,"bP","a",e.type("bP"),new Class<?>[0]);
             if(bp!=null)e.call(bp,"bP","s",void.class,new Class<?>[0]);
         }catch(Throwable ignored){}
@@ -1772,23 +1780,6 @@ public final class GearRuntime {
                     }
                 }
                 e.set(null,"bP","y",yTray.getClass(),yTray);
-            }
-        }catch(Throwable ignored){}
-        try{
-            Object[] zTray=(Object[])get(null,"bP","z",e.type("[LaS;"));
-            if(zTray!=null){
-                for(int i=0;i<zTray.length;i++){
-                    if(zTray[i]!=null){
-                        try{
-                            int slot=number(zTray[i],"aS","c");
-                            if(slot>=0&&bag!=null&&slot<bag.length&&bag[slot]==null){
-                                bag[slot]=zTray[i];
-                            }
-                        }catch(Throwable ignored){}
-                        zTray[i]=null;
-                    }
-                }
-                e.set(null,"bP","z",zTray.getClass(),zTray);
             }
         }catch(Throwable ignored){}
         try{
@@ -1991,13 +1982,21 @@ public final class GearRuntime {
             case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytes()[0]==11||packet.bytes()[0]==12);
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
-            case UPGRADE -> cmd==21&&packet.size()>=13&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
-            case STONE -> cmd==20&&packet.size()>=10;
+            case UPGRADE -> cmd==21&&packet.size()>=1&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
+            case STONE -> cmd==20&&packet.size()>=1;
         };
         if(ack&&!p.ack){
             Object[] bag=items(player(),"a");
-            for(Object item:p.consumed)if(bagSlot(player(),item)<0){halt("Đá đã đổi ô khi nhận kết quả");return;}
-            for(Object item:p.consumed)bag[number(item,"aS","c")]=null;
+            if(p.action==Action.UPGRADE||p.action==Action.STONE){
+                for(Object item:p.consumed){
+                    int slot=bagSlot(player(),item);
+                    if(slot>=0&&bag!=null&&slot<bag.length)bag[slot]=null;
+                    try{
+                        int cSlot=number(item,"aS","c");
+                        if(cSlot>=0&&bag!=null&&cSlot<bag.length&&bag[cSlot]==item)bag[cSlot]=null;
+                    }catch(Throwable ignored){}
+                }
+            }
             try{
                 Object[] zTray=(Object[])get(null,"bP","z",e.type("[LaS;"));
                 if(zTray!=null){for(int i=0;i<zTray.length;i++)zTray[i]=null;e.set(null,"bP","z",zTray.getClass(),zTray);}
@@ -2007,7 +2006,22 @@ public final class GearRuntime {
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
                 int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);
-                int newLevel=packet.bytes().length>=14?(packet.bytes()[13]&0xFF):number(p.item,"aS","f");
+                int newLevel;
+                if(success){
+                    newLevel=packet.bytes().length>=14?(packet.bytes()[13]&0xFF):(p.fromUpgrade+1);
+                }else{
+                    if(packet.bytes().length>=14){
+                        newLevel=packet.bytes()[13]&0xFF;
+                    }else{
+                        int curr=number(p.item,"aS","f");
+                        if(curr<p.fromUpgrade)newLevel=curr;
+                        else if(p.fromUpgrade>=5){
+                            newLevel=p.fromUpgrade>=14?14:p.fromUpgrade>=12?12:p.fromUpgrade>=10?10:p.fromUpgrade>=7?7:4;
+                        }else{
+                            newLevel=p.fromUpgrade;
+                        }
+                    }
+                }
                 e.set(p.item,"aS","f",int.class,newLevel);
                 int bSlot=p.slot;
                 if(bSlot>=0&&bag!=null&&bSlot<bag.length&&bag[bSlot]!=null){
