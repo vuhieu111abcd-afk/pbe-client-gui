@@ -1031,6 +1031,45 @@ public final class GearTests {
             receive(e, Protocol.packet(11, o -> { o.writeByte(2); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0); }));
             tick(e);
 
+            // Test 27: When PK negative task (s) is active, gear runtime never interrupts PK to return to village even if bag has <= 5 free slots
+            run(e, () -> {
+                sent.clear();
+                e.gear().configure(true, false, true, 1, 5, 10000, true, false);
+                e.set(me(e), "aL", "X", int.class, 20000);
+
+                // Set bag to have only 5 free slots (<= 5)
+                Object[] bag27 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag27, null);
+                for (int i = 0; i < bag27.length - 5; i++) {
+                    bag27[i] = item(e, 3, 26, 0, 5);
+                }
+
+                // Worn item +0
+                Object[] worn27 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn27, null);
+                Object item27 = item(e, 169, 0, 0, 100);
+                e.set(item27, "aS", "f", int.class, 0);
+                worn27[0] = item27;
+
+                // Set map to mob map 28 khu 0
+                e.set(null, "cG", "a", short.class, (short) 28);
+                e.set(null, "cG", "b", byte.class, (byte) 0);
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage"); retVill.setAccessible(true); retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm"); retFarm.setAccessible(true); retFarm.setBoolean(e.gear(), false);
+
+                // Set active task to PK task (s)
+                Object pkTask = e.type("s").getConstructor().newInstance();
+                e.set(null, "A", "a", e.type("c"), pkTask);
+            });
+            int msgIdx27 = e.messages().size();
+            tick(e);
+
+            check(e.messages().subList(msgIdx27, e.messages().size()).stream().noneMatch(m -> m.contains("hành trang còn")),
+                "Gear runtime does NOT trigger return to village during PK negative even when free <= 5");
+            check(!e.gear().isPausingAuto(), "Gear runtime does NOT pause auto during PK negative");
+            check(e.field(null, "A", "a", e.type("c")) != null && e.type("s").isInstance(e.field(null, "A", "a", e.type("c"))),
+                "PK negative task s remains active and is not stopped by gear runtime");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

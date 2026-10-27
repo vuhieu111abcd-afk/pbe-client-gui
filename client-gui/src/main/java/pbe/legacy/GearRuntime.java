@@ -388,6 +388,13 @@ public final class GearRuntime {
     public boolean upgradeGearEnabled(){return upgradeGearEnabled&&enabled;}
     public int minStoneLevel(){return minStoneLevel;}
     public int maxOvershootStoneLevel(){return maxOvershootStoneLevel;}
+    private boolean isPkNegative(Object task){
+        if(task!=null){
+            try{if(e.type("s").isInstance(task))return true;}catch(Throwable ignored){}
+        }
+        try{if(e.isPkNegativeActive())return true;}catch(Throwable ignored){}
+        return false;
+    }
     boolean ownsFilters()throws Exception{return enabled&&(lootGearEnabled||upgradeGearEnabled)&&(active()!=null||isPausingAuto());}
     private Object active()throws Exception{return e.field(null,"A","a",e.type("c"));}
     private Object player()throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
@@ -743,6 +750,7 @@ public final class GearRuntime {
             Object task=active();
             if(!enabled)return false;
             if(task==null&&!isPausingAuto())return false;
+            if(!isPausingAuto()&&isPkNegative(task))return false;
             Object me=player();
             if(me==null)return false;
             boolean dead=(Boolean)e.call(null,"c","a",boolean.class,new Class<?>[]{e.type("aL")},me);
@@ -929,6 +937,7 @@ public final class GearRuntime {
     }
     private boolean work(Object task,Object me)throws Exception {
         if(items(me,"a")==null||items(me,"c")==null)return false;
+        if(!isPausingAuto()&&isPkNegative(task))return false;
         int map=(Short)get(null,"cG","a",short.class);
         int zone=-1;
         try{zone=(Byte)get(null,"cG","b",byte.class);}catch(Exception ignored){}
@@ -1000,6 +1009,7 @@ public final class GearRuntime {
         int targetZone=targetVillageZone();
 
         if(!isTown&&!returningToVillage&&!returningToFarm){
+            if(isPkNegative(task))return false;
             if(task!=null&&map>=0){
                 farmMap=map;
                 farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);

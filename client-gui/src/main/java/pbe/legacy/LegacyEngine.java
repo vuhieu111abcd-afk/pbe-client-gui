@@ -304,6 +304,14 @@ public final class LegacyEngine implements AutoCloseable {
         try{return ready&&!closed&&type("s").isInstance(field(null,"A","a",type("c")));}
         catch(Exception ignored){return false;}
     }
+    public boolean isPkNegativeActive(){
+        if(closed||!ready)return false;
+        try{
+            Object current=field(null,"A","a",type("c"));
+            if(current!=null&&type("s").isInstance(current))return true;
+        }catch(Exception ignored){}
+        return pkNegativeResumePending();
+    }
     public void resumePkNegative(boolean resume){resumePkNegative=resume;}
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
