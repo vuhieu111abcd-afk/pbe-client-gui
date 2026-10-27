@@ -1021,8 +1021,8 @@ public final class GearTests {
             check(sent.stream().anyMatch(p -> p.command() == 21), "Packet 21 UPGRADE sent");
             sent.clear();
 
-            // Server responds with failure packet 21 (status = 0, new level = 4)
-            receive(e, Protocol.packet(21, o -> { o.writeByte(0); o.writeInt(0); o.writeInt(0); o.writeInt(20000); o.writeByte(4); }));
+            // Server responds with failure packet 21 (status = 2 rớt cấp, new level = 4)
+            receive(e, Protocol.packet(21, o -> { o.writeByte(2); o.writeInt(0); o.writeInt(0); o.writeInt(20000); o.writeByte(4); }));
             tick(e);
             check(e.messages().stream().anyMatch(m -> m.contains("Server phản hồi nâng cấp") && m.contains("THẤT BẠI") && m.contains("Cấp hiện tại: +4")),
                 "Failure packet 21 acknowledges immediately and drops +5 to safe milestone +4");

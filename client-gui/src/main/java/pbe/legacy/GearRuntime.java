@@ -1982,7 +1982,7 @@ public final class GearRuntime {
             case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytes()[0]==11||packet.bytes()[0]==12);
             case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
-            case UPGRADE -> cmd==21&&packet.size()>=1&&(packet.bytes()[0]==0||packet.bytes()[0]==1);
+            case UPGRADE -> cmd==21&&packet.size()>=1;
             case STONE -> cmd==20&&packet.size()>=1;
         };
         if(ack&&!p.ack){
