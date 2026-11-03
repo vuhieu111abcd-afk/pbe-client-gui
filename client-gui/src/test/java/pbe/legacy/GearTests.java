@@ -1070,6 +1070,45 @@ public final class GearTests {
             check(e.field(null, "A", "a", e.type("c")) != null && e.type("s").isInstance(e.field(null, "A", "a", e.type("c"))),
                 "PK negative task s remains active and is not stopped by gear runtime");
 
+            // Test 28: When c0 is ON and c1 is OFF, bag <= 5 free slots triggers return to village
+            run(e, () -> {
+                sent.clear();
+                // loot = true (c0), up = false (c1)
+                e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                check(e.gear().lootGearEnabled(), "c0 lootGearEnabled is true");
+                check(!e.gear().upgradeGearEnabled(), "c1 upgradeGearEnabled is false");
+
+                // Clear worn items
+                Object[] worn28 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn28, null);
+
+                // Set bag to have only 5 free slots (<= 5)
+                Object[] bag28 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag28, null);
+                for (int i = 0; i < bag28.length - 5; i++) {
+                    bag28[i] = item(e, 3, 26, 0, 5);
+                }
+
+                // Normal farming task (ts) on farm map 52 khu 23
+                e.set(null, "cG", "a", short.class, (short) 52);
+                e.set(null, "cG", "b", byte.class, (byte) 23);
+                e.resumeLocation(52, 23);
+                e.resumeAutoTask("ts");
+                Object farmTask = make(e, "v");
+                e.set(null, "A", "a", e.type("c"), farmTask);
+
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage"); retVill.setAccessible(true); retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm"); retFarm.setAccessible(true); retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker"); trackField.setAccessible(true); trackField.setInt(e.gear(), 52);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime"); mapArrField.setAccessible(true); mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            tick(e);
+
+            check(e.messages().stream().anyMatch(m -> m.contains("hành trang còn 5 ô trống (<= 5)")),
+                "c0 ON and c1 OFF triggers return to village when free slots <= 5");
+            check(e.gear().isPausingAuto(), "Gear runtime pauses auto to return to village");
+            check(e.gear().isReturningToVillage(), "Gear runtime is returning to village");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

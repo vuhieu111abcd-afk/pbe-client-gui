@@ -1020,7 +1020,8 @@ public final class GearRuntime {
                 e.resumeLocation(farmMap,farmZone);
                 e.resumeAutoTask(farmCommand);
             }
-            if(free(me)>5||!needVillage){
+            boolean shouldReturnToVillage=free(me)<=5&&(lootGearEnabled||needVillage);
+            if(!shouldReturnToVillage){
                 returning=false;
                 returningToVillage=false;
                 inVillageMaintenance=false;
@@ -1213,6 +1214,8 @@ public final class GearRuntime {
                     }
                     if(!hasUninspected){
                         autoDisableLootGear();
+                    } else {
+                        return true;
                     }
                 }
                 if(upgradeGearEnabled&&target!=null){
@@ -1268,6 +1271,8 @@ public final class GearRuntime {
                 }
                 if(!hasUninspected){
                     autoDisableLootGear();
+                } else {
+                    return true;
                 }
             }
             if(upgradeGearEnabled&&target!=null&&!upgrade&&stone<0){
