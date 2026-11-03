@@ -169,9 +169,7 @@ public final class GearRuntime {
     void syncPickupSettings(){
         try{
             e.set(null,"aL","M",boolean.class,true);
-            e.set(null,"aL","L",boolean.class,true);
-            e.set(null,"aL","O",boolean.class,true);
-            e.set(null,"aL","N",boolean.class,false);
+            if(upgradeGearEnabled)e.set(null,"aL","N",boolean.class,false);
             e.call(null,"G","a",void.class,new Class<?>[]{int.class},2);
             e.call(null,"x","b",void.class,new Class<?>[0]);
         }catch(Throwable ignored){}

@@ -426,11 +426,13 @@ public final class GearTests {
             check(e.gear().classify(baitCandidate)==GearRuntime.Verdict.KEEP,"Bait item is protected as KEEP even with 5-yen trash price");
             check(e.gear().isBaitItem(me(e),baitCandidate),"isBaitItem correctly recognizes the configured bait item");
 
-            // Test 12: Auto settings sync on Menu 17
+            // Test 12: Auto settings sync on Menu 17 preserves user pickup choices for c6/c8
+            e.set(null,"aL","L",boolean.class,false);
+            e.set(null,"aL","O",boolean.class,false);
             run(e,()->e.gear().syncPickupSettings());
             check((Boolean)e.field(null,"aL","M",boolean.class),"syncPickupSettings turns on Nhặt yên");
-            check((Boolean)e.field(null,"aL","L",boolean.class),"syncPickupSettings turns on Nhặt đá");
-            check((Boolean)e.field(null,"aL","O",boolean.class),"syncPickupSettings turns on Nhặt trang bị");
+            check(!(Boolean)e.field(null,"aL","L",boolean.class),"syncPickupSettings preserves user c6 (Nhặt đá) setting without overriding to on");
+            check(!(Boolean)e.field(null,"aL","O",boolean.class),"syncPickupSettings preserves user c8 (Nhặt trang bị) setting without overriding to on");
             check(!(Boolean)e.field(null,"aL","N",boolean.class),"syncPickupSettings turns off native Luyện đá");
 
             // Test 13: Returning to farm resumes auto command
@@ -1153,6 +1155,24 @@ public final class GearTests {
                 "Arrival at farm map restores auto50 on");
             check(e.auto50Running(), "Auto50 is resumed after returning to farm");
             check(!e.gear().isReturningToFarm(), "Returning to farm flag is cleared");
+
+            // Test 30: Disconnect/reconnect or reopen does NOT override c6 and c8 in Menu 15 to ON
+            run(e, () -> {
+                // User has Menu 17 enabled with c0=true (lootGear) and c1=false (upgradeGear)
+                e.gear().configure(true, true, false, 4, 5, 10000, true, false);
+                check(e.gear().lootGearEnabled(), "Menu 17 c0 (loot) is ON");
+                check(!e.gear().upgradeGearEnabled(), "Menu 17 c1 (upgrade) is OFF");
+
+                // User sets c6=OFF (Nhặt đá) and c8=OFF (Nhặt trang bị) in Menu 15
+                e.set(null, "aL", "L", boolean.class, false);
+                e.set(null, "aL", "O", boolean.class, false);
+                e.call(null, "x", "b", void.class, new Class<?>[0]);
+
+                // Simulate disconnect / reopen where new GearRuntime is instantiated
+                GearRuntime reloaded = new GearRuntime(e);
+                check(!(Boolean)e.field(null, "aL", "L", boolean.class), "c6 (Nhặt đá) remains OFF after reload");
+                check(!(Boolean)e.field(null, "aL", "O", boolean.class), "c8 (Nhặt trang bị) remains OFF after reload");
+            });
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
