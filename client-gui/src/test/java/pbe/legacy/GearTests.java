@@ -1109,6 +1109,51 @@ public final class GearTests {
             check(e.gear().isPausingAuto(), "Gear runtime pauses auto to return to village");
             check(e.gear().isReturningToVillage(), "Gear runtime is returning to village");
 
+            // Test 29: When Auto50 is running and bag <= 5, it pauses Auto50 and upon return to farm it resumes Auto50, NOT ts
+            run(e, () -> {
+                sent.clear();
+                e.startAuto50();
+                check(e.auto50Running(), "Auto50 is running before bag full");
+
+                // Set bag to have only 5 free slots (<= 5)
+                Object[] bag29 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag29, null);
+                for (int i = 0; i < bag29.length - 5; i++) {
+                    bag29[i] = item(e, 3, 26, 0, 5);
+                }
+
+                // Normal Auto50 on farm map 52 khu 23
+                e.set(null, "cG", "a", short.class, (short) 52);
+                e.set(null, "cG", "b", byte.class, (byte) 23);
+
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage"); retVill.setAccessible(true); retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm"); retFarm.setAccessible(true); retFarm.setBoolean(e.gear(), false);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker"); trackField.setAccessible(true); trackField.setInt(e.gear(), 52);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime"); mapArrField.setAccessible(true); mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            tick(e);
+
+            check(e.messages().stream().anyMatch(m -> m.contains("tạm dừng Auto50 tại bãi map 52 khu 23 để về làng xử lý")),
+                "Pausing notice explicitly names Auto50 instead of tàn sát");
+            check(e.gear().farmCommand().equals("auto50 on"), "farmCommand saves auto50 on");
+            check(e.gear().isReturningToVillage(), "Gear runtime is returning to village from Auto50");
+
+            // Simulate returning to farm map 52 khu 23 after finishing at village
+            run(e, () -> {
+                Field retVill = GearRuntime.class.getDeclaredField("returningToVillage"); retVill.setAccessible(true); retVill.setBoolean(e.gear(), false);
+                Field retFarm = GearRuntime.class.getDeclaredField("returningToFarm"); retFarm.setAccessible(true); retFarm.setBoolean(e.gear(), true);
+                Field farmMapField = GearRuntime.class.getDeclaredField("farmMap"); farmMapField.setAccessible(true); farmMapField.setInt(e.gear(), 52);
+                Field farmZoneField = GearRuntime.class.getDeclaredField("farmZone"); farmZoneField.setAccessible(true); farmZoneField.setInt(e.gear(), 23);
+                Field trackField = GearRuntime.class.getDeclaredField("currentMapTracker"); trackField.setAccessible(true); trackField.setInt(e.gear(), 52);
+                Field mapArrField = GearRuntime.class.getDeclaredField("mapArrivalTime"); mapArrField.setAccessible(true); mapArrField.setLong(e.gear(), System.currentTimeMillis() - 15000);
+            });
+            tick(e);
+
+            check(e.messages().stream().anyMatch(m -> m.contains("khôi phục lệnh auto: auto50 on")),
+                "Arrival at farm map restores auto50 on");
+            check(e.auto50Running(), "Auto50 is resumed after returning to farm");
+            check(!e.gear().isReturningToFarm(), "Returning to farm flag is cleared");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

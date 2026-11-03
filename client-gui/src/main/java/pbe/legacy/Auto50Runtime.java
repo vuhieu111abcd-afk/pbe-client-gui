@@ -78,7 +78,11 @@ final class Auto50Runtime {
     }
     void toggle()throws Exception {if(running)stop();else start();menu();}
     synchronized void start()throws Exception {
-        if(running)return;
+        Object active=field(null,"A","a",engine.type("c"));
+        if(running&&task!=null&&active==task)return;
+        if(running){
+            restore();
+        }
         Object next=engine.type(TASK).getConstructor(int.class).newInstance(50);
         nativeCall(null,"A","f",boolean.class,new Class<?>[]{String.class},"p");
         nativeCall(next,"c","c",void.class,new Class<?>[0]);

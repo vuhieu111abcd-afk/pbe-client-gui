@@ -285,7 +285,8 @@ public final class AccountSession implements AutoCloseable {
             &&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()||c.legacy.autoTaskRunning()||c.legacy.isResuming());
         boolean shouldReconnect=recoverable||autoWasRunning;
         resumeAuto50=shouldReconnect&&profile.character().equals(c.profile.character())
-            &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()));
+            &&(resumeAuto50||c.legacy!=null&&(c.legacy.auto50Running()||c.legacy.auto50ResumePending()
+                ||(c.legacy.gear()!=null&&c.legacy.gear().isPausingAuto()&&"auto50 on".equals(c.legacy.gear().farmCommand()))));
         if(resumeAuto50){
             resumeTaskCommand="";resumePkNegative=false;
             resumeMapId=-1;resumeZone=-1;
@@ -365,7 +366,8 @@ public final class AccountSession implements AutoCloseable {
         if(!current(c)||c.legacy==null)return;
         long delay=c.legacy.nextScheduledOnDelayMillis();
         if(delay<0){fail(c,"Lịch Auto On-Off đã ngắt kết nối nhưng không tìm thấy giờ ON hợp lệ",false);return;}
-        resumeAuto50=c.legacy.auto50Running()||c.legacy.auto50ResumePending();
+        resumeAuto50=c.legacy.auto50Running()||c.legacy.auto50ResumePending()
+            ||(c.legacy.gear()!=null&&c.legacy.gear().isPausingAuto()&&"auto50 on".equals(c.legacy.gear().farmCommand()));
         if(resumeAuto50){
             resumeTaskCommand="";resumePkNegative=false;
             resumeMapId=-1;resumeZone=-1;

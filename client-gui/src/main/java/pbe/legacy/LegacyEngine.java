@@ -233,6 +233,7 @@ public final class LegacyEngine implements AutoCloseable {
     void customMenu(String title,List<Option> options){screen=new Screen(revision.incrementAndGet(),title,List.copyOf(options),null,null,0,"");}
     synchronized Auto50Runtime auto50()throws Exception {if(auto50==null)auto50=new Auto50Runtime(this);return auto50;}
     public CompletableFuture<Void> auto50Menu(){return submit(()->auto50().menu());}
+    public void startAuto50()throws Exception{auto50().start();}
     public CompletableFuture<Void> gearMenu(){return submit(()->gear.settings());}
     public void checkItemUse(int slot){
         try{if(gear!=null&&!gear.allowPacket(Protocol.packet(11,out->out.writeByte(slot))))throw new IllegalStateException("Đồ mồi đang được bảo vệ");}
@@ -274,7 +275,7 @@ public final class LegacyEngine implements AutoCloseable {
                     resumeMapId=gear.farmMap();
                     resumeZone=gear.farmZone()>=0?gear.farmZone():20;
                 }
-                if(!gear.farmCommand().isEmpty()){
+                if(!gear.farmCommand().isEmpty()&&!"auto50 on".equals(gear.farmCommand())){
                     resumeTaskCommand=gear.farmCommand();
                 }
             }
@@ -570,6 +571,11 @@ public final class LegacyEngine implements AutoCloseable {
             try{
                 if(resumeAuto50){
                     reviveIfDead();
+                    if(gear!=null&&gear.isPausingAuto()){
+                        notice("Đang tạm hoãn bật lại Auto50 để hoàn tất xử lý trang bị tại làng...");
+                        resumeComplete=true;
+                        return;
+                    }
                     submit(()->{
                         auto50().start();
                         resumeAuto50=false;
@@ -612,6 +618,10 @@ public final class LegacyEngine implements AutoCloseable {
                 submit(()->{
                     if(!resumeTaskCommand.isEmpty()){
                         String command=resumeTaskCommand;
+                        if("auto50 on".equalsIgnoreCase(command)||"auto50".equalsIgnoreCase(command)||"as50".equalsIgnoreCase(command)){
+                            auto50().start();
+                            return;
+                        }
                         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},command);
                         if(!handled){notice("Không khôi phục được tác vụ auto đã lưu: "+command);return;}
                         Object task=farmingTask();

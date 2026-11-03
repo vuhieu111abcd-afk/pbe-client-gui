@@ -935,6 +935,23 @@ public final class GearRuntime {
             }
         }catch(Throwable ignored){}
     }
+    private boolean isAuto50Command(String cmd){
+        if(cmd==null)return false;
+        String c=cmd.trim().toLowerCase(Locale.ROOT);
+        return c.equals("auto50")||c.equals("auto50 on")||c.equals("as50")||c.equals("cd50");
+    }
+    private void resumeAuto(String cmd){
+        if(cmd==null||cmd.isEmpty())cmd="ts";
+        if(isAuto50Command(cmd)){
+            try{
+                e.startAuto50();
+                return;
+            }catch(Throwable t){
+                e.notice("Đập đồ riêng: lỗi khi khởi động lại Auto50: "+t.getMessage());
+            }
+        }
+        try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+    }
     private boolean work(Object task,Object me)throws Exception {
         if(items(me,"a")==null||items(me,"c")==null)return false;
         if(!isPausingAuto()&&isPkNegative(task))return false;
@@ -1013,10 +1030,18 @@ public final class GearRuntime {
             if(task!=null&&map>=0){
                 farmMap=map;
                 farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
-                String cmd=e.autoTaskCommand();
-                if(cmd!=null&&!cmd.isEmpty())farmCommand=cmd;
-                else if(!e.resumeTaskCommand().isEmpty())farmCommand=e.resumeTaskCommand();
-                else if(farmCommand.isEmpty())farmCommand="ts";
+                boolean isAuto50=e.auto50Running();
+                if(!isAuto50){
+                    try{isAuto50=e.type("Auto50Task").isInstance(task);}catch(Throwable ignored){}
+                }
+                if(isAuto50){
+                    farmCommand="auto50 on";
+                } else {
+                    String cmd=e.autoTaskCommand();
+                    if(cmd!=null&&!cmd.isEmpty())farmCommand=cmd;
+                    else if(!e.resumeTaskCommand().isEmpty())farmCommand=e.resumeTaskCommand();
+                    else if(farmCommand.isEmpty())farmCommand="ts";
+                }
                 e.resumeLocation(farmMap,farmZone);
                 e.resumeAutoTask(farmCommand);
             }
@@ -1057,9 +1082,15 @@ public final class GearRuntime {
             farmMap=map;
             farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
             e.resumeLocation(farmMap,farmZone);
-            if(farmCommand.isEmpty())farmCommand=!e.resumeTaskCommand().isEmpty()?e.resumeTaskCommand():"ts";
+            boolean isAuto50=e.auto50Running();
+            if(!isAuto50&&task!=null){
+                try{isAuto50=e.type("Auto50Task").isInstance(task);}catch(Throwable ignored){}
+            }
+            if(isAuto50)farmCommand="auto50 on";
+            else if(farmCommand.isEmpty())farmCommand=!e.resumeTaskCommand().isEmpty()?e.resumeTaskCommand():"ts";
             e.resumeAutoTask(farmCommand);
-            e.notice("Đập đồ riêng: hành trang còn "+free(me)+" ô trống (<= 5); tạm dừng tàn sát tại bãi map "+farmMap+" khu "+farmZone+" để về làng xử lý");
+            String taskLabel="auto50 on".equals(farmCommand)?"Auto50":"tàn sát";
+            e.notice("Đập đồ riêng: hành trang còn "+free(me)+" ô trống (<= 5); tạm dừng "+taskLabel+" tại bãi map "+farmMap+" khu "+farmZone+" để về làng xử lý");
             returning=true;
             returningToVillage=true;
             inVillageMaintenance=true;
@@ -1153,7 +1184,7 @@ public final class GearRuntime {
             if(cmd==null||cmd.isEmpty())cmd="ts";
             e.notice("[Đập đồ riêng] Đã về tới Map "+map+" Khu "+zone+", khôi phục lệnh auto: "+cmd);
             e.notice("Đập đồ riêng: đã về bãi map "+map+" khu "+zone+", bật lại "+cmd);
-            try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+            resumeAuto(cmd);
             farmMap=-1;
             farmZone=-1;
             farmCommand="";
@@ -1253,7 +1284,7 @@ public final class GearRuntime {
                     try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
-                    try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+                    resumeAuto(cmd);
                     return false;
                 }
             }
@@ -1310,7 +1341,7 @@ public final class GearRuntime {
                 try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                 try{e.call(service(),"bK","e",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                 e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
-                try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+                resumeAuto(cmd);
                 return false;
             }
         }
