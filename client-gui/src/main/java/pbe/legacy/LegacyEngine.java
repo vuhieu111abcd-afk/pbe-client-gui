@@ -265,9 +265,13 @@ public final class LegacyEngine implements AutoCloseable {
             Object task=farmingTask();
             if(task!=null) {
                 if(resumeTaskCommand.isEmpty()) {
-                    int monster=(Integer)field(task,"v","f",int.class);
-                    boolean group=(Boolean)field(task,"c","a",boolean.class);
-                    resumeTaskCommand=monster<0?(group?"tsn":"ts"):(group?"tsnx ":"tsx ")+monster;
+                    if(type("w").isInstance(task)) {
+                        resumeTaskCommand="ak";
+                    } else {
+                        int monster=(Integer)field(task,"v","f",int.class);
+                        boolean group=(Boolean)field(task,"c","a",boolean.class);
+                        resumeTaskCommand=monster<0?(group?"tsn":"ts"):(group?"tsnx ":"tsx ")+monster;
+                    }
                 }
                 captureFarmingLocation(task);
             } else if(gear!=null&&gear.isPausingAuto()){
@@ -287,7 +291,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(!ready||closed)return null;
         Object task=field(null,"A","a",type("c"));
         if(type("s").isInstance(task))task=field(null,"s","b",type("c"));
-        return type("v").isInstance(task)?task:null;
+        return (type("v").isInstance(task)||type("w").isInstance(task))?task:null;
     }
     private void captureFarmingLocation(Object task)throws Exception {
         int map=(Integer)field(task,"c","a",int.class),zone=(Integer)field(task,"c","b",int.class);
@@ -484,6 +488,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(current!=null&&current!=previousTask){
             String command=menuAutoCommand(menuCode,selected);
             if(command!=null)resumeTaskCommand=command;
+            else if(type("w").isInstance(current))resumeTaskCommand="ak";
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
         }

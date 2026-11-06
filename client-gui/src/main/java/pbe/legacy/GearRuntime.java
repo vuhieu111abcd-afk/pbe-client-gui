@@ -169,7 +169,9 @@ public final class GearRuntime {
     void syncPickupSettings(){
         try{
             e.set(null,"aL","M",boolean.class,true);
-            if(upgradeGearEnabled)e.set(null,"aL","N",boolean.class,false);
+            e.set(null,"aL","O",boolean.class,enabled&&lootGearEnabled);
+            e.set(null,"aL","L",boolean.class,enabled&&upgradeGearEnabled);
+            e.set(null,"aL","N",boolean.class,false);
             e.call(null,"G","a",void.class,new Class<?>[]{int.class},2);
             e.call(null,"x","b",void.class,new Class<?>[0]);
         }catch(Throwable ignored){}
@@ -264,6 +266,16 @@ public final class GearRuntime {
                     }
                 }
                 closeFurnace();
+                pending=null;
+            }
+        }
+        if(p!=null&&p.action==Action.EQUIP&&!p.ack){
+            boolean isRejection=lower.contains("không")||lower.contains("khong")
+                ||lower.contains("chưa đủ")||lower.contains("chua du")
+                ||lower.contains("giới tính")||lower.contains("gioi tinh");
+            if(isRejection){
+                skipItem(p.item,300000);
+                toWear=null;
                 pending=null;
             }
         }
@@ -439,8 +451,11 @@ public final class GearRuntime {
     private void service(String name,int value)throws Exception{e.call(service(),"bK",name,void.class,new Class<?>[]{int.class},value);}
     private boolean option(Object item,int id)throws Exception{return (Boolean)e.call(null,"H","a",boolean.class,new Class<?>[]{e.type("aS"),int.class},item,id);}
     private int category(Object item,int id)throws Exception{return (Integer)e.call(null,"H","a",int.class,new Class<?>[]{e.type("aS"),int.class},item,id);}
+    private boolean listedId(int id)throws Exception{
+        for(short keep:(short[])get(null,"A","b",short[].class))if(keep>=0&&keep==id)return true;return false;
+    }
     private boolean listed(Object item)throws Exception{
-        int id=id(item);for(short keep:(short[])get(null,"A","b",short[].class))if(keep>=0&&keep==id)return true;return false;
+        return listedId(id(item));
     }
     boolean allowSale(int slot)throws Exception{Object[] bag=items(player(),"a");return !blocked&&pending==null&&slot>=0&&slot<bag.length&&bag[slot]!=null&&classify(bag[slot])==Verdict.SELL;}
     Verdict classify(Object item)throws Exception {
@@ -474,6 +489,26 @@ public final class GearRuntime {
     }
     private boolean wanted(Object me,Object item)throws Exception{for(int id:wanted(me))if(id==id(item))return true;return false;}
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}
+    private int itemLevel(Object item)throws Exception{
+        return item==null||template(item)==null?0:(Byte)get(template(item),"aV","c",byte.class);
+    }
+    private boolean canWear(Object me,Object item)throws Exception{
+        if(item==null||template(item)==null||isBaitItem(me,item)||isSkipped(item)||!acceptable(item))return false;
+        int type=kind(item);
+        if(type<0||type>9)return false;
+        int level=itemLevel(item);
+        if(number(me,"aL","n")<level)return false;
+        int itemGender=(Byte)get(template(item),"aV","b",byte.class);
+        int myGender=number(me,"aL","i");
+        if((itemGender==0||itemGender==1)&&itemGender!=myGender)return false;
+        if(type==1&&!wanted(me,item)){
+            Object school=get(me,"aL","a",e.type("bd"));
+            int cls=school==null?0:number(school,"bd","a");
+            int itemSys=number(item,"aS","e");
+            if(cls>0&&itemSys>0&&((cls==1||cls==2)&&itemSys!=1||(cls==3||cls==4)&&itemSys!=2||(cls==5||cls==6)&&itemSys!=3))return false;
+        }
+        return true;
+    }
     private boolean upgradeable(Object item)throws Exception{
         return item!=null&&template(item)!=null&&kind(item)>=0&&kind(item)<=9
             &&(Byte)get(template(item),"aV","c",byte.class)>=10&&maxUpgrade(item)>0;
@@ -735,7 +770,8 @@ public final class GearRuntime {
         if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();baitItem=null;}
         baitEnabled=useBait;
         saveSettings();
-        if(on)syncPickupSettings();else cancelReturn();
+        syncPickupSettings();
+        if(!on)cancelReturn();
         e.notice(on?("Đập đồ riêng: đã bật [Nhặt đồ: "+(lootGearEnabled?"Bật":"Tắt")+", Nâng đồ: "+(upgradeGearEnabled?"Bật (Đá min cấp "+minStoneLevel+", Thừa tỉ lệ <= cấp "+maxOvershootStoneLevel+")":"Tắt")+"]"):"Đập đồ riêng: đã tắt");
     }
     void checkActive()throws Exception {
@@ -987,7 +1023,7 @@ public final class GearRuntime {
                 if(item==null)continue;
                 if(isBaitItem(me,item)){baitItem=item;continue;}
                 Verdict decision=classify(item);
-                if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&wanted(me,item)&&!flag(item,"aS","c"))){info(me,item);return true;}
+                if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&kind(item)>=0&&kind(item)<=9&&!flag(item,"aS","c"))){info(me,item);return true;}
                 if(decision==Verdict.DROP)decision=Verdict.SELL;
                 if(decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
                     int slot=bagSlot(me,item);if(slot<0)continue;
@@ -995,13 +1031,27 @@ public final class GearRuntime {
                     return true;
                 }
             }
-            for(Object item:items(me,"c"))if(upgradeable(item)&&!isSkipped(item)&&!flag(item,"aS","c")&&!isInspected(item)){info(me,item);return true;}
-            for(Object item:items(me,"a"))if(item!=null&&!isBaitItem(me,item)&&wanted(me,item)&&acceptable(item)){
-                int type=kind(item);Object[] worn=items(me,"c");
-                if(type<0||type>=worn.length||worn[type]!=null&&acceptable(worn[type]))continue;
-                int level=(Byte)get(template(item),"aV","c",byte.class);
-                if(number(me,"aL","n")<level)continue;
-                equip(me,item);return true;
+            for(Object item:items(me,"c"))if(item!=null&&kind(item)>=0&&kind(item)<=9&&!isSkipped(item)&&!flag(item,"aS","c")&&!isInspected(item)){info(me,item);return true;}
+            Object[] worn=items(me,"c");
+            for(int type=0;type<Math.min(10,worn.length);type++){
+                Object current=worn[type];
+                if(current!=null&&!flag(current,"aS","c")&&!isSkipped(current))continue;
+                Object best=null;
+                for(Object item:items(me,"a")){
+                    if(!canWear(me,item)||kind(item)!=type)continue;
+                    if(best==null
+                        ||itemLevel(item)>itemLevel(best)
+                        ||(itemLevel(item)==itemLevel(best)&&wanted(me,item)&&!wanted(me,best))
+                        ||(itemLevel(item)==itemLevel(best)&&wanted(me,item)==wanted(me,best)&&number(item,"aS","f")>number(best,"aS","f"))){
+                        best=item;
+                    }
+                }
+                if(best==null)continue;
+                boolean shouldEquip=(current==null)||!acceptable(current)||(itemLevel(best)>itemLevel(current));
+                if(shouldEquip){
+                    equip(me,best);
+                    return true;
+                }
             }
         }
         Object target=target(me);
@@ -1062,15 +1112,11 @@ public final class GearRuntime {
                                 continue;
                             }
                             if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
-                        }else{
+                        }else if(kind>=0&&kind<=9){
                             if(!lootGearEnabled){
-                                skipDropped(drop);
+                                if(!listedId(id))skipDropped(drop);
                                 continue;
                             }
-                            boolean wanted=false;for(int wantedId:wanted(me))if(id==wantedId)wanted=true;
-                            if(!wanted){skipDropped(drop);continue;}
-                            boolean found=false;for(String where:new String[]{"a","c"})for(Object it:items(me,where))if(it!=null&&!isBaitItem(me,it)&&id(it)==id&&acceptable(it))found=true;
-                            if(found){skipDropped(drop);continue;}
                             if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
                         }
                     }

@@ -426,13 +426,13 @@ public final class GearTests {
             check(e.gear().classify(baitCandidate)==GearRuntime.Verdict.KEEP,"Bait item is protected as KEEP even with 5-yen trash price");
             check(e.gear().isBaitItem(me(e),baitCandidate),"isBaitItem correctly recognizes the configured bait item");
 
-            // Test 12: Auto settings sync on Menu 17 preserves user pickup choices for c6/c8
+            // Test 12: Auto settings sync on Menu 17 synchronizes c0 <-> c8 (aL.O) and c1 <-> c6 (aL.L)
             e.set(null,"aL","L",boolean.class,false);
             e.set(null,"aL","O",boolean.class,false);
             run(e,()->e.gear().syncPickupSettings());
             check((Boolean)e.field(null,"aL","M",boolean.class),"syncPickupSettings turns on Nhặt yên");
-            check(!(Boolean)e.field(null,"aL","L",boolean.class),"syncPickupSettings preserves user c6 (Nhặt đá) setting without overriding to on");
-            check(!(Boolean)e.field(null,"aL","O",boolean.class),"syncPickupSettings preserves user c8 (Nhặt trang bị) setting without overriding to on");
+            check((Boolean)e.field(null,"aL","L",boolean.class)==e.gear().upgradeGearEnabled(),"syncPickupSettings syncs c6 (Nhặt đá) with c1 (upgradeGearEnabled)");
+            check((Boolean)e.field(null,"aL","O",boolean.class)==e.gear().lootGearEnabled(),"syncPickupSettings syncs c8 (Nhặt trang bị) with c0 (lootGearEnabled)");
             check(!(Boolean)e.field(null,"aL","N",boolean.class),"syncPickupSettings turns off native Luyện đá");
 
             // Test 13: Returning to farm resumes auto command
@@ -1156,23 +1156,54 @@ public final class GearTests {
             check(e.auto50Running(), "Auto50 is resumed after returning to farm");
             check(!e.gear().isReturningToFarm(), "Returning to farm flag is cleared");
 
-            // Test 30: Disconnect/reconnect or reopen does NOT override c6 and c8 in Menu 15 to ON
+            // Test 30: Menu 17 c0/c1 synchronizes with Menu 15 c8 (aL.O) and c6 (aL.L), and equipping prefers higher item level (aV.c)
             run(e, () -> {
                 // User has Menu 17 enabled with c0=true (lootGear) and c1=false (upgradeGear)
                 e.gear().configure(true, true, false, 4, 5, 10000, true, false);
                 check(e.gear().lootGearEnabled(), "Menu 17 c0 (loot) is ON");
                 check(!e.gear().upgradeGearEnabled(), "Menu 17 c1 (upgrade) is OFF");
-
-                // User sets c6=OFF (Nhặt đá) and c8=OFF (Nhặt trang bị) in Menu 15
-                e.set(null, "aL", "L", boolean.class, false);
-                e.set(null, "aL", "O", boolean.class, false);
-                e.call(null, "x", "b", void.class, new Class<?>[0]);
+                check(!(Boolean)e.field(null, "aL", "L", boolean.class), "c6 (Nhặt đá) is OFF when c1 is OFF");
+                check((Boolean)e.field(null, "aL", "O", boolean.class), "c8 (Nhặt trang bị) is ON when c0 is ON");
+                check(!(Boolean)e.field(null, "aL", "N", boolean.class), "c7 (Luyện đá) is OFF when Menu 17 is active");
 
                 // Simulate disconnect / reopen where new GearRuntime is instantiated
                 GearRuntime reloaded = new GearRuntime(e);
-                check(!(Boolean)e.field(null, "aL", "L", boolean.class), "c6 (Nhặt đá) remains OFF after reload");
-                check(!(Boolean)e.field(null, "aL", "O", boolean.class), "c8 (Nhặt trang bị) remains OFF after reload");
+                check(!(Boolean)e.field(null, "aL", "L", boolean.class), "c6 (Nhặt đá) remains OFF after reload when c1 is OFF");
+                check((Boolean)e.field(null, "aL", "O", boolean.class), "c8 (Nhặt trang bị) remains ON after reload when c0 is ON");
+
+                // Turning off c0 also turns off c8 (aL.O)
+                e.gear().configure(false, false, false, 4, 5, 10000, true, false);
+                check(!(Boolean)e.field(null, "aL", "O", boolean.class), "c8 (Nhặt trang bị) turns OFF when c0 is turned OFF");
+                check(!(Boolean)e.field(null, "aL", "L", boolean.class), "c6 (Nhặt đá) remains OFF when Menu 17 is OFF");
+
+                // Re-enable c0=true, c1=false and test higher-level gear replacement (lv30 replaces lv20)
+                e.gear().configure(true, true, false, 4, 5, 10000, true, false);
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 35); // Character level 35
+                Object[] bag30 = (Object[])e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn30 = (Object[])e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag30, null);
+                Arrays.fill(worn30, null);
+
+                Object lv20Hat = item(e, 120, 0, 0, 100);
+                e.set(e.field(lv20Hat, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte)20);
+                goodArmor(e, lv20Hat);
+                worn30[0] = lv20Hat;
+
+                Object lv30Hat = item(e, 128, 0, 2, 100);
+                e.set(e.field(lv30Hat, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte)30);
+                goodArmor(e, lv30Hat);
+                bag30[2] = lv30Hat;
+
+                Object task = make(e, "v");
+                e.set(null, "A", "a", e.type("c"), task);
+                Field pendField = GearRuntime.class.getDeclaredField("pending"); pendField.setAccessible(true); pendField.set(e.gear(), null);
+                Field toWearField = GearRuntime.class.getDeclaredField("toWear"); toWearField.setAccessible(true); toWearField.set(e.gear(), null);
             });
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 2,
+                "Higher-level valid gear (lv30) in bag replaces lower-level worn gear (lv20)");
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
