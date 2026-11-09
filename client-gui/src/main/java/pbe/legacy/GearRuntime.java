@@ -50,6 +50,8 @@ public final class GearRuntime {
     private boolean returningToVillage;
     private boolean returningToFarm;
     private boolean inVillageMaintenance;
+    private volatile boolean remapReviving;
+    private int villageLootRetryCount;
 
     private long lastMapNavTime;
     private long mapArrivalTime;
@@ -101,14 +103,45 @@ public final class GearRuntime {
     public boolean hasFarmDestination(){
         return (farmMap>=0&&!e.isVillage(farmMap))||(e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId()));
     }
+    void onNativeRevive(){
+        if(!returningToVillage&&!returningToFarm&&!inVillageMaintenance){
+            remapReviving=true;
+        }
+    }
+    private boolean isTaskRemappingToMonsterMap(Object task){
+        if(inVillageMaintenance||returningToVillage||returningToFarm)return false;
+        if(task==null)return false;
+        try{
+            if(e.auto50Running()||e.type("Auto50Task").isInstance(task))return true;
+        }catch(Throwable ignored){}
+        try{
+            if(e.type("v").isInstance(task)||e.type("w").isInstance(task)){
+                boolean remapEnabled=flag(null,"aL","R");
+                int taskMap=number(task,"c","a");
+                if(remapEnabled&&remapReviving&&taskMap>0&&!e.isVillage(taskMap)){
+                    return true;
+                }
+            }
+        }catch(Throwable ignored){}
+        return false;
+    }
     public boolean isPausingAuto(){
         if(!enabled)return false;
-        boolean hasFarm=hasFarmDestination();
         boolean inVillage=false;
         try{inVillage=village();}catch(Throwable ignored){}
-        boolean pausing=returningToVillage||returningToFarm||(inVillage&&(hasFarm||inVillageMaintenance));
-        if(pausing&&!e.closed)ensurePauseTicker();
-        return pausing;
+        if(returningToVillage||returningToFarm||(inVillage&&inVillageMaintenance)){
+            if(!e.closed)ensurePauseTicker();
+            return true;
+        }
+        boolean hasFarm=hasFarmDestination();
+        if(inVillage&&hasFarm){
+            try{
+                if(isTaskRemappingToMonsterMap(active()))return false;
+            }catch(Throwable ignored){}
+            if(!e.closed)ensurePauseTicker();
+            return true;
+        }
+        return false;
     }
     void cancelReturn(){
         pending=null;
@@ -116,16 +149,19 @@ public final class GearRuntime {
         returningToVillage=false;
         returningToFarm=false;
         inVillageMaintenance=false;
+        remapReviving=false;
+        villageLootRetryCount=0;
         farmMap=-1;
         farmZone=-1;
         farmCommand="";
         resetZoneSwitch();
         upgradeTimeouts.clear();
         skipUpgradeTemplateId.clear();
-        skipUntil.clear();
-        skipItemKeys.clear();
-        inspectedItems.clear();
-        inspectedKeys.clear();
+        synchronized(skipUntil){
+            skipUntil.clear();
+            skipItemKeys.clear();
+            inspectedItems.clear();
+        }
         Thread t=pauseTicker;
         if(t!=null)t.interrupt();
     }
@@ -288,10 +324,29 @@ public final class GearRuntime {
         try{
             Object me=player();
             Object drop=me!=null?get(me,"aL","a",e.type("cB")):null;
+            if(drop==null&&me!=null){
+                Vector<?> ground=(Vector<?>)get(null,"bP","k",e.type("cv"));
+                if(ground!=null){
+                    int mx=number(me,"aL","a"),my=number(me,"aL","b");
+                    int bestDist=Integer.MAX_VALUE;
+                    for(Object cand:ground.toArray()){
+                        if(cand==null||flag(cand,"cB","a"))continue;
+                        int dx=Math.abs(number(cand,"cB","c")-mx);
+                        int dy=Math.abs(number(cand,"cB","d")-my);
+                        int dist=dx+dy;
+                        if(dist<=120&&dist<bestDist){
+                            bestDist=dist;
+                            drop=cand;
+                        }
+                    }
+                }
+            }
             if(drop!=null){
                 e.set(drop,"cB","a",boolean.class,true);
                 e.set(drop,"cB","a",long.class,System.currentTimeMillis()-9000L);
-                otherPlayerDrops.put(drop,System.currentTimeMillis()+3000L);
+                synchronized(otherPlayerDrops){
+                    otherPlayerDrops.put(drop,System.currentTimeMillis()+3000L);
+                }
             }
         }catch(Throwable ignored){}
     }
@@ -304,64 +359,78 @@ public final class GearRuntime {
             return false;
         }
     }
-    private void processOtherPlayerDrops(){
-        if(otherPlayerDrops.isEmpty())return;
-        long now=System.currentTimeMillis();
-        for(Iterator<Map.Entry<Object,Long>> it=otherPlayerDrops.entrySet().iterator();it.hasNext();){
-            Map.Entry<Object,Long> entry=it.next();
-            Object drop=entry.getKey();
-            if(!isDropOnGround(drop)){
-                it.remove();
-                continue;
-            }
-            if(now>=entry.getValue()){
-                try{
-                    e.set(drop,"cB","a",boolean.class,false);
-                }catch(Throwable ignored){}
-                it.remove();
+    void processOtherPlayerDrops(){
+        synchronized(otherPlayerDrops){
+            if(otherPlayerDrops.isEmpty())return;
+            long now=System.currentTimeMillis();
+            for(Iterator<Map.Entry<Object,Long>> it=otherPlayerDrops.entrySet().iterator();it.hasNext();){
+                Map.Entry<Object,Long> entry=it.next();
+                Object drop=entry.getKey();
+                if(!isDropOnGround(drop)){
+                    it.remove();
+                    continue;
+                }
+                if(now>=entry.getValue()){
+                    try{
+                        e.set(drop,"cB","a",boolean.class,false);
+                        e.set(drop,"cB","a",long.class,0L);
+                    }catch(Throwable ignored){}
+                    it.remove();
+                }
             }
         }
     }
     private String itemKey(Object item){
         try{
             int itemId=id(item);
-            int itemKind=kind(item);
             Object me=player();
-            int bSlot=me!=null?bagSlot(me,item):-1;
-            if(bSlot>=0)return "bag:"+itemId+":"+bSlot;
-            return "body:"+itemId+":"+itemKind;
+            if(me!=null){
+                int bSlot=exactBagSlot(me,item);
+                if(bSlot>=0)return "bag:"+itemId+":"+bSlot;
+                Object[] equipped=items(me,"c");
+                if(equipped!=null){
+                    for(int i=0;i<equipped.length;i++){
+                        if(equipped[i]==item)return "body:"+itemId+":"+i;
+                    }
+                }
+            }
+            return null;
         }catch(Exception e){
             return null;
         }
     }
     private final Set<Object> inspectedItems=Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Set<String> inspectedKeys=new HashSet<>();
     private boolean isInspected(Object item){
         if(item==null)return false;
-        if(inspectedItems.contains(item))return true;
-        String key=itemKey(item);
-        return key!=null&&inspectedKeys.contains(key);
+        try{
+            if(flag(item,"aS","c"))return true;
+        }catch(Throwable ignored){}
+        synchronized(skipUntil){
+            return inspectedItems.contains(item);
+        }
     }
     private void markInspected(Object item){
         if(item==null)return;
-        inspectedItems.add(item);
-        String key=itemKey(item);
-        if(key!=null)inspectedKeys.add(key);
+        synchronized(skipUntil){
+            inspectedItems.add(item);
+        }
     }
     private boolean isSkipped(Object item){
         if(item==null)return false;
         long now=System.currentTimeMillis();
-        Long until=skipUntil.get(item);
-        if(until!=null){
-            if(now>=until)skipUntil.remove(item);
-            else return true;
-        }
         String key=itemKey(item);
-        if(key!=null){
-            Long keyUntil=skipItemKeys.get(key);
-            if(keyUntil!=null){
-                if(now>=keyUntil)skipItemKeys.remove(key);
+        synchronized(skipUntil){
+            Long until=skipUntil.get(item);
+            if(until!=null){
+                if(now>=until)skipUntil.remove(item);
                 else return true;
+            }
+            if(key!=null){
+                Long keyUntil=skipItemKeys.get(key);
+                if(keyUntil!=null){
+                    if(now>=keyUntil)skipItemKeys.remove(key);
+                    else return true;
+                }
             }
         }
         return false;
@@ -369,9 +438,36 @@ public final class GearRuntime {
     private void skipItem(Object item,long ms){
         if(item==null)return;
         long until=System.currentTimeMillis()+ms;
-        skipUntil.put(item,until);
         String key=itemKey(item);
-        if(key!=null)skipItemKeys.put(key,until);
+        synchronized(skipUntil){
+            skipUntil.put(item,until);
+            if(key!=null)skipItemKeys.put(key,until);
+        }
+    }
+    private void unskipItem(Object item){
+        if(item==null)return;
+        String key=itemKey(item);
+        synchronized(skipUntil){
+            skipUntil.remove(item);
+            if(key!=null)skipItemKeys.remove(key);
+        }
+    }
+    private void unskipBagLootItems(Object me){
+        try{
+            Object[] bag=me!=null?items(me,"a"):null;
+            if(bag==null)return;
+            for(int i=0;i<bag.length;i++){
+                Object it=bag[i];
+                if(it==null||isBaitItem(me,it))continue;
+                int k=kind(it);
+                if((k>=0&&k<=9)||(k>=29&&k<=32)){
+                    unskipItem(it);
+                    synchronized(skipUntil){
+                        skipItemKeys.remove("bag:"+id(it)+":"+i);
+                    }
+                }
+            }
+        }catch(Throwable ignored){}
     }
     private boolean isUpgradeSkipped(Object item){
         if(item==null)return false;
@@ -503,6 +599,10 @@ public final class GearRuntime {
     Verdict classify(Object item)throws Exception {
         if(item==null||template(item)==null)return Verdict.KEEP;
         if(item==baitItem||isSkipped(item))return Verdict.KEEP;
+        return classifyIgnoringSkip(item);
+    }
+    private Verdict classifyIgnoringSkip(Object item)throws Exception {
+        if(item==null||template(item)==null||item==baitItem)return Verdict.KEEP;
         int type=kind(item);
         if(listed(item)||number(item,"aS","f")>0)return Verdict.KEEP;
         if(type<0||type>9){
@@ -519,6 +619,31 @@ public final class GearRuntime {
         if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
         else good&=option(item,6)&&option(item,7)&&category(item,0)>=2&&(type!=8||option(item,16));
         return good?Verdict.KEEP:Verdict.SELL;
+    }
+    private boolean shouldRetryBeforeAutoDisableLoot(Object me)throws Exception {
+        Object[] bag=items(me,"a");
+        if(bag==null)return false;
+        for(Object it:bag){
+            if(it!=null&&!isBaitItem(me,it)&&!isSkipped(it)&&classify(it)==Verdict.INFO){
+                return true;
+            }
+        }
+        boolean hasRetryableSkipped=false;
+        for(Object it:bag){
+            if(it==null||isBaitItem(me,it)||!isSkipped(it))continue;
+            Verdict raw=classifyIgnoringSkip(it);
+            if(raw==Verdict.INFO||raw==Verdict.SELL||raw==Verdict.DROP){
+                hasRetryableSkipped=true;
+                break;
+            }
+        }
+        if(hasRetryableSkipped&&villageLootRetryCount<2){
+            villageLootRetryCount++;
+            unskipBagLootItems(me);
+            e.notice("[Đập đồ riêng] Còn trang bị trong túi chưa quét xong hoặc tạm hoãn bán -> Thử kiểm tra/bán lại tại làng (lượt "+villageLootRetryCount+"/2) trước khi tắt nhặt đồ...");
+            return true;
+        }
+        return false;
     }
     int[] wanted(Object me)throws Exception {
         Object school=get(me,"aL","a",e.type("bd"));
@@ -954,6 +1079,7 @@ public final class GearRuntime {
         currentRoundTarget=6;
         roundTriedSlots.clear();
         focusedSlot=-1;
+        villageLootRetryCount=0;
         saveSettings();
         syncPickupSettings();
         if(!on)cancelReturn();
@@ -967,6 +1093,8 @@ public final class GearRuntime {
         if(!inTick.compareAndSet(false,true))return false;
         try{
             Object task=active();
+            if(task!=null)processOtherPlayerDrops();
+            if(task==null&&!returningToVillage&&!returningToFarm&&!inVillageMaintenance)remapReviving=false;
             if(!enabled)return false;
             if(task==null&&!isPausingAuto())return false;
             if(!isPausingAuto()&&isPkNegative(task))return false;
@@ -984,6 +1112,7 @@ public final class GearRuntime {
                     }
                     return true;
                 }
+                remapReviving=true;
                 return false;
             }
             if(blocked){
@@ -1027,6 +1156,14 @@ public final class GearRuntime {
     }
     int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
     private boolean village()throws Exception{int map=(Short)get(null,"cG","a",short.class);return e.isVillage(map);}
+    int exactBagSlot(Object me,Object item)throws Exception{
+        if(item==null||me==null)return -1;
+        Object[] bag=items(me,"a");if(bag==null)return -1;
+        for(int i=0;i<bag.length;i++){
+            if(bag[i]==item)return i;
+        }
+        return -1;
+    }
     int bagSlot(Object me,Object item)throws Exception{
         if(item==null)return -1;
         Object[] bag=items(me,"a");if(bag==null)return -1;
@@ -1088,10 +1225,12 @@ public final class GearRuntime {
     private void info(Object me,Object item)throws Exception{
         if(item==null||isSkipped(item))return;
         int type=-1,slot=-1;
-        int bSlot=bagSlot(me,item);
+        int bSlot=exactBagSlot(me,item);
+        if(bSlot<0)bSlot=bagSlot(me,item);
         if(bSlot>=0){
             type=3;
             slot=bSlot;
+            try{e.set(item,"aS","c",int.class,bSlot);}catch(Throwable ignored){}
         }else{
             Object[] equipped=items(me,"c");
             if(equipped!=null){
@@ -1192,6 +1331,11 @@ public final class GearRuntime {
         if(pending!=null)return finish(me);
         if(number(me,"aL","q")<=0)return false; // Let the original auto perform its respawn.
         if(toWear!=null){equip(me,toWear);return true;}
+        boolean isTown=village();
+        boolean remappingThroughTown=isTown&&isTaskRemappingToMonsterMap(task);
+        if(remappingThroughTown&&free(me)>5){
+            return false;
+        }
         if(baitEnabled&&upgradeGearEnabled){
             chooseBait(me);
             if(baitItem!=null&&bagSlot(me,baitItem)<0){
@@ -1200,10 +1344,9 @@ public final class GearRuntime {
                 chooseBait(me);
             }
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
-            if(baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
+            if(!remappingThroughTown&&baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
         }
         boolean atKenshinto=atKenshintoVillage();
-        boolean isTown=village();
         boolean hasSell=hasSellableTrash(me);
         if(lootGearEnabled){
             for(Object item:items(me,"a")){
@@ -1212,9 +1355,13 @@ public final class GearRuntime {
                 Verdict decision=classify(item);
                 if(!isSkipped(item)&&!isInspected(item)&&(decision==Verdict.INFO||decision==Verdict.KEEP&&kind(item)>=0&&kind(item)<=9&&!flag(item,"aS","c"))){info(me,item);return true;}
                 if(decision==Verdict.DROP)decision=Verdict.SELL;
-                if(decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
-                    int slot=bagSlot(me,item);if(slot<0)continue;
-                    request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
+                if(!remappingThroughTown&&decision==Verdict.SELL&&atKenshinto&&!returningToVillage&&!returningToFarm){
+                    int slot=exactBagSlot(me,item);
+                    if(slot<0)slot=bagSlot(me,item);
+                    if(slot<0)continue;
+                    final int sellSlot=slot;
+                    try{e.set(item,"aS","c",int.class,sellSlot);}catch(Throwable ignored){}
+                    request(Action.SELL,item,sellSlot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},sellSlot,Math.max(1,number(item,"aS","d"))));
                     return true;
                 }
             }
@@ -1272,11 +1419,58 @@ public final class GearRuntime {
         int targetMap=targetVillageMap();
         int targetZone=targetVillageZone();
 
+        if(remappingThroughTown){
+            boolean shouldReturnToVillage=free(me)<=5&&(lootGearEnabled||needVillage);
+            if(!shouldReturnToVillage)return false;
+            int taskMap=-1,taskZone=-1;
+            try{taskMap=number(task,"c","a");taskZone=number(task,"c","b");}catch(Throwable ignored){}
+            if(taskMap>=0&&!e.isVillage(taskMap)){
+                farmMap=taskMap;
+                farmZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                e.resumeLocation(farmMap,farmZone);
+            }
+            boolean isAuto50=e.auto50Running();
+            if(!isAuto50&&task!=null){
+                try{isAuto50=e.type("Auto50Task").isInstance(task);}catch(Throwable ignored){}
+            }
+            if(isAuto50)farmCommand="auto50 on";
+            else if(farmCommand.isEmpty())farmCommand=!e.resumeTaskCommand().isEmpty()?e.resumeTaskCommand():"ts";
+            e.resumeAutoTask(farmCommand);
+            String taskLabel="auto50 on".equals(farmCommand)?"Auto50":"tàn sát";
+            e.notice("Đập đồ riêng: hành trang còn "+free(me)+" ô trống (<= 5); tạm dừng "+taskLabel+" tại bãi map "+farmMap+" khu "+farmZone+" để về làng xử lý");
+            returning=true;
+            returningToVillage=true;
+            inVillageMaintenance=true;
+            remapReviving=false;
+            villageLootRetryCount=0;
+            unskipBagLootItems(me);
+            if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
+            resetZoneSwitch();
+            lastMapNavTime=0;
+            try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p");}catch(Exception ignored){}
+            try{e.set(null,"A","a",e.type("c"),null);}catch(Exception ignored){}
+            lastMapNavTime=System.currentTimeMillis();
+            ensurePauseTicker();
+            if(map!=targetMap){
+                e.notice("Đập đồ riêng: đang di chuyển đến "+(targetMap==10?"Làng Kojin (Map 10)":"Làng Tone (Map 22)"));
+                navigateMap(null,targetMap);
+            }
+            return true;
+        }
+
         if(!isTown&&!returningToVillage&&!returningToFarm){
             if(isPkNegative(task))return false;
             if(task!=null&&map>=0){
-                farmMap=map;
-                farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+                int taskMap=-1,taskZone=-1;
+                try{taskMap=number(task,"c","a");taskZone=number(task,"c","b");}catch(Throwable ignored){}
+                if(remapReviving&&taskMap>0&&!e.isVillage(taskMap)&&map!=taskMap){
+                    farmMap=taskMap;
+                    farmZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                } else {
+                    remapReviving=false;
+                    farmMap=map;
+                    farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+                }
                 boolean isAuto50=e.auto50Running();
                 if(!isAuto50){
                     try{isAuto50=e.type("Auto50Task").isInstance(task);}catch(Throwable ignored){}
@@ -1291,12 +1485,15 @@ public final class GearRuntime {
                 }
                 e.resumeLocation(farmMap,farmZone);
                 e.resumeAutoTask(farmCommand);
+            } else {
+                remapReviving=false;
             }
             boolean shouldReturnToVillage=free(me)<=5&&(lootGearEnabled||needVillage);
             if(!shouldReturnToVillage){
                 returning=false;
                 returningToVillage=false;
                 inVillageMaintenance=false;
+                villageLootRetryCount=0;
                 kojinNavStartTime=0;
                 resetZoneSwitch();
                 if(free(me)>2){
@@ -1322,8 +1519,10 @@ public final class GearRuntime {
                 }
                 return false;
             }
-            farmMap=map;
-            farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+            if(farmMap<0||e.isVillage(farmMap)){
+                farmMap=map;
+                farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+            }
             e.resumeLocation(farmMap,farmZone);
             boolean isAuto50=e.auto50Running();
             if(!isAuto50&&task!=null){
@@ -1337,6 +1536,9 @@ public final class GearRuntime {
             returning=true;
             returningToVillage=true;
             inVillageMaintenance=true;
+            remapReviving=false;
+            villageLootRetryCount=0;
+            unskipBagLootItems(me);
             if(kojinNavStartTime==0&&!kojinBlocked)kojinNavStartTime=System.currentTimeMillis();
             resetZoneSwitch();
             lastMapNavTime=0;
@@ -1371,6 +1573,8 @@ public final class GearRuntime {
                     returningToVillage=false;
                     kojinNavStartTime=0;
                     returning=false;
+                    villageLootRetryCount=0;
+                    unskipBagLootItems(me);
                     e.notice("Đập đồ riêng: khu "+targetZone+" không vào được sau 3 lượt chuyển; ở lại khu "+zone+" để làm việc");
                 } else {
                     if(now-lastZoneSwitchTime>=4000){
@@ -1386,6 +1590,8 @@ public final class GearRuntime {
                 returningToVillage=false;
                 kojinNavStartTime=0;
                 returning=false;
+                villageLootRetryCount=0;
+                unskipBagLootItems(me);
             }
         }
 
@@ -1432,6 +1638,8 @@ public final class GearRuntime {
             farmZone=-1;
             farmCommand="";
             returningToFarm=false;
+            inVillageMaintenance=false;
+            villageLootRetryCount=0;
             returning=false;
             upgradeTimeouts.clear();
             resetZoneSwitch();
@@ -1444,8 +1652,12 @@ public final class GearRuntime {
             if(hasSell){
                 for(Object item:items(me,"a")){
                     if(item!=null&&!isBaitItem(me,item)&&classify(item)==Verdict.SELL){
-                        int slot=bagSlot(me,item);if(slot<0)continue;
-                        request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
+                        int slot=exactBagSlot(me,item);
+                        if(slot<0)slot=bagSlot(me,item);
+                        if(slot<0)continue;
+                        final int sellSlot=slot;
+                        try{e.set(item,"aS","c",int.class,sellSlot);}catch(Throwable ignored){}
+                        request(Action.SELL,item,sellSlot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},sellSlot,Math.max(1,number(item,"aS","d"))));
                         return true;
                     }
                 }
@@ -1469,9 +1681,13 @@ public final class GearRuntime {
             }
 
             if(stoneTrash){
-                Object item=lowestDisposableStone(me);int slot=bagSlot(me,item);
+                Object item=lowestDisposableStone(me);
+                int slot=exactBagSlot(me,item);
+                if(slot<0)slot=bagSlot(me,item);
                 if(slot>=0){
-                    request(Action.SELL,item,slot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},slot,Math.max(1,number(item,"aS","d"))));
+                    final int sellSlot=slot;
+                    try{e.set(item,"aS","c",int.class,sellSlot);}catch(Throwable ignored){}
+                    request(Action.SELL,item,sellSlot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},sellSlot,Math.max(1,number(item,"aS","d"))));
                     return true;
                 }
             }
@@ -1479,18 +1695,10 @@ public final class GearRuntime {
             // All 3 village steps completed! Time to return to farm map!
             if(!upgrade&&stone<0&&!hasSell&&!stoneTrash&&toWear==null){
                 if(lootGearEnabled&&free(me)<=5&&!hasSellableTrash(me)){
-                    boolean hasUninspected=false;
-                    for(Object it:items(me,"a")){
-                        if(it!=null&&!isSkipped(it)&&!isInspected(it)&&classify(it)==Verdict.INFO){
-                            hasUninspected=true;
-                            break;
-                        }
-                    }
-                    if(!hasUninspected){
-                        autoDisableLootGear();
-                    } else {
+                    if(shouldRetryBeforeAutoDisableLoot(me)){
                         return true;
                     }
+                    autoDisableLootGear();
                 }
                 if(upgradeGearEnabled&&target!=null){
                     if(useBait&&canUpgradeTarget){
@@ -1536,18 +1744,10 @@ public final class GearRuntime {
         if(isTown&&!returningToVillage&&!returningToFarm&&!needVillage&&toWear==null){
             if(task!=null)return false; // Native auto is already running and navigating
             if(lootGearEnabled&&free(me)<=5&&!hasSellableTrash(me)){
-                boolean hasUninspected=false;
-                for(Object it:items(me,"a")){
-                    if(it!=null&&!isSkipped(it)&&!isInspected(it)&&classify(it)==Verdict.INFO){
-                        hasUninspected=true;
-                        break;
-                    }
-                }
-                if(!hasUninspected){
-                    autoDisableLootGear();
-                } else {
+                if(shouldRetryBeforeAutoDisableLoot(me)){
                     return true;
                 }
+                autoDisableLootGear();
             }
             if(upgradeGearEnabled&&target!=null&&!upgrade&&stone<0){
                 if(useBait&&canUpgradeTarget){
@@ -1721,6 +1921,9 @@ public final class GearRuntime {
         return true;
     }
     void sending(Protocol.Packet packet){
+        if(packet.command()==-9&&!returningToVillage&&!returningToFarm&&!inVillageMaintenance){
+            remapReviving=true;
+        }
         Pending p=pending;
         if(ownSend.get()&&p!=null&&(packet.command()==21&&p.action==Action.UPGRADE||packet.command()==20&&p.action==Action.STONE)){
             long now=System.nanoTime();p.sentNanos=now;p.sentMillis=System.currentTimeMillis();
@@ -1960,7 +2163,7 @@ public final class GearRuntime {
                 if(!hasOptions){
                     try{
                         Object[] bag=items(me,"a");
-                        if(p.slot>=0&&p.slot<bag.length&&bag[p.slot]!=null){
+                        if(p.slot>=0&&p.slot<bag.length&&bag[p.slot]==p.item){
                             hasOptions=flag(bag[p.slot],"aS","c");
                         }
                     }catch(Throwable ignored){}
@@ -1968,7 +2171,7 @@ public final class GearRuntime {
                 if(!hasOptions){
                     try{
                         Object[] worn=items(me,"c");
-                        if(p.slot>=0&&p.slot<worn.length&&worn[p.slot]!=null){
+                        if(p.slot>=0&&p.slot<worn.length&&worn[p.slot]==p.item){
                             hasOptions=flag(worn[p.slot],"aS","c");
                         }
                     }catch(Throwable ignored){}
@@ -1976,30 +2179,21 @@ public final class GearRuntime {
                 if(!hasOptions){
                     try{
                         Vector<?> opts=(Vector<?>)get(p.item,"aS","a",e.type("cv"));
-                        if(opts!=null&&!opts.isEmpty())hasOptions=true;
+                        if(opts!=null&&!opts.isEmpty()){
+                            hasOptions=true;
+                            e.set(p.item,"aS","c",boolean.class,true);
+                        }
                     }catch(Throwable ignored){}
                 }
-                if(hasOptions||p.ack){
+                if(hasOptions){
                     e.notice("[Đập đồ riêng] Đã cập nhật chỉ số cho "+itemName(p.item));
                     markInspected(p.item);
-                    try{
-                        Object[] bag=items(me,"a");
-                        if(p.slot>=0&&bag!=null&&p.slot<bag.length&&bag[p.slot]!=null){
-                            markInspected(bag[p.slot]);
-                        }
-                    }catch(Throwable ignored){}
-                    try{
-                        Object[] worn=items(me,"c");
-                        if(p.slot>=0&&worn!=null&&p.slot<worn.length&&worn[p.slot]!=null){
-                            markInspected(worn[p.slot]);
-                        }
-                    }catch(Throwable ignored){}
                 } else {
-                    skipItem(p.item,300000);
+                    skipItem(p.item,30000);
                     e.notice("Đập đồ riêng: server chưa trả đủ option · bỏ qua tạm thời");
                 }
             }
-            case DROP,SELL -> {if(bagSlot(me,p.item)>=0){skipItem(p.item,30000);e.notice("Đập đồ riêng: túi đồ chưa xác nhận xóa vật phẩm");}}
+            case DROP,SELL -> {if(exactBagSlot(me,p.item)>=0){skipItem(p.item,30000);e.notice("Đập đồ riêng: túi đồ chưa xác nhận xóa vật phẩm");}}
             case UNEQUIP -> {
                 int bSlot=bagSlot(me,p.item);
                 if(bSlot<0){
@@ -2234,16 +2428,19 @@ public final class GearRuntime {
         e.set(null,"bP",name,tray.getClass(),tray);
     }
     void received(Protocol.Packet packet)throws Exception {
-        Pending p=pending;if(p==null)return;
         int cmd=packet.command();
-        if(cmd==-26){
+        Pending p=pending;
+        if(cmd==-26||cmd==-24){
             try{
                 String msg=packet.reader().readUTF();
-                lastPendingNotice=msg;
-                e.notice("[Đập đồ riêng] Phản hồi thông báo từ server khi đang chờ "+p.action+": \""+msg+"\"");
+                if(p!=null){
+                    lastPendingNotice=msg;
+                    if(cmd==-26)e.notice("[Đập đồ riêng] Phản hồi thông báo từ server khi đang chờ "+p.action+": \""+msg+"\"");
+                }
                 onNotice(msg);
             }catch(Exception ignored){}
         }
+        if(p==null)return;
         if(cmd==30&&packet.size()>0){
             int b0=packet.bytes()[0]&0xFF;
             if(p.action==Action.OPEN_STONE&&b0!=11&&b0!=12){
@@ -2262,9 +2459,26 @@ public final class GearRuntime {
             e.notice("[Đập đồ riêng] Nhận phản hồi chỉ số trang bị (opcode 42, size="+packet.size()+")");
         }
         boolean ack=switch(p.action){
-            case INFO -> cmd==42;
-            case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&bagSlot(player(),p.item)<0;
-            case SELL -> cmd==14&&bagSlot(player(),p.item)<0;
+            case INFO -> cmd==42&&(packet.size()<2||(packet.bytes()[1]&0xFF)==p.slot);
+            case DROP -> cmd==-12&&packet.size()>=7&&(packet.bytes()[0]&255)==p.slot&&exactBagSlot(player(),p.item)<0;
+            case SELL -> {
+                if(cmd!=14)yield false;
+                int soldSlot=packet.size()>=1?(packet.bytes()[0]&0xFF):-1;
+                if(soldSlot>=0&&soldSlot!=p.slot)yield false;
+                Object meObj=player();
+                if(meObj!=null&&soldSlot==p.slot){
+                    Object[] b=items(meObj,"a");
+                    if(b!=null&&p.slot>=0&&p.slot<b.length&&b[p.slot]==p.item&&number(p.item,"aS","d")<=0){
+                        b[p.slot]=null;
+                    }
+                    try{
+                        synchronized(skipUntil){
+                            skipItemKeys.remove("bag:"+id(p.item)+":"+p.slot);
+                        }
+                    }catch(Throwable ignored){}
+                }
+                yield exactBagSlot(meObj,p.item)<0;
+            }
             case UNEQUIP -> cmd==15&&bagSlot(player(),p.item)>=0;
             case EQUIP -> cmd==11&&(bagSlot(player(),p.item)<0||worn(player(),p.item));
             case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==10;

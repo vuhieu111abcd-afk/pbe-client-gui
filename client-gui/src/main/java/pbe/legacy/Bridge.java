@@ -25,6 +25,7 @@ public final class Bridge {
     public static void gc() {} // Original invokes global GC during rendering; never stop all accounts for it.
     public static void revive(boolean waitForParty)throws Exception {
         LegacyEngine e=engine();
+        if(e.gear()!=null)e.gear().onNativeRevive();
         try {
             e.call(null,"c","pbeOriginalRevive",void.class,new Class<?>[]{boolean.class},waitForParty);
         } catch(java.lang.reflect.InvocationTargetException error) {
@@ -43,7 +44,13 @@ public final class Bridge {
     }
     private static Object filter(String name,Class<?> result)throws Exception{return engine().call(null,"G",name,result,new Class<?>[0]);}
     private static boolean ownsGear()throws Exception{return engine().gear()!=null&&engine().gear().ownsFilters();}
-    public static boolean gearTick(){try{return ownsGear()?engine().gear().tick():(Boolean)filter("b",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
+    public static boolean gearTick(){
+        try{
+            LegacyEngine cur=engine();
+            if(cur.gear()!=null)cur.gear().processOtherPlayerDrops();
+            return ownsGear()?cur.gear().tick():(Boolean)filter("b",boolean.class);
+        }catch(Exception ex){throw new IllegalStateException(ex);}
+    }
     public static void filterNormal(){try{if(!ownsGear())filter("b",void.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
     public static void filterMany(){try{if(!ownsGear())filter("c",void.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
     public static boolean filterReturn(){try{return !ownsGear()&&(Boolean)filter("c",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}

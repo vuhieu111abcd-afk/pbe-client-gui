@@ -1394,6 +1394,221 @@ public final class GearTests {
                 check(focField.getInt(e.gear()) == 1, "Focused slot switches to 1");
             });
 
+            // Test 35: Bug #1 - Remap through Kenshinto villages on death with free(me) > 5 does NOT refine stones or hijack Remap
+            Object[] remapTaskHolder = new Object[1];
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, true, 1, 5, 10000, true, false);
+                Object me = me(e);
+                e.set(me, "aL", "X", int.class, 20000);
+                e.set(me, "aL", "q", int.class, 100);
+                e.set(null, "aL", "R", boolean.class, true); // Remap ON
+
+                Object task35 = make(e, "v");
+                e.set(task35, "c", "a", int.class, 67);
+                e.set(task35, "c", "b", int.class, 18);
+                e.set(null, "A", "a", e.type("c"), task35);
+                remapTaskHolder[0] = task35;
+
+                // Farming at Map 67 Khu 18 with 3 combinable stones in bag (21/24 free > 5)
+                e.set(null, "cG", "a", short.class, (short) 67);
+                e.set(null, "cG", "b", byte.class, (byte) 18);
+                ground(e).clear();
+                Object[] bag35 = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn35 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag35, null);
+                Arrays.fill(worn35, null);
+                Object armor35 = item(e, 128, 0, 0, 100);
+                goodArmor(e, armor35);
+                e.set(armor35, "aS", "f", int.class, 5);
+                worn35[0] = armor35;
+                for (int i = 0; i < 3; i++) bag35[i] = item(e, 0, 26, i, 5);
+            });
+            tick(e);
+            check(e.gear().farmMap() == 67 && e.gear().farmZone() == 18, "Farming location Map 67 Khu 18 recorded");
+
+            // Simulate character dying at Map 67 and reviving to Kenshinto save-point village (Làng Tone, Map 22)
+            run(e, () -> {
+                e.set(me(e), "aL", "q", int.class, 0);
+                e.gear().onNativeRevive();
+                e.set(me(e), "aL", "q", int.class, 100);
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+            });
+            sent.clear();
+            check(!e.gear().isPausingAuto(), "isPausingAuto stays false when remapping through Kenshinto village with free > 5");
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 30 || p.command() == 20 || p.command() == 15 || p.command() == 21),
+                "No Kenshinto stone refining or upgrade packets sent while remapping through village with free > 5");
+            check(!e.gear().isReturningToFarm(), "GearRuntime does not hijack navigation with returningToFarm during native Remap");
+            check(e.field(null, "A", "a", e.type("c")) == remapTaskHolder[0], "Native Remap task remains untouched in A.a");
+
+            // Simulate walking through intermediate monster Map 23 and a 2nd Kenshinto village (Làng Chakumi, Map 38) on the way to Map 67
+            run(e, () -> {
+                e.set(null, "cG", "a", short.class, (short) 23);
+                e.set(null, "cG", "b", byte.class, (byte) 4);
+            });
+            sent.clear();
+            tick(e);
+            check(e.gear().farmMap() == 67 && e.gear().farmZone() == 18,
+                "Transit monster map 23 does not overwrite saved farming destination Map 67 Khu 18");
+            run(e, () -> {
+                e.set(null, "cG", "a", short.class, (short) 38);
+                e.set(null, "cG", "b", byte.class, (byte) 7);
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 30 || p.command() == 20),
+                "Second village on Remap route also does not trigger premature stone refining");
+
+            // Arrive back at destination Map 67 Khu 18
+            run(e, () -> {
+                e.set(null, "cG", "a", short.class, (short) 67);
+                e.set(null, "cG", "b", byte.class, (byte) 18);
+            });
+            tick(e);
+            check(!(Boolean) field(e.gear(), "remapReviving"), "remapReviving clears once character arrives back at Map 67");
+
+            // Test 36: Bug #2 - Duplicate trash templates, re-looted same slot after sale, and skipped INFO retry before autoDisableLootGear
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                e.set(null, "A", "a", e.type("c"), make(e, "v"));
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 15);
+                set(e.gear(), "currentMapTracker", 22);
+                set(e.gear(), "mapArrivalTime", System.currentTimeMillis() - 15000);
+
+                Object[] bag36 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object[] worn36 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag36, null);
+                Arrays.fill(worn36, null);
+                Object wornGood = item(e, 128, 0, 0, 100);
+                goodArmor(e, wornGood);
+                worn36[0] = wornGood;
+
+                // Part A: Two trash items with identical template ID 128 (+0) in slots 2 and 5
+                bag36[2] = item(e, 128, 0, 0, 100); // deliberately mismatched aS.c=0 to verify slot sync before SELL
+                bag36[5] = item(e, 128, 0, 0, 100);
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 14 && p.bytes()[0] == 2), "Sells first duplicate trash item at slot 2");
+            receive(e, Protocol.packet(14, o -> { o.writeByte(2); o.writeInt(20500); }));
+            check((Boolean) field(field(e.gear(), "pending"), "ack"),
+                "SELL of slot 2 acknowledges immediately even when slot 5 holds same template ID");
+            check(((Object[]) e.field(me(e), "aL", "a", e.type("[LaS;")))[2] == null, "Slot 2 cleared by native opcode 14 handler after aS.c sync");
+            tick(e);
+            check(field(e.gear(), "pending") == null, "finish() clears acknowledged SELL pending for slot 2");
+
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 14 && p.bytes()[0] == 5), "Immediately sells second duplicate trash item at slot 5 without timeout/skip");
+            receive(e, Protocol.packet(14, o -> { o.writeByte(5); o.writeInt(20600); }));
+            check((Boolean) field(field(e.gear(), "pending"), "ack"), "SELL of slot 5 acknowledges cleanly");
+            tick(e);
+            check(field(e.gear(), "pending") == null, "finish() clears acknowledged SELL pending for slot 5");
+
+            // Part B: Re-looting a new uninspected item of the SAME template ID 128 into previously inspected/sold slot 2
+            run(e, () -> {
+                Object[] bag36 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object freshDrop = item(e, 128, 0, 2, 100);
+                e.set(freshDrop, "aS", "c", boolean.class, false); // uninspected!
+                bag36[2] = freshDrop;
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes()[0] == 3 && p.bytes()[1] == 2),
+                "Fresh drop in previously used bag slot 2 sends opcode 42 INFO instead of stale slot-key skip");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(3); o.writeByte(2); o.writeLong(0); o.writeInt(0); o.writeInt(0); o.writeInt(0); o.writeByte(0);
+                o.writeByte(6); o.writeInt(10); // insufficient options -> trash
+            }));
+            tick(e);
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 14 && p.bytes()[0] == 2), "Fresh drop inspected as trash is sold at village");
+            receive(e, Protocol.packet(14, o -> { o.writeByte(2); o.writeInt(20700); }));
+            tick(e);
+
+            // Part C: Bag <= 5 free slots with skipped uninspected trash retries inspection/sale instead of turning c0 OFF
+            run(e, () -> {
+                Object[] bag36 = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Arrays.fill(bag36, null);
+                for (int i = 0; i < 19; i++) {
+                    Object keep = item(e, 128, 0, i, 100);
+                    goodArmor(e, keep);
+                    bag36[i] = keep;
+                }
+                Object timedOutTrash = item(e, 128, 0, 19, 100);
+                e.set(timedOutTrash, "aS", "c", boolean.class, false);
+                bag36[19] = timedOutTrash;
+                var skipMethod = GearRuntime.class.getDeclaredMethod("skipItem", Object.class, long.class);
+                skipMethod.setAccessible(true);
+                skipMethod.invoke(e.gear(), timedOutTrash, 300000L);
+                e.set(null, "A", "a", e.type("c"), null);
+                set(e.gear(), "inVillageMaintenance", true);
+            });
+            sent.clear();
+            tick(e); // Sees free(me)==4<=5, unskips bag[19] instead of calling autoDisableLootGear()!
+            check(e.gear().lootGearEnabled(), "Menu 17 c0 stays ON when bag has skipped uninspected gear to retry at village");
+            sent.clear();
+            tick(e); // Now sends opcode 42 for unskipped bag[19]!
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes()[0] == 3 && p.bytes()[1] == 19),
+                "Unskipped bag[19] sends opcode 42 INFO at village");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(3); o.writeByte(19); o.writeLong(0); o.writeInt(0); o.writeInt(0); o.writeInt(0); o.writeByte(0);
+                o.writeByte(6); o.writeInt(10); // trash!
+            }));
+            tick(e);
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 14 && p.bytes()[0] == 19), "Retried trash item at slot 19 is sold");
+            receive(e, Protocol.packet(14, o -> { o.writeByte(19); o.writeInt(20800); }));
+            tick(e);
+            check(e.gear().lootGearEnabled(), "Menu 17 c0 remains ON after selling trash frees bag to 5+ slots");
+
+            // Test 37: Bug #3 - Live packet -26 "Vật phẩm của người khác" when pending == null AND Menu 17 is disabled
+            Object[] liveDropHolder = new Object[1];
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(false, 10000); // Menu 17 completely OFF (Menu 15 pickup only)
+                e.set(null, "cG", "a", short.class, (short) 67);
+                e.set(null, "cG", "b", byte.class, (byte) 18);
+                Object task37 = make(e, "v");
+                e.set(null, "A", "a", e.type("c"), task37);
+                e.set(null, "aL", "N", boolean.class, false);
+
+                Vector<Object> g37 = ground(e);
+                g37.clear();
+                Object tplDrop = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                    .newInstance((short) 4, (byte) 26, (byte) 0, "stone5", "", (byte) 1, (short) 0, (short) 0, false);
+                Object liveDrop = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short) 10, (short) 20, 4, 777);
+                e.set(liveDrop, "cB", "a", e.type("aV"), tplDrop);
+                e.set(liveDrop, "cB", "g", int.class, 777);
+                e.set(liveDrop, "cB", "a", boolean.class, false);
+                g37.add(liveDrop);
+                e.set(me(e), "aL", "a", e.type("cB"), liveDrop);
+                liveDropHolder[0] = liveDrop;
+            });
+            Object liveDrop = liveDropHolder[0];
+            check(field(e.gear(), "pending") == null && !e.gear().enabled(), "Precondition: pending is null and Menu 17 is disabled");
+            receive(e, Protocol.packet(-26, o -> o.writeUTF("Vật phẩm của người khác")));
+            check((Boolean) e.field(liveDrop, "cB", "a", boolean.class),
+                "Packet -26 with pending==null immediately marks ground drop as skipped for 3s");
+            run(e, () -> {
+                Field opdField = GearRuntime.class.getDeclaredField("otherPlayerDrops");
+                opdField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Map<Object, Long> opd = (Map<Object, Long>) opdField.get(e.gear());
+                check(opd.containsKey(liveDrop), "Drop is tracked in otherPlayerDrops from packet -26");
+                opd.put(liveDrop, System.currentTimeMillis() - 50L);
+                Bridge.gearTick();
+            });
+            check(!(Boolean) e.field(liveDrop, "cB", "a", boolean.class),
+                "Bridge.gearTick() unflags drop after 3s even when Menu 17 is disabled");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
