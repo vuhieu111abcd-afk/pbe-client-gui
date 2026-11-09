@@ -548,10 +548,11 @@ public final class LegacyEngine implements AutoCloseable {
             try {
                 if(closed)return;
                 if(gear!=null&&!gear.beforeReceive(packet))return;
-                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)packet.command(),packet.bytes());
+                Protocol.Packet pkt=gear!=null?gear.normalizeIncoming(packet):packet;
+                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytes());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
-                if(auto50!=null)auto50.received(packet);
-                if(gear!=null)gear.received(packet);
+                if(auto50!=null)auto50.received(pkt);
+                if(gear!=null)gear.received(pkt);
                 if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
             }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
             finally{pendingBytes.addAndGet(-packet.size());}

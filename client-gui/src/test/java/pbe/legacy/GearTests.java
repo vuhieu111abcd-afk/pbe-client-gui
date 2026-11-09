@@ -1609,6 +1609,299 @@ public final class GearTests {
             check(!(Boolean) e.field(liveDrop, "cB", "a", boolean.class),
                 "Bridge.gearTick() unflags drop after 3s even when Menu 17 is disabled");
 
+            // Test 38: Live opcode 42 bag decoding when server sends uiType=0 (15 + 5*N bytes) and 0-option white gear (15 bytes)
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                e.set(null, "cG", "a", short.class, (short) 52);
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                e.set(null, "A", "a", e.type("c"), make(e, "v"));
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 40);
+                Object[] bag38 = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn38 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag38, null);
+                Arrays.fill(worn38, null);
+
+                // Bag slot 12: uninspected item (simulating Áo Tơ Tằm 158 with item.typeUI=0 response size=25 = 15 + 5*2)
+                Object bagShirt = item(e, 158, 2, 12, 100);
+                e.set(bagShirt, "aS", "c", boolean.class, false);
+                e.set(bagShirt, "aS", "k", int.class, 0); // server/bag load left k=0
+                ((Vector<?>) e.field(bagShirt, "aS", "a", e.type("cv"))).clear();
+                bag38[12] = bagShirt;
+
+                // Bag slot 14: uninspected 0-option white item (size=15 = 15 + 5*0)
+                Object whiteItem = item(e, 138, 6, 14, 100);
+                e.set(whiteItem, "aS", "c", boolean.class, false);
+                e.set(whiteItem, "aS", "k", int.class, 0);
+                ((Vector<?>) e.field(whiteItem, "aS", "a", e.type("cv"))).clear();
+                bag38[14] = whiteItem;
+            });
+            int msgMark38a = e.messages().size();
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 3 && sent.get(0).bytes()[1] == 12,
+                "Queries bag slot 12 with type=3");
+            // Server replies with uiType=0, slot=12, 15-byte header + 2 options = 25 bytes
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(0); // uiType=0 from NSO server!
+                o.writeByte(12);
+                o.writeLong(-1L); // expires
+                o.writeInt(500);  // salePrice
+                o.writeByte(1);   // sys
+                o.writeByte(6); o.writeInt(50);
+                o.writeByte(7); o.writeInt(50);
+            }));
+            tick(e);
+            List<String> msgs38a = e.messages();
+            check(msgs38a.subList(msgMark38a, msgs38a.size()).stream().noneMatch(m -> m.contains("server chưa trả đủ option")),
+                "uiType=0 25-byte bag response decodes cleanly without insufficient-option error");
+            run(e, () -> {
+                Object bagShirt = ((Object[]) e.field(me(e), "aL", "a", e.type("[LaS;")))[12];
+                check((Boolean) e.field(bagShirt, "aS", "c", boolean.class), "Bag slot 12 marked inspected (aS.c=true)");
+                check(e.gear().classify(bagShirt) == GearRuntime.Verdict.SELL, "2-option bag item is classified as SELL");
+            });
+
+            // Next tick queries bag slot 14 (0-option white item, 15 bytes)
+            int msgMark38b = e.messages().size();
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 3 && sent.get(0).bytes()[1] == 14,
+                "Queries bag slot 14 next");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(0);
+                o.writeByte(14);
+                o.writeLong(-1L);
+                o.writeInt(200);
+                o.writeByte(0);
+            }));
+            tick(e);
+            List<String> msgs38b = e.messages();
+            check(msgs38b.subList(msgMark38b, msgs38b.size()).stream().noneMatch(m -> m.contains("server chưa trả đủ option")),
+                "0-option 15-byte white item also decodes without insufficient-option loop");
+            run(e, () -> {
+                Object white = ((Object[]) e.field(me(e), "aL", "a", e.type("[LaS;")))[14];
+                check((Boolean) e.field(white, "aS", "c", boolean.class) && e.gear().classify(white) == GearRuntime.Verdict.SELL,
+                    "0-option white item marked inspected and classified as SELL");
+            });
+
+            // Test 39: Inspects equipped body items FIRST (even with duplicate ID in bag), caches worn & bag across server reloads, and only inspects newly looted items
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 40);
+                Object[] bag39 = array(e, 24);
+                Object[] worn39 = array(e, 16);
+                e.set(me, "aL", "a", bag39.getClass(), bag39);
+                e.set(me, "aL", "c", worn39.getClass(), worn39);
+
+                // Equipped sword (96) at worn[1] and duplicate-ID shirt (158) at worn[2] — both uninspected
+                Object wornSword = item(e, 96, 1, 1, 100);
+                e.set(wornSword, "aS", "c", boolean.class, false);
+                e.set(wornSword, "aS", "k", int.class, 5);
+                worn39[1] = wornSword;
+
+                Object wornShirt = item(e, 158, 2, 2, 100);
+                e.set(wornShirt, "aS", "c", boolean.class, false);
+                e.set(wornShirt, "aS", "k", int.class, 5);
+                worn39[2] = wornShirt;
+
+                // Bag ALSO has an uninspected shirt (158) at bag[12]!
+                Object bagDupShirt = item(e, 158, 2, 12, 100);
+                e.set(bagDupShirt, "aS", "c", boolean.class, false);
+                bag39[12] = bagDupShirt;
+            });
+            // 1st tick MUST query worn[1] (type=5, slot=1) BEFORE bag[12]!
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 5 && sent.get(0).bytes()[1] == 1,
+                "Body item worn[1] is inspected FIRST before bag items");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(5); o.writeByte(1); o.writeLong(-1L); o.writeInt(0); o.writeByte(1);
+                o.writeByte(85); o.writeInt(1);
+            }));
+            tick(e);
+
+            // 2nd tick MUST query worn[2] (type=5, slot=2) — NOT misrouting to bag[12] despite same ID 158!
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 5 && sent.get(0).bytes()[1] == 2,
+                "Body item worn[2] with duplicate ID 158 in bag[12] queries type=5 slot=2 (Người), not bag[12]");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(5); o.writeByte(2); o.writeLong(-1L); o.writeInt(0); o.writeByte(1);
+                o.writeByte(6); o.writeInt(100);
+                o.writeByte(7); o.writeInt(100);
+                o.writeByte(16); o.writeInt(50);
+            }));
+            tick(e);
+
+            // 3rd tick now queries bag[12] (type=3, slot=12)
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 3 && sent.get(0).bytes()[1] == 12,
+                "Bag item bag[12] is inspected AFTER all equipped body items are cached");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(0); o.writeByte(12); o.writeLong(-1L); o.writeInt(100); o.writeByte(1);
+                o.writeByte(6); o.writeInt(20); // trash in bag
+            }));
+            tick(e);
+
+            // 4th tick: everything already inspected -> ZERO packets sent!
+            sent.clear();
+            tick(e);
+            check(sent.isEmpty(), "Already-inspected worn and bag items are NOT re-queried");
+
+            // Simulate server SUB_COMMAND / ME_LOAD_ALL refreshing worn in-place and reallocating bag with fresh uninspected aS instances
+            run(e, () -> {
+                Object me = me(e);
+                Object[] worn39 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                Object reloadedSword = item(e, 96, 1, 1, 100);
+                e.set(reloadedSword, "aS", "c", boolean.class, false);
+                worn39[1] = reloadedSword;
+                Object reloadedShirt = item(e, 158, 2, 2, 100);
+                e.set(reloadedShirt, "aS", "c", boolean.class, false);
+                worn39[2] = reloadedShirt;
+
+                Object[] reloadedBag = array(e, 24);
+                Object reloadedBagShirt = item(e, 158, 2, 12, 100);
+                e.set(reloadedBagShirt, "aS", "c", boolean.class, false);
+                reloadedBag[12] = reloadedBagShirt;
+                e.set(me, "aL", "a", reloadedBag.getClass(), reloadedBag);
+            });
+            sent.clear();
+            tick(e);
+            check(sent.isEmpty(), "Server body/bag sync restores cached options with ZERO re-inspection opcode 42 spam");
+
+            // Now simulate looting ONE brand-new drop into bag[7] -> ONLY bag[7] is queried!
+            run(e, () -> {
+                Object[] curBag = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                Object newLoot = item(e, 168, 8, 7, 100);
+                e.set(newLoot, "aS", "c", boolean.class, false);
+                curBag[7] = newLoot;
+            });
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 42 && sent.get(0).bytes()[0] == 3 && sent.get(0).bytes()[1] == 7,
+                "Newly looted item in bag[7] is the ONLY item queried with opcode 42");
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(0); o.writeByte(7); o.writeLong(-1L); o.writeInt(100); o.writeByte(1);
+                o.writeByte(6); o.writeInt(30);
+            }));
+            tick(e);
+            sent.clear();
+            tick(e);
+            check(sent.isEmpty(), "Newly looted item is cached after single inspection");
+
+            // Test 40: Auto-equip requires hasSufficientOptions (ignoring +3 trash), acknowledges duplicate-ID swap on first opcode 11, and skips server-rejected equip
+            Object[] swapRefs = new Object[2];
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 40);
+                Object[] bag40 = array(e, 24);
+                Object[] worn40 = array(e, 16);
+                e.set(me, "aL", "a", bag40.getClass(), bag40);
+                e.set(me, "aL", "c", worn40.getClass(), worn40);
+
+                // 40A: Bag[12] has +3 Áo Tơ Tằm (158) with only 2 options (insufficient options!) while worn[2] is empty
+                Object trashPlus3 = item(e, 158, 2, 12, 100);
+                e.set(trashPlus3, "aS", "f", int.class, 3);
+                option(e, trashPlus3, 6, 0);
+                option(e, trashPlus3, 7, 0); // missing category 2 -> insufficient!
+                bag40[12] = trashPlus3;
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 11),
+                "+3 item without sufficient required options is NEVER equipped even onto an empty slot");
+
+            // 40B: Worn[2] has valid +0 Áo Tơ Tằm (158, 3 options), bag[2] has trash 158, bag[12] has valid +3 Áo Tơ Tằm (158, 4 options)
+            run(e, () -> {
+                Object me = me(e);
+                Object[] bag40 = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn40 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag40, null);
+                Arrays.fill(worn40, null);
+
+                Object oldWorn158 = item(e, 158, 2, 2, 100);
+                e.set(oldWorn158, "aS", "k", int.class, 5);
+                goodArmor(e, oldWorn158); // 3 options
+                worn40[2] = oldWorn158;
+
+                Object trashBag158 = item(e, 158, 2, 2, 100);
+                option(e, trashBag158, 6, 0);
+                bag40[2] = trashBag158;
+
+                Object betterBag158 = item(e, 158, 2, 12, 100);
+                e.set(betterBag158, "aS", "f", int.class, 3);
+                goodArmor(e, betterBag158);
+                option(e, betterBag158, 85, 0); // 4 options > 3 options!
+                bag40[12] = betterBag158;
+
+                swapRefs[0] = oldWorn158;
+                swapRefs[1] = betterBag158;
+            });
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 12,
+                "Equips exact better duplicate-ID item at slot 12 (not trash duplicate at slot 2)");
+            // Native opcode 11 swaps betterBag158 onto worn[2] and puts oldWorn158 into bag[12]!
+            receive(e, Protocol.packet(11, o -> {
+                o.writeByte(12);
+                o.writeByte(1);
+                o.writeInt(100);
+                o.writeInt(100);
+                o.writeShort(0);
+                o.writeShort(0);
+            }));
+            check((Boolean) field(field(e.gear(), "pending"), "ack"),
+                "EQUIP immediately acknowledges on first opcode 11 even when old item of same ID 158 swaps into bag[12]");
+            tick(e);
+            check(field(e.gear(), "pending") == null && field(e.gear(), "toWear") == null,
+                "finish() clears pending and toWear after duplicate-ID equip swap");
+            run(e, () -> {
+                Object me = me(e);
+                Object[] bag40 = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn40 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                check(worn40[2] == swapRefs[1] && bag40[12] == swapRefs[0],
+                    "Better +3 item remains worn on body and old +0 item sits in bag[12] without double-swap");
+            });
+            sent.clear();
+            tick(e);
+            check(sent.isEmpty(), "No further opcode 11 or opcode 42 sent after swap completes");
+
+            // 40C: Server rejects EQUIP with level requirement notice -> equip-skipped until character levels up
+            run(e, () -> {
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 35);
+                Object[] bag40 = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn40 = (Object[]) e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag40, null);
+                Arrays.fill(worn40, null);
+                Object customReqItem = item(e, 159, 2, 4, 100); // client template says 30, server requires 37
+                goodArmor(e, customReqItem);
+                bag40[4] = customReqItem;
+            });
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 4, "Attempts equip at level 35");
+            receive(e, Protocol.packet(-26, o -> o.writeUTF("Trình độ của bạn chưa đạt yêu cầu")));
+            check(field(e.gear(), "pending") == null, "Server level rejection immediately clears pending EQUIP");
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 11), "Rejected item is equip-skipped at level 35 instead of looping");
+            run(e, () -> e.set(me(e), "aL", "n", int.class, 37));
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 4,
+                "Once character levels up to 37, equip-skip lifts automatically and equips item");
+            receive(e, Protocol.packet(11, o -> {
+                o.writeByte(4); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0);
+            }));
+            tick(e);
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
