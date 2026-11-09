@@ -279,6 +279,48 @@ public final class GearRuntime {
                 pending=null;
             }
         }
+        if(lower.contains("vật phẩm của người khác")||lower.contains("vat pham cua nguoi khac")){
+            handleOtherPlayerDrop();
+        }
+    }
+    private final Map<Object,Long> otherPlayerDrops=new IdentityHashMap<>();
+    private void handleOtherPlayerDrop(){
+        try{
+            Object me=player();
+            Object drop=me!=null?get(me,"aL","a",e.type("cB")):null;
+            if(drop!=null){
+                e.set(drop,"cB","a",boolean.class,true);
+                e.set(drop,"cB","a",long.class,System.currentTimeMillis()-9000L);
+                otherPlayerDrops.put(drop,System.currentTimeMillis()+3000L);
+            }
+        }catch(Throwable ignored){}
+    }
+    private boolean isDropOnGround(Object drop){
+        if(drop==null)return false;
+        try{
+            Vector<?> ground=(Vector<?>)get(null,"bP","k",e.type("cv"));
+            return ground!=null&&ground.contains(drop);
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+    private void processOtherPlayerDrops(){
+        if(otherPlayerDrops.isEmpty())return;
+        long now=System.currentTimeMillis();
+        for(Iterator<Map.Entry<Object,Long>> it=otherPlayerDrops.entrySet().iterator();it.hasNext();){
+            Map.Entry<Object,Long> entry=it.next();
+            Object drop=entry.getKey();
+            if(!isDropOnGround(drop)){
+                it.remove();
+                continue;
+            }
+            if(now>=entry.getValue()){
+                try{
+                    e.set(drop,"cB","a",boolean.class,false);
+                }catch(Throwable ignored){}
+                it.remove();
+            }
+        }
     }
     private String itemKey(Object item){
         try{
@@ -489,6 +531,15 @@ public final class GearRuntime {
     }
     private boolean wanted(Object me,Object item)throws Exception{for(int id:wanted(me))if(id==id(item))return true;return false;}
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}
+    private int optionCount(Object item){
+        if(item==null)return 0;
+        try{
+            Vector<?> opts=(Vector<?>)get(item,"aS","a",e.type("cv"));
+            return opts!=null?opts.size():0;
+        }catch(Throwable ignored){
+            return 0;
+        }
+    }
     private int itemLevel(Object item)throws Exception{
         return item==null||template(item)==null?0:(Byte)get(template(item),"aV","c",byte.class);
     }
@@ -513,25 +564,156 @@ public final class GearRuntime {
         return item!=null&&template(item)!=null&&kind(item)>=0&&kind(item)<=9
             &&(Byte)get(template(item),"aV","c",byte.class)>=10&&maxUpgrade(item)>0;
     }
+    private int currentRoundTarget=6;
+    private final Set<Integer> roundTriedSlots=new HashSet<>();
+    private int focusedSlot=-1;
     Object target(Object me)throws Exception {
         if(!upgradeGearEnabled)return null;
-        Object best=null;Object[] worn=items(me,"c");
-        if(worn!=null){
-            for(Object item:worn){
-                if(item==null||item==baitItem||!upgradeable(item)||isUpgradeSkipped(item))continue;
-                if(lootGearEnabled&&!acceptable(item))continue;
-                int upgrade=number(item,"aS","f");
-                if(upgrade>=maxUpgrade(item))continue;
-                if(best==null||upgrade<number(best,"aS","f"))best=item;
-            }
-        }
         if(toWear!=null&&!isUpgradeSkipped(toWear)&&upgradeable(toWear)&&(!lootGearEnabled||acceptable(toWear))){
             int upgrade=number(toWear,"aS","f");
             if(upgrade<maxUpgrade(toWear)){
-                if(best==null||upgrade<=number(best,"aS","f"))best=toWear;
+                return toWear;
             }
         }
-        return best;
+        Object[] worn=items(me,"c");
+        if(worn==null)return null;
+
+        Map<Integer,Object> eligible=new HashMap<>();
+        int minUpgrade=Integer.MAX_VALUE;
+        for(int s=0;s<Math.min(10,worn.length);s++){
+            Object item=worn[s];
+            if(toWear!=null&&kind(toWear)==s)item=toWear;
+            if(item==null||item==baitItem||!upgradeable(item)||isUpgradeSkipped(item))continue;
+            if(lootGearEnabled&&!acceptable(item))continue;
+            int upg=number(item,"aS","f");
+            int maxUpg=maxUpgrade(item);
+            if(upg>=maxUpg)continue;
+            eligible.put(s,item);
+            if(upg<minUpgrade)minUpgrade=upg;
+        }
+        if(eligible.isEmpty())return null;
+
+        // Phase A: when any eligible item is under +9 and we are not focusing a >=9 item
+        if(focusedSlot>=0&&(!eligible.containsKey(focusedSlot)||number(eligible.get(focusedSlot),"aS","f")<7)){
+            focusedSlot=-1;
+        }
+        if(minUpgrade<9&&focusedSlot<0){
+            if(currentRoundTarget<6||currentRoundTarget>9){
+                currentRoundTarget=6;
+                roundTriedSlots.clear();
+            }
+
+            // Check if all items are >= currentRoundTarget
+            boolean allAtLeastRoundTarget=true;
+            for(Object item:eligible.values()){
+                if(number(item,"aS","f")<currentRoundTarget){
+                    allAtLeastRoundTarget=false;
+                    break;
+                }
+            }
+            if(allAtLeastRoundTarget){
+                currentRoundTarget++;
+                roundTriedSlots.clear();
+            }
+
+            // Base round for +6: bring everything below 6 up to 6 (lowest first)
+            if(currentRoundTarget==6){
+                Object lowest=null;
+                for(Object item:eligible.values()){
+                    int upg=number(item,"aS","f");
+                    if(upg<6){
+                        if(lowest==null||upg<number(lowest,"aS","f"))lowest=item;
+                    }
+                }
+                if(lowest!=null)return lowest;
+            }
+
+            // For currentRoundTarget >= 7 (7, 8, 9):
+            // Try items currently at (currentRoundTarget - 1) that have not been tried yet in this round pass
+            int baseLevel=currentRoundTarget-1;
+            Object candidateToTry=null;
+            int candidateSlot=-1;
+            for(Map.Entry<Integer,Object> entry:eligible.entrySet()){
+                int s=entry.getKey();
+                Object item=entry.getValue();
+                int upg=number(item,"aS","f");
+                if(upg==baseLevel&&!roundTriedSlots.contains(s)){
+                    if(candidateToTry==null||s<candidateSlot){
+                        candidateToTry=item;
+                        candidateSlot=s;
+                    }
+                }
+            }
+            if(candidateToTry!=null)return candidateToTry;
+
+            // Round pass complete! Clear tried slots so failed items can be brought back up
+            roundTriedSlots.clear();
+
+            // Bring the lowest failed item back up to baseLevel (lowest first)
+            Object lowest=null;
+            for(Object item:eligible.values()){
+                int upg=number(item,"aS","f");
+                if(upg<baseLevel){
+                    if(lowest==null||upg<number(lowest,"aS","f"))lowest=item;
+                }
+            }
+            if(lowest!=null)return lowest;
+
+            // Once brought back to baseLevel, try next item at baseLevel
+            for(Map.Entry<Integer,Object> entry:eligible.entrySet()){
+                int s=entry.getKey();
+                Object item=entry.getValue();
+                int upg=number(item,"aS","f");
+                if(upg==baseLevel){
+                    if(candidateToTry==null||s<candidateSlot){
+                        candidateToTry=item;
+                        candidateSlot=s;
+                    }
+                }
+            }
+            if(candidateToTry!=null)return candidateToTry;
+
+            // Fallback: lowest upgrade
+            Object fallback=null;
+            for(Object item:eligible.values()){
+                int upg=number(item,"aS","f");
+                if(fallback==null||upg<number(fallback,"aS","f"))fallback=item;
+            }
+            return fallback;
+        }
+
+        // Phase B: milestone focusing (+9 -> 12, +12 -> 14, +14 -> 16)
+        int milestone=12;
+        if(minUpgrade>=12)milestone=14;
+        if(minUpgrade>=14)milestone=16;
+
+        if(focusedSlot>=0){
+            Object item=eligible.get(focusedSlot);
+            if(item!=null&&number(item,"aS","f")<milestone&&number(item,"aS","f")<maxUpgrade(item)){
+                return item;
+            }
+            focusedSlot=-1;
+        }
+
+        Object bestFocus=null;
+        int bestSlot=-1;
+        for(Map.Entry<Integer,Object> entry:eligible.entrySet()){
+            int s=entry.getKey();
+            Object item=entry.getValue();
+            int upg=number(item,"aS","f");
+            if(upg<milestone){
+                if(bestFocus==null||upg<number(bestFocus,"aS","f")||(upg==number(bestFocus,"aS","f")&&s<bestSlot)){
+                    bestFocus=item;
+                    bestSlot=s;
+                }
+            }
+        }
+        if(bestFocus!=null){
+            focusedSlot=bestSlot;
+            return bestFocus;
+        }
+
+        return null;
     }
     private int score(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_a",int.class,new Class<?>[]{e.type("aS")},item);}
     private int fee(Object item)throws Exception{return (Integer)e.call(null,"Auto50Gear","as_b",int.class,new Class<?>[]{e.type("aS")},item);}
@@ -769,6 +951,9 @@ public final class GearRuntime {
         if(on)blocked=false;
         if(useBait!=baitEnabled||!on){seeds.close();seeds=new GearSeedSearch();baitItem=null;}
         baitEnabled=useBait;
+        currentRoundTarget=6;
+        roundTriedSlots.clear();
+        focusedSlot=-1;
         saveSettings();
         syncPickupSettings();
         if(!on)cancelReturn();
@@ -814,6 +999,7 @@ public final class GearRuntime {
             }
             if(System.currentTimeMillis()<nextTick)return pending!=null||returning||toWear!=null;
             nextTick=System.currentTimeMillis()+300;executing.set(task);
+            processOtherPlayerDrops();
             try{return work(task,me);}catch(Auto50Bridge.Cancelled stopped){return true;}
             catch(Exception error){
                 // Native navigation/pickup wraps cancellation from Bridge.sleep in reflection exceptions.
@@ -885,6 +1071,7 @@ public final class GearRuntime {
     }
     private boolean worn(Object me,Object item)throws Exception{
         if(item==null)return false;
+        if(bagSlot(me,item)>=0)return false;
         Object[] equipped=items(me,"c");if(equipped==null)return false;
         for(Object eq:equipped){
             if(eq==null)continue;
@@ -1039,15 +1226,27 @@ public final class GearRuntime {
                 Object best=null;
                 for(Object item:items(me,"a")){
                     if(!canWear(me,item)||kind(item)!=type)continue;
+                    int iLvl=itemLevel(item),bLvl=best!=null?itemLevel(best):0;
+                    int iOpts=optionCount(item),bOpts=best!=null?optionCount(best):0;
+                    int iUpg=number(item,"aS","f"),bUpg=best!=null?number(best,"aS","f"):0;
                     if(best==null
-                        ||itemLevel(item)>itemLevel(best)
-                        ||(itemLevel(item)==itemLevel(best)&&wanted(me,item)&&!wanted(me,best))
-                        ||(itemLevel(item)==itemLevel(best)&&wanted(me,item)==wanted(me,best)&&number(item,"aS","f")>number(best,"aS","f"))){
+                        ||iLvl>bLvl
+                        ||(iLvl==bLvl&&iOpts>bOpts)
+                        ||(iLvl==bLvl&&iOpts==bOpts&&wanted(me,item)&&!wanted(me,best))
+                        ||(iLvl==bLvl&&iOpts==bOpts&&wanted(me,item)==wanted(me,best)&&iUpg>bUpg)){
                         best=item;
                     }
                 }
                 if(best==null)continue;
-                boolean shouldEquip=(current==null)||!acceptable(current)||(itemLevel(best)>itemLevel(current));
+                int cLvl=current!=null?itemLevel(current):0;
+                int cOpts=current!=null?optionCount(current):0;
+                int cUpg=current!=null?number(current,"aS","f"):0;
+                int bLvl=itemLevel(best);
+                int bOpts=optionCount(best);
+                boolean shouldEquip=(current==null)
+                    ||!acceptable(current)
+                    ||(bLvl>cLvl)
+                    ||(bLvl==cLvl&&bOpts>cOpts&&cUpg<=6);
                 if(shouldEquip){
                     equip(me,best);
                     return true;
@@ -2093,6 +2292,10 @@ public final class GearRuntime {
             }catch(Throwable ignored){}
             if(p.action==Action.UPGRADE){
                 consecutiveUpgradeTimeouts=0;
+                try{
+                    int k=kind(p.item);
+                    if(k>=0&&k<10)roundTriedSlots.add(k);
+                }catch(Throwable ignored){}
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
                 int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);

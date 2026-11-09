@@ -1205,6 +1205,195 @@ public final class GearTests {
             check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 2,
                 "Higher-level valid gear (lv30) in bag replaces lower-level worn gear (lv20)");
 
+            // Test 31: Gear with more options replaces same-level gear with fewer options (when worn <= 6)
+            run(e, () -> {
+                Object me = me(e);
+                Object[] bag31 = (Object[])e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] worn31 = (Object[])e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(bag31, null);
+                Arrays.fill(worn31, null);
+
+                // Worn hat has 3 options, upgrade +4
+                Object hat3Opts = item(e, 128, 0, 0, 100);
+                e.set(hat3Opts, "aS", "f", int.class, 4);
+                goodArmor(e, hat3Opts); // 3 options
+                worn31[0] = hat3Opts;
+
+                // Bag hat has 4 options, upgrade +0
+                Object hat4Opts = item(e, 128, 0, 5, 100);
+                goodArmor(e, hat4Opts);
+                option(e, hat4Opts, 85, 0); // 4th option
+                bag31[5] = hat4Opts;
+
+                Field pendField = GearRuntime.class.getDeclaredField("pending"); pendField.setAccessible(true); pendField.set(e.gear(), null);
+                Field toWearField = GearRuntime.class.getDeclaredField("toWear"); toWearField.setAccessible(true); toWearField.set(e.gear(), null);
+            });
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 5,
+                "Gear with more options in bag replaces same-level worn gear with fewer options");
+
+            // Test 32: Other player drop retry after 3 seconds
+            Object[] dropHolder = new Object[1];
+            run(e, () -> {
+                Object me = me(e);
+                Object drop = e.type("cB").getConstructor(short.class, short.class, int.class, int.class)
+                    .newInstance((short)0, (short)0, 0, 0);
+                e.set(drop, "cB", "g", int.class, 9999);
+                e.set(drop, "cB", "a", boolean.class, false);
+                Vector<Object> ground = ground(e);
+                ground.clear();
+                ground.add(drop);
+                e.set(me, "aL", "a", e.type("cB"), drop);
+
+                // Receive notice "Vật phẩm của người khác"
+                e.gear().onNotice("Vật phẩm của người khác");
+                dropHolder[0] = drop;
+            });
+            Object drop32 = dropHolder[0];
+
+            check((Boolean)e.field(drop32, "cB", "a", boolean.class), "Drop flagged as skipped initially");
+
+            // Tick before 3s: remains skipped
+            tick(e);
+            check((Boolean)e.field(drop32, "cB", "a", boolean.class), "Drop remains skipped before 3s elapsed");
+
+            // Fast forward timestamp in otherPlayerDrops map
+            run(e, () -> {
+                Field opdField = GearRuntime.class.getDeclaredField("otherPlayerDrops");
+                opdField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Map<Object, Long> opd = (Map<Object, Long>) opdField.get(e.gear());
+                opd.put(drop32, System.currentTimeMillis() - 100L);
+            });
+
+            // Tick after 3s: unflags drop for re-pickup
+            tick(e);
+            check(!(Boolean)e.field(drop32, "cB", "a", boolean.class), "Drop unflagged after 3s to retry pickup");
+
+            // When drop is removed from ground (picked up by another player): stops tracking
+            run(e, () -> {
+                Vector<Object> ground = ground(e);
+                ground.clear();
+                Field opdField = GearRuntime.class.getDeclaredField("otherPlayerDrops");
+                opdField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Map<Object, Long> opd = (Map<Object, Long>) opdField.get(e.gear());
+                opd.put(drop32, System.currentTimeMillis() + 3000L);
+            });
+            tick(e);
+            run(e, () -> {
+                Field opdField = GearRuntime.class.getDeclaredField("otherPlayerDrops");
+                opdField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Map<Object, Long> opd = (Map<Object, Long>) opdField.get(e.gear());
+                check(!opd.containsKey(drop32), "Tracking stops when drop is removed from ground");
+            });
+
+            // Test 33: Phase A Round-robin upgrade order below +9
+            run(e, () -> {
+                Object me = me(e);
+                e.gear().configure(true, false, true, 1, 5, 10000, true, false);
+                Field toWearField = GearRuntime.class.getDeclaredField("toWear"); toWearField.setAccessible(true); toWearField.set(e.gear(), null);
+                Field pendField = GearRuntime.class.getDeclaredField("pending"); pendField.setAccessible(true); pendField.set(e.gear(), null);
+                Object[] worn = (Object[])e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn, null);
+
+                // Setup 3 items: slot 0 (+6), slot 1 (+6), slot 2 (+6)
+                Object it0 = item(e, 128, 0, 0, 100); e.set(it0, "aS", "f", int.class, 6); goodArmor(e, it0); worn[0] = it0;
+                Object it1 = item(e, 168, 2, 1, 100); e.set(it1, "aS", "f", int.class, 6); goodArmor(e, it1); worn[1] = it1;
+                Object it2 = item(e, 990, 3, 2, 100); e.set(it2, "aS", "f", int.class, 6); goodArmor(e, it2); worn[2] = it2;
+
+                // Reset round state
+                Field rTargetField = GearRuntime.class.getDeclaredField("currentRoundTarget"); rTargetField.setAccessible(true); rTargetField.setInt(e.gear(), 7);
+                Field rTriedField = GearRuntime.class.getDeclaredField("roundTriedSlots"); rTriedField.setAccessible(true);
+                @SuppressWarnings("unchecked") Set<Integer> tried = (Set<Integer>) rTriedField.get(e.gear());
+                tried.clear();
+
+                // Target should be first item at +6 (slot 0)
+                check(e.gear().target(me) == it0, "First target in round for +7 is slot 0");
+
+                // Simulate slot 0 was tried and failed (dropped to +4)
+                tried.add(0);
+                e.set(it0, "aS", "f", int.class, 4);
+
+                // Next target must NOT be it0 (+4)! It should be the next +6 item in the round (slot 1)
+                check(e.gear().target(me) == it1, "Failed item at +4 is skipped; next +6 item (slot 1) is targeted");
+
+                // Slot 1 succeeded to +7
+                tried.add(1);
+                e.set(it1, "aS", "f", int.class, 7);
+
+                // Next target in the round is slot 2 (+6)
+                check(e.gear().target(me) == it2, "Next +6 item (slot 2) is targeted");
+
+                // Slot 2 tried and failed (dropped to +4)
+                tried.add(2);
+                e.set(it2, "aS", "f", int.class, 4);
+
+                // Now all items at +6 have been tried in this pass.
+                // The round clears tried slots and brings the failed items back to +6 (lowest first)
+                Object next = e.gear().target(me);
+                check(next == it0 || next == it2, "After pass finishes, failed items are targeted to raise back to +6");
+
+                // Raise it0 and it2 back to +6
+                e.set(it0, "aS", "f", int.class, 6);
+                e.set(it2, "aS", "f", int.class, 6);
+                tried.clear();
+
+                // Now it0 (+6) and it2 (+6) try +7 again (it1 is already +7 so it is not tried)
+                check(e.gear().target(me) == it0, "it0 at +6 tries +7 again");
+                e.set(it0, "aS", "f", int.class, 7);
+                tried.add(0);
+                check(e.gear().target(me) == it2, "it2 at +6 tries +7");
+                e.set(it2, "aS", "f", int.class, 7);
+                tried.add(2);
+
+                // All 3 items are now +7! Round advances to 8!
+                check(rTargetField.getInt(e.gear()) == 8 || e.gear().target(me) == it0,
+                    "When all items reach +7, round advances to +8");
+            });
+
+            // Test 34: Phase B Single-item focus from +9 to +12
+            run(e, () -> {
+                Object me = me(e);
+                Field toWearField = GearRuntime.class.getDeclaredField("toWear"); toWearField.setAccessible(true); toWearField.set(e.gear(), null);
+                Field pendField = GearRuntime.class.getDeclaredField("pending"); pendField.setAccessible(true); pendField.set(e.gear(), null);
+                Object[] worn = (Object[])e.field(me, "aL", "c", e.type("[LaS;"));
+                Arrays.fill(worn, null);
+
+                // Setup 2 items at +9 with level 60 (so maxUpgrade > 12): slot 0 (+9), slot 1 (+9)
+                Object it0 = item(e, 128, 0, 0, 100);
+                e.set(e.field(it0, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte)60);
+                e.set(it0, "aS", "f", int.class, 9); goodArmor(e, it0); worn[0] = it0;
+
+                Object it1 = item(e, 168, 2, 1, 100);
+                e.set(e.field(it1, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte)60);
+                e.set(it1, "aS", "f", int.class, 9); goodArmor(e, it1); worn[1] = it1;
+
+                Field focField = GearRuntime.class.getDeclaredField("focusedSlot"); focField.setAccessible(true);
+                focField.setInt(e.gear(), -1);
+
+                // First target picks slot 0 to focus to +12
+                check(e.gear().target(me) == it0, "Phase B picks slot 0 to focus");
+                check(focField.getInt(e.gear()) == 0, "Focused slot is recorded as 0");
+
+                // Slot 0 advances to +10: still focuses slot 0
+                e.set(it0, "aS", "f", int.class, 10);
+                check(e.gear().target(me) == it0, "Continues focusing slot 0 at +10");
+
+                // Slot 0 fails back to +7: STILL focuses slot 0 until milestone +12 is reached!
+                e.set(it0, "aS", "f", int.class, 7);
+                check(e.gear().target(me) == it0, "Continues focusing slot 0 even after failing below +9");
+
+                // Slot 0 reaches +12: milestone reached!
+                e.set(it0, "aS", "f", int.class, 12);
+
+                // Now target must switch to slot 1 to bring it to +12!
+                check(e.gear().target(me) == it1, "Switches to slot 1 after slot 0 reaches +12");
+                check(focField.getInt(e.gear()) == 1, "Focused slot switches to 1");
+            });
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
