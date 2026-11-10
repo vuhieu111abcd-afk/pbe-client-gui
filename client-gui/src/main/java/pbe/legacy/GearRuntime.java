@@ -1040,9 +1040,9 @@ public final class GearRuntime {
         // Do not trust the legacy cached keep flag: a Wanted ID alone is not acceptance.
         if(!flag(item,"aS","c"))return Verdict.INFO;
         if(option(item,85))return Verdict.KEEP;
-        boolean good=category(item,2)>0;
-        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
-        else good&=option(item,6)&&option(item,7)&&category(item,0)>=2&&(type!=8||option(item,16));
+        boolean good=category(item,2)>=2;
+        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10)&&category(item,0)>=4;
+        else good&=option(item,6)&&option(item,7)&&category(item,0)>=4&&(type!=8||option(item,16));
         return good?Verdict.KEEP:Verdict.SELL;
     }
     private boolean shouldRetryBeforeAutoDisableLoot(Object me)throws Exception {
@@ -1086,9 +1086,9 @@ public final class GearRuntime {
         if(type<0||type>9)return false;
         if(!flag(item,"aS","c"))return false;
         if(option(item,85))return true;
-        boolean good=category(item,2)>0;
-        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10);
-        else good&=option(item,6)&&option(item,7)&&category(item,0)>=2&&(type!=8||option(item,16));
+        boolean good=category(item,2)>=2;
+        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10)&&category(item,0)>=4;
+        else good&=option(item,6)&&option(item,7)&&category(item,0)>=4&&(type!=8||option(item,16));
         return good;
     }
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}

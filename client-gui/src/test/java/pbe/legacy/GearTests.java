@@ -27,7 +27,10 @@ public final class GearTests {
         Object template=make(e,"bp"),option=make(e,"aT");e.set(template,"bp","a",int.class,id);e.set(template,"bp","b",int.class,category);
         e.set(option,"aT","a",e.type("bp"),template);((Vector<Object>)e.field(item,"aS","a",e.type("cv"))).add(option);
     }
-    private static void goodArmor(LegacyEngine e,Object item)throws Exception{option(e,item,6,0);option(e,item,7,0);option(e,item,16,2);}
+    private static void goodArmor(LegacyEngine e,Object item)throws Exception{
+        option(e,item,6,0);option(e,item,7,0);option(e,item,17,0);option(e,item,18,0); // 4 category 0 options
+        option(e,item,16,2);option(e,item,19,2); // 2 category 2 options
+    }
     private static void tick(LegacyEngine e)throws Exception{set(e.gear(),"nextTick",0L);run(e,()->Bridge.gearTick());}
     @SuppressWarnings("unchecked")
     private static Vector<Object> ground(LegacyEngine e)throws Exception{return (Vector<Object>)e.field(null,"bP","k",e.type("cv"));}
@@ -55,9 +58,9 @@ public final class GearTests {
                 a.set(null,"A","b",short[].class,new short[]{-1});a.set(bad,"aS","c",boolean.class,true);
                 goodArmor(a,bad);check(a.gear().classify(bad)==GearRuntime.Verdict.KEEP,"Armor with resistance, category 2 and two category 0 passes");
                 Object good5Yen=item(a,128,0,5,5);goodArmor(a,good5Yen);check(a.gear().classify(good5Yen)==GearRuntime.Verdict.KEEP,"Valid +0 armor with 5 yen price is KEPT for upgrade");
-                Object shirt=item(a,168,8,2,100);option(a,shirt,6,0);option(a,shirt,7,0);option(a,shirt,22,2);
+                Object shirt=item(a,168,8,2,100);option(a,shirt,6,0);option(a,shirt,7,0);option(a,shirt,17,0);option(a,shirt,18,0);option(a,shirt,22,2);option(a,shirt,23,2);
                 check(a.gear().classify(shirt)==GearRuntime.Verdict.SELL,"Type 8 requires option 16");option(a,shirt,16,2);check(a.gear().classify(shirt)==GearRuntime.Verdict.KEEP,"Type 8 with option 16 passes");
-                Object weapon=item(a,96,1,3,100);option(a,weapon,0,2);option(a,weapon,1,0);option(a,weapon,8,0);
+                Object weapon=item(a,96,1,3,100);option(a,weapon,0,2);option(a,weapon,1,0);option(a,weapon,8,0);option(a,weapon,17,0);option(a,weapon,18,0);option(a,weapon,22,2);
                 check(a.gear().classify(weapon)==GearRuntime.Verdict.SELL,"Weapon missing option 10 fails");option(a,weapon,10,0);check(a.gear().classify(weapon)==GearRuntime.Verdict.KEEP,"Complete weapon passes");
                 check(a.gear().classify(item(a,900,29,4,100))==GearRuntime.Verdict.KEEP,"Priced divine item kept");
                 check(a.gear().classify(item(a,4,26,4,5))==GearRuntime.Verdict.KEEP,"Level-5 stone is not treated as 5-yen equipment");
@@ -1925,6 +1928,7 @@ public final class GearTests {
                 e.set(sword, "aS", "f", int.class, 3);
                 e.set(sword, "aS", "k", int.class, 5);
                 option(e, sword, 0, 2); option(e, sword, 1, 0); option(e, sword, 8, 0); option(e, sword, 10, 0);
+                option(e, sword, 17, 0); option(e, sword, 18, 0); option(e, sword, 22, 2);
                 worn41[1] = sword;
 
                 // Bag[10]: Stone level 1 (consumed during upgrade, lower index than unequipped slot 21)
@@ -2040,6 +2044,7 @@ public final class GearTests {
                 Object unequippedSword = item(e, 96, 1, 13, 100);
                 e.set(unequippedSword, "aS", "f", int.class, 4);
                 option(e, unequippedSword, 0, 2); option(e, unequippedSword, 1, 0); option(e, unequippedSword, 8, 0); option(e, unequippedSword, 10, 0);
+                option(e, unequippedSword, 17, 0); option(e, unequippedSword, 18, 0); option(e, unequippedSword, 22, 2);
                 bag42[13] = unequippedSword; // No stones in bag -> all upgrades/refines done!
 
                 @SuppressWarnings("unchecked")
