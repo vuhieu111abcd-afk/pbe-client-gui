@@ -2090,6 +2090,374 @@ public final class GearTests {
             check(sent.stream().noneMatch(p -> p.command() == -30),
                 "Village exit also does NOT send BAG_SORT (-30:-107)");
 
+            // Test 43: Auto Trade Surplus Gear (4 normal + 2 hidden, unlocked) — Zone Broadcast, New Arrival,
+            // accept/reject, Priority (Party random > Friend/Enemy > Other), Safe Spot (Cột khu NPC 13),
+            // Invite -> Lock -> 5s Wait -> Confirm -> Resume Auto at exact Map & Khu
+            List<Protocol.Packet> recvSent = new CopyOnWriteArrayList<>();
+            try (LegacyEngine receiver = new LegacyEngine(root.resolve("TradeReceiver"), recvSent::add, s -> {}, errors::add)) {
+                receiver.initialize().get();
+                e.command("giaodich on").get(5, TimeUnit.SECONDS);
+                receiver.command("giaodich on").get(5, TimeUnit.SECONDS);
+                check(e.trade().enabled() && e.trade().giveEnabled() && e.trade().receiveEnabled(),
+                    "giaodich on enables full TradeRuntime");
+                check(e.record("TradeSettings") != null, "TradeSettings persisted in RMS");
+
+                run(e, () -> {
+                    e.gear().cancelReturn();
+                    e.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                    e.trade().setTimingsForTest(300L, 120L, 10000L);
+                    e.set(null, "cG", "a", short.class, (short) 67);
+                    e.set(null, "cG", "b", byte.class, (byte) 18);
+                    set(e.gear(), "currentMapTracker", 67);
+
+                    Object me = me(e);
+                    e.set(me, "aL", "a", String.class, "acc1");
+                    e.set(me, "aL", "h", int.class, 1001);
+                    e.set(me, "aL", "i", int.class, 1);
+                    e.set(me, "aL", "n", int.class, 35);
+                    e.set(me, "aL", "q", int.class, 500);
+                    e.set(me, "aL", "a", int.class, 120);
+                    e.set(me, "aL", "b", int.class, 180);
+                    Object school = make(e, "bd");
+                    e.set(school, "bd", "a", int.class, 1); // Kiếm
+                    e.set(me, "aL", "a", e.type("bd"), school);
+
+                    Object[] bag43 = array(e, 36);
+                    Object[] worn43 = array(e, 16);
+                    e.set(me, "aL", "a", bag43.getClass(), bag43);
+                    e.set(me, "aL", "c", worn43.getClass(), worn43);
+
+                    // acc1 is ALREADY wearing a valid 4+2 shirt (kind 2, Lv 30) in worn[2]
+                    Object wornShirt = item(e, 158, 2, 2, 100);
+                    goodArmor(e, wornShirt);
+                    worn43[2] = wornShirt;
+
+                    // Bag[4]: locked 4+2 shirt -> NOT surplus because locked!
+                    Object lockedShirt = item(e, 158, 2, 4, 100);
+                    goodArmor(e, lockedShirt);
+                    e.set(lockedShirt, "aS", "a", boolean.class, true);
+                    bag43[4] = lockedShirt;
+                    check(!e.trade().isSurplusGear(me, lockedShirt), "Locked 4+2 item is never offered for trade");
+
+                    // Bag[5]: unlocked 4+2 shirt (ID 158, kind 2, Lv 30) -> SURPLUS because worn[2] already has 4+2 Lv 30!
+                    Object surplusShirt = item(e, 158, 2, 5, 100);
+                    goodArmor(e, surplusShirt);
+                    e.set(surplusShirt, "aS", "a", boolean.class, false);
+                    bag43[5] = surplusShirt;
+                    check(e.trade().isSurplusGear(me, surplusShirt), "Unlocked duplicate 4+2 shirt is detected as surplus");
+
+                    // Populate Zone Players (bP.j): p_other, p_friend, p_enemy
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vChar = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+                    vChar.clear();
+                    for (String[] pInfo : new String[][]{{"p_other", "5003"}, {"p_friend", "5002"}, {"p_enemy", "5004"}}) {
+                        Object ch = make(e, "aL");
+                        e.set(ch, "aL", "a", String.class, pInfo[0]);
+                        e.set(ch, "aL", "h", int.class, Integer.parseInt(pInfo[1]));
+                        e.set(ch, "aL", "a", int.class, 200);
+                        e.set(ch, "aL", "b", int.class, 200);
+                        vChar.add(ch);
+                    }
+
+                    // Populate Friend list (bP.f), Enemy list (bP.i), Party list (bP.d)
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vFriend = (Vector<Object>) e.field(null, "bP", "f", e.type("cv"));
+                    vFriend.clear();
+                    vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("p_friend", (byte) 0));
+
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vEnemy = (Vector<Object>) e.field(null, "bP", "i", e.type("cv"));
+                    vEnemy.clear();
+                    vEnemy.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("p_enemy", (byte) 0));
+
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vParty = (Vector<Object>) e.field(null, "bP", "d", e.type("cv"));
+                    vParty.clear();
+                    vParty.add(e.type("bf").getConstructor(int.class, byte.class, String.class, boolean.class).newInstance(5001, (byte) 1, "p_party1", false));
+                    vParty.add(e.type("bf").getConstructor(int.class, byte.class, String.class, boolean.class).newInstance(5005, (byte) 2, "p_party2", false));
+
+                    // Place Cột khu (NPC template ID 13) at safe spot (240, 360) in bP.n
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vNpc = (Vector<Object>) e.field(null, "bP", "n", e.type("cv"));
+                    vNpc.clear();
+                    Object npcTpl = make(e, "be");
+                    e.set(npcTpl, "be", "a", int.class, 13);
+                    Object templates = Array.newInstance(e.type("be"), 14);
+                    Array.set(templates, 13, npcTpl);
+                    e.set(null, "cE", "a", templates.getClass(), templates);
+                    Object npc13 = e.type("cE").getConstructor(int.class, int.class, int.class, int.class, int.class)
+                        .newInstance(0, 0, 240, 360, 13);
+                    vNpc.add(npc13);
+
+                    // Start farming auto ("ts") at Map 67 Khu 18
+                    Object task = make(e, "v");
+                    e.set(task, "v", "f", int.class, -1);
+                    e.set(task, "c", "a", int.class, 67);
+                    e.set(task, "c", "b", int.class, 18);
+                    e.set(null, "A", "a", e.type("c"), task);
+                    e.resumeAutoTask("ts");
+                    e.resumeLocation(67, 18);
+                });
+
+                // 43A: Verify Priority Selection rules (Party random > Friend/Enemy > Other)
+                run(e, () -> {
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vChar = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+                    for (String[] pInfo : new String[][]{{"p_party1", "5001"}, {"p_party2", "5005"}}) {
+                        Object ch = make(e, "aL");
+                        e.set(ch, "aL", "a", String.class, pInfo[0]);
+                        e.set(ch, "aL", "h", int.class, Integer.parseInt(pInfo[1]));
+                        e.set(ch, "aL", "a", int.class, 240);
+                        e.set(ch, "aL", "b", int.class, 360);
+                        vChar.add(ch);
+                    }
+                    check("p_friend".equals(e.trade().selectRecipient(List.of("p_other", "p_friend"))),
+                        "Priority 2 (Friend) beats Priority 3 (Other)");
+                    check("p_enemy".equals(e.trade().selectRecipient(List.of("p_other", "p_enemy"))),
+                        "Priority 2 (Enemy) beats Priority 3 (Other)");
+                    Set<String> partyWinners = new HashSet<>();
+                    for (int i = 0; i < 40; i++) {
+                        String w = e.trade().selectRecipient(List.of("p_other", "p_friend", "p_enemy", "p_party1", "p_party2"));
+                        check("p_party1".equals(w) || "p_party2".equals(w),
+                            "Priority 1 (Same Party) always beats Friend/Enemy/Other");
+                        partyWinners.add(w);
+                    }
+                    check(partyWinners.size() == 2,
+                        "Multiple accepting party members are chosen randomly");
+
+                    // Keep p_other, p_friend, p_enemy in zone first; p_party1 will enter as a newcomer!
+                    vChar.removeIf(ch -> {
+                        try {
+                            String n = (String) e.field(ch, "aL", "a", String.class);
+                            return "p_party1".equals(n) || "p_party2".equals(n);
+                        } catch (Exception ex) { return false; }
+                    });
+                });
+
+                // 43B: Tick 1 — Broadcasts natural PM (opcode -22) to all players currently in zone (p_other, p_friend, p_enemy)
+                sent.clear();
+                tick(e);
+                List<Protocol.Packet> pms1 = sent.stream().filter(p -> p.command() == -22).toList();
+                check(pms1.size() == 3, "Broadcasts PM to all 3 players currently in the farming zone");
+                for (Protocol.Packet pm : pms1) {
+                    var in = pm.reader();
+                    String to = in.readUTF();
+                    String msg = in.readUTF();
+                    check(Set.of("p_other", "p_friend", "p_enemy").contains(to), "PM recipient is in zone: " + to);
+                    check(msg.startsWith("Mình có ") && msg.contains("(158)") && !msg.toLowerCase(Locale.ROOT).contains("chat lại"),
+                        "Offer PM is natural without 'chat lại ... để giao dịch': " + msg);
+                }
+
+                // All 3 initial players reply "reject" -> item remains unclaimed in bag!
+                receive(e, Protocol.packet(-22, o -> { o.writeUTF("p_other"); o.writeUTF("reject"); }));
+                receive(e, Protocol.packet(-22, o -> { o.writeUTF("p_friend"); o.writeUTF("reject"); }));
+                receive(e, Protocol.packet(-22, o -> { o.writeUTF("p_enemy"); o.writeUTF("reject"); }));
+                check(e.trade().state() == TradeRuntime.State.IDLE,
+                    "Returns to IDLE waiting for new arrivals when all current zone players reject");
+
+                // 43C: A new player (p_party1) enters the zone while the item is still unclaimed -> immediately PMs p_party1!
+                sent.clear();
+                run(e, () -> {
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> vChar = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+                    Object ch = make(e, "aL");
+                    e.set(ch, "aL", "a", String.class, "p_party1");
+                    e.set(ch, "aL", "h", int.class, 5001);
+                    e.set(ch, "aL", "a", int.class, 240);
+                    e.set(ch, "aL", "b", int.class, 360);
+                    vChar.add(ch);
+                });
+                tick(e);
+                List<Protocol.Packet> pmsNewcomer = sent.stream().filter(p -> p.command() == -22).toList();
+                check(pmsNewcomer.size() == 1, "Immediately PMs newly arrived player without re-messaging previous players");
+                var newcomerIn = pmsNewcomer.get(0).reader();
+                String newcomerTo = newcomerIn.readUTF();
+                String newcomerMsg = newcomerIn.readUTF();
+                check("p_party1".equals(newcomerTo), "Newcomer PM sent to p_party1");
+
+                // 43D: Configure Receiver (p_party1) missing shirt worn[2] and deliver the offer PM to Receiver
+                run(receiver, () -> {
+                    receiver.gear().configure(true, true, false, 1, 5, 10000, true, false);
+                    receiver.trade().setTimingsForTest(300L, 120L, 10000L);
+                    receiver.set(null, "cG", "a", short.class, (short) 67);
+                    receiver.set(null, "cG", "b", byte.class, (byte) 18);
+
+                    Object rMe = me(receiver);
+                    receiver.set(rMe, "aL", "a", String.class, "p_party1");
+                    receiver.set(rMe, "aL", "h", int.class, 5001);
+                    receiver.set(rMe, "aL", "i", int.class, 1);
+                    receiver.set(rMe, "aL", "n", int.class, 35);
+                    receiver.set(rMe, "aL", "q", int.class, 500);
+                    receiver.set(rMe, "aL", "a", int.class, 150);
+                    receiver.set(rMe, "aL", "b", int.class, 190);
+                    Object rSchool = make(receiver, "bd");
+                    receiver.set(rSchool, "bd", "a", int.class, 1);
+                    receiver.set(rMe, "aL", "a", receiver.type("bd"), rSchool);
+                    receiver.set(rMe, "aL", "a", receiver.type("[LaS;"), array(receiver, 36));
+                    receiver.set(rMe, "aL", "c", receiver.type("[LaS;"), array(receiver, 16)); // worn[2] is null (missing shirt!)
+
+                    @SuppressWarnings("unchecked")
+                    Vector<Object> rChars = (Vector<Object>) receiver.field(null, "bP", "j", receiver.type("cv"));
+                    rChars.clear();
+                    Object senderCh = make(receiver, "aL");
+                    receiver.set(senderCh, "aL", "a", String.class, "acc1");
+                    receiver.set(senderCh, "aL", "h", int.class, 1001);
+                    receiver.set(senderCh, "aL", "a", int.class, 240);
+                    receiver.set(senderCh, "aL", "b", int.class, 360);
+                    rChars.add(senderCh);
+
+                    Object rTask = make(receiver, "v");
+                    receiver.set(rTask, "v", "f", int.class, -1);
+                    receiver.set(rTask, "c", "a", int.class, 67);
+                    receiver.set(rTask, "c", "b", int.class, 18);
+                    receiver.set(null, "A", "a", receiver.type("c"), rTask);
+                    receiver.resumeAutoTask("ts");
+                    receiver.resumeLocation(67, 18);
+                });
+
+                recvSent.clear();
+                receive(receiver, Protocol.packet(-22, o -> { o.writeUTF("acc1"); o.writeUTF(newcomerMsg); }));
+                List<Protocol.Packet> recvReplies = recvSent.stream().filter(p -> p.command() == -22).toList();
+                check(recvReplies.size() == 1, "Receiver automatically replies to offer PM");
+                var repIn = recvReplies.get(0).reader();
+                check("acc1".equals(repIn.readUTF()) && "accept".equals(repIn.readUTF()),
+                    "Receiver missing shirt automatically replies 'accept' to acc1");
+
+                // 43E: Deliver 'accept' from p_party1 to Sender acc1 -> Sender pauses auto, moves to Cột khu (240,360), sends coords PM
+                sent.clear();
+                receive(e, Protocol.packet(-22, o -> { o.writeUTF("p_party1"); o.writeUTF("accept"); }));
+                check(e.trade().state() == TradeRuntime.State.SENDER_WAIT_PARTNER_ARRIVE,
+                    "Sender selects p_party1 and enters SENDER_WAIT_PARTNER_ARRIVE");
+                run(e, () -> {
+                    check(e.field(null, "A", "a", e.type("c")) == null, "Sender pauses farming auto before trading");
+                    Object me = me(e);
+                    check((Integer) e.field(me, "aL", "a", int.class) == 240
+                        && (Integer) e.field(me, "aL", "b", int.class) == 360,
+                        "Sender moves to safe spot next to Cột khu (240,360)");
+                });
+                List<Protocol.Packet> coordPms = sent.stream().filter(p -> p.command() == -22).toList();
+                check(coordPms.size() == 1, "Sender sends rendezvous coordinates PM to winner p_party1");
+                var coordIn = coordPms.get(0).reader();
+                String coordTo = coordIn.readUTF();
+                String coordText = coordIn.readUTF();
+                check("p_party1".equals(coordTo) && coordText.contains("(240,360)"),
+                    "Coordinates PM contains Cột khu safe spot (240,360): " + coordText);
+
+                // 43F: Deliver coordinates PM to Receiver -> Receiver pauses auto and moves to (240,360)
+                recvSent.clear();
+                receive(receiver, Protocol.packet(-22, o -> { o.writeUTF("acc1"); o.writeUTF(coordText); }));
+                check(receiver.trade().state() == TradeRuntime.State.RECEIVER_WAIT_INVITE,
+                    "Receiver enters RECEIVER_WAIT_INVITE upon receiving coordinates");
+                run(receiver, () -> {
+                    check(receiver.field(null, "A", "a", receiver.type("c")) == null,
+                        "Receiver pauses farming auto before trading");
+                    Object rMe = me(receiver);
+                    check((Integer) receiver.field(rMe, "aL", "a", int.class) == 240
+                        && (Integer) receiver.field(rMe, "aL", "b", int.class) == 360,
+                        "Receiver moves to rendezvous coordinates (240,360)");
+                });
+
+                // 43G: Sender ticks at Cột khu -> selects p_party1 (ID 5001) and sends Trade Invite (-30:-105)
+                sent.clear();
+                tick(e);
+                check(sent.stream().anyMatch(p -> p.command() == -30 && p.sub() == -105),
+                    "Sender sends Trade Invite (-30:-105) to p_party1");
+                check(e.trade().state() == TradeRuntime.State.SENDER_WAIT_TRADE_OPEN,
+                    "Sender waits for Trade UI to open");
+
+                // Receiver receives incoming Trade Invite (opcode 43, inviter ID 1001) -> auto sends Accept Trade (opcode 44)
+                recvSent.clear();
+                receive(receiver, Protocol.packet(43, o -> o.writeInt(1001)));
+                check(recvSent.stream().anyMatch(p -> p.command() == 44),
+                    "Receiver automatically accepts Trade Invite with opcode 44");
+                check(receiver.trade().state() == TradeRuntime.State.RECEIVER_WAIT_TRADE_OPEN,
+                    "Receiver waits for Trade UI to open");
+
+                // 43H: Server opens Trade UI (opcode 37) on both -> Sender stages unlocked item & locks (opcode 45), Receiver locks (opcode 45)
+                sent.clear();
+                recvSent.clear();
+                receive(e, Protocol.packet(37, o -> o.writeUTF("p_party1")));
+                receive(receiver, Protocol.packet(37, o -> o.writeUTF("acc1")));
+                check(sent.stream().anyMatch(p -> p.command() == 45 && p.size() == 6 && p.bytes()[4] == 1 && p.bytes()[5] == 5),
+                    "Sender locks trade (opcode 45) with 1 item from bag slot 5");
+                check(recvSent.stream().anyMatch(p -> p.command() == 45 && p.size() == 5 && p.bytes()[4] == 0),
+                    "Receiver locks trade (opcode 45) with 0 items");
+
+                // 43I: Server sends partner lock (opcode 45) to both -> Both enter 5s wait before clicking Đồng ý (opcode 46)
+                sent.clear();
+                recvSent.clear();
+                receive(e, Protocol.packet(45, o -> { o.writeInt(0); o.writeByte(0); }));
+                receive(receiver, Protocol.packet(45, o -> {
+                    o.writeInt(0);
+                    o.writeByte(1);
+                    o.writeShort(158);
+                    o.writeByte(0);
+                    o.writeBoolean(false);
+                    o.writeShort(1);
+                }));
+                check(e.trade().state() == TradeRuntime.State.WAIT_5S_BEFORE_CONFIRM
+                    && receiver.trade().state() == TradeRuntime.State.WAIT_5S_BEFORE_CONFIRM,
+                    "Both sides enter WAIT_5S_BEFORE_CONFIRM after both lock trade");
+                check(sent.stream().noneMatch(p -> p.command() == 46)
+                    && recvSent.stream().noneMatch(p -> p.command() == 46),
+                    "Neither side sends tradeAccept (opcode 46) before the lock wait elapses");
+
+                // Wait for test lock timer (120ms) and tick both -> Both send Đồng ý (opcode 46)
+                Thread.sleep(150);
+                tick(e);
+                tick(receiver);
+                check(sent.stream().anyMatch(p -> p.command() == 46),
+                    "Sender sends tradeAccept (opcode 46) after lock wait timer");
+                check(recvSent.stream().anyMatch(p -> p.command() == 46),
+                    "Receiver sends tradeAccept (opcode 46) after lock wait timer");
+
+                // 43J: Server confirms trade completion (opcode 58) -> Both automatically resume auto ("ts") at Map 67 Khu 18!
+                receive(e, Protocol.packet(58, o -> o.writeInt(10000)));
+                receive(receiver, Protocol.packet(58, o -> o.writeInt(10000)));
+                check(e.trade().state() == TradeRuntime.State.IDLE && receiver.trade().state() == TradeRuntime.State.IDLE,
+                    "Both sides return to IDLE after trade completes");
+                run(e, () -> {
+                    Object task = e.field(null, "A", "a", e.type("c"));
+                    check(task != null
+                        && (Integer) e.field(task, "c", "a", int.class) == 67
+                        && (Integer) e.field(task, "c", "b", int.class) == 18,
+                        "Sender automatically resumes farming auto at Map 67 Khu 18");
+                    Object[] sBag = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                    check(sBag[5] == null, "Traded surplus shirt is removed from Sender bag[5]");
+                });
+                run(receiver, () -> {
+                    Object rTask = receiver.field(null, "A", "a", receiver.type("c"));
+                    check(rTask != null
+                        && (Integer) receiver.field(rTask, "c", "a", int.class) == 67
+                        && (Integer) receiver.field(rTask, "c", "b", int.class) == 18,
+                        "Receiver automatically resumes farming auto at Map 67 Khu 18");
+                    Object[] rBag = (Object[]) receiver.field(me(receiver), "aL", "a", receiver.type("[LaS;"));
+                    check(rBag[0] != null, "Receiver has the traded shirt in bag[0]");
+                    goodArmor(receiver, rBag[0]);
+                    receiver.set(rBag[0], "aS", "c", boolean.class, true);
+                });
+                // Next tick on Receiver: GearRuntime automatically equips the received shirt into worn[2]!
+                recvSent.clear();
+                tick(receiver);
+                check(recvSent.stream().anyMatch(p -> p.command() == 11 && p.bytes()[0] == 0),
+                    "Receiver GearRuntime immediately equips the newly received shirt from bag[0]");
+
+                // And if offered another shirt of the same level after equipping worn[2], Receiver now replies 'reject'!
+                run(receiver, () -> {
+                    Object[] rBag = (Object[]) receiver.field(me(receiver), "aL", "a", receiver.type("[LaS;"));
+                    Object[] rWorn = (Object[]) receiver.field(me(receiver), "aL", "c", receiver.type("[LaS;"));
+                    rWorn[2] = rBag[0];
+                    rBag[0] = null;
+                });
+                recvSent.clear();
+                receive(receiver, Protocol.packet(-22, o -> { o.writeUTF("acc1"); o.writeUTF(newcomerMsg); }));
+                List<Protocol.Packet> rejectReplies = recvSent.stream().filter(p -> p.command() == -22).toList();
+                check(rejectReplies.size() == 1, "Receiver replies to second offer PM");
+                var rejIn = rejectReplies.get(0).reader();
+                check("acc1".equals(rejIn.readUTF()) && "reject".equals(rejIn.readUTF()),
+                    "Receiver now replies 'reject' once worn[2] already has a valid 4+2 shirt");
+            }
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

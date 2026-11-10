@@ -1092,7 +1092,7 @@ public final class GearRuntime {
         return good;
     }
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}
-    private int optionCount(Object item){
+    int optionCount(Object item){
         if(item==null)return 0;
         try{
             Vector<?> opts=(Vector<?>)get(item,"aS","a",e.type("cv"));
@@ -1869,6 +1869,7 @@ public final class GearRuntime {
     }
     private boolean work(Object task,Object me)throws Exception {
         if(items(me,"a")==null||items(me,"c")==null)return false;
+        if(e.trade()!=null&&e.trade().isTrading())return e.trade().tick();
         if(!isPausingAuto()&&isPkNegative(task))return false;
         int map=(Short)get(null,"cG","a",short.class);
         int zone=-1;
@@ -1906,7 +1907,8 @@ public final class GearRuntime {
         }
         boolean atKenshinto=atKenshintoVillage();
         boolean hasSell=hasSellableTrash(me);
-        if(lootGearEnabled){
+        boolean tradeActive=e.trade()!=null&&e.trade().enabled();
+        if(lootGearEnabled||tradeActive){
             syncGearCaches(me);
             // 1. Kiểm tra trang bị đang mặc trên người trước và lưu vào cache
             for(Object item:items(me,"c")){
@@ -1960,7 +1962,7 @@ public final class GearRuntime {
                 }
             }
             // 4. Bán đồ rác tại làng Kenshinto
-            if(!remappingThroughTown&&atKenshinto&&!returningToVillage&&!returningToFarm){
+            if(lootGearEnabled&&!remappingThroughTown&&atKenshinto&&!returningToVillage&&!returningToFarm){
                 for(Object item:items(me,"a")){
                     if(item==null||isBaitItem(me,item))continue;
                     Verdict decision=classify(item);
@@ -1975,6 +1977,9 @@ public final class GearRuntime {
                         return true;
                     }
                 }
+            }
+            if(tradeActive&&!isTown&&!returningToVillage&&!returningToFarm){
+                if(e.trade().tick())return true;
             }
         }
         Object target=target(me);

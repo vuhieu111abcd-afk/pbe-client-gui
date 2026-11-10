@@ -44,6 +44,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile IOException settingFailure;
     private volatile Auto50Runtime auto50;
     private volatile GearRuntime gear;
+    private volatile TradeRuntime trade;
     private final PkNegativeRuntime pkNegative=new PkNegativeRuntime(this);
     private Runnable auto50Reconnect;
     private volatile Runnable gearReconnect;
@@ -113,7 +114,7 @@ public final class LegacyEngine implements AutoCloseable {
             controller=call(null,"bH","a",type("bH"),new Class<?>[0]);
             // Keep all image effects off; geometry and original automation remain available.
             call(null,"A","a",void.class,new Class<?>[]{boolean.class},true);
-            loadExtras();gear=new GearRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
+            loadExtras();gear=new GearRuntime(this);trade=new TradeRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
         });
     }
     public CompletableFuture<Void> submit(Throwing work) {
@@ -201,7 +202,9 @@ public final class LegacyEngine implements AutoCloseable {
     public String activity(){
         if(ready&&!closed){
             try{
-                if(gear!=null&&gear.isPausingAuto()){
+                if(trade!=null&&trade.isPausingAuto()){
+                    activity="Đang giao dịch chia sẻ trang bị";
+                } else if(gear!=null&&gear.isPausingAuto()){
                     activity=gear.isReturningToVillage()?"Đang về làng dọn đồ/đập đồ":
                              (gear.isReturningToFarm()?"Đang quay lại bãi quái":"Đang xử lý tại làng");
                 } else {
@@ -228,6 +231,7 @@ public final class LegacyEngine implements AutoCloseable {
         List<Option> options=new ArrayList<>(screen.options());
         options.add(new Option("Menu Auto50",(Throwing)()->auto50().menu()));
         options.add(new Option("Đập đồ riêng · Lọc và nâng trang bị",(Throwing)()->gear.settings()));
+        options.add(new Option("Giao dịch · Chia sẻ trang bị",(Throwing)()->trade.settings()));
         customMenu("Menu client",options);
     }
     void customMenu(String title,List<Option> options){screen=new Screen(revision.incrementAndGet(),title,List.copyOf(options),null,null,0,"");}
@@ -235,11 +239,13 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> auto50Menu(){return submit(()->auto50().menu());}
     public void startAuto50()throws Exception{auto50().start();}
     public CompletableFuture<Void> gearMenu(){return submit(()->gear.settings());}
+    public CompletableFuture<Void> tradeMenu(){return submit(()->trade.settings());}
     public void checkItemUse(int slot){
         try{if(gear!=null&&!gear.allowPacket(Protocol.packet(11,out->out.writeByte(slot))))throw new IllegalStateException("Đồ mồi đang được bảo vệ");}
         catch(RuntimeException ex){throw ex;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được đồ mồi",ex);}
     }
     public GearRuntime gear(){return gear;}
+    public TradeRuntime trade(){return trade;}
     PkNegativeRuntime pkNegative(){return pkNegative;}
     public boolean auto50Running(){return auto50!=null&&auto50.running();}
     public boolean auto50ResumePending(){return resumeAuto50;}
@@ -320,6 +326,7 @@ public final class LegacyEngine implements AutoCloseable {
     public void resumePkNegative(boolean resume){resumePkNegative=resume;}
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
+        if(trade!=null&&trade.isPausingAuto())return true;
         if(gear!=null&&gear.isPausingAuto())return true;
         try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
     }
@@ -446,6 +453,9 @@ public final class LegacyEngine implements AutoCloseable {
         if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
         String command=text.trim().toLowerCase(Locale.ROOT);
         if(command.equals("dapdo")){gear.settings();return;}
+        if(command.equals("giaodich")||command.equals("gd")){trade.settings();return;}
+        if(command.equals("giaodich on")||command.equals("gd on")){trade.configure(true,true,true);return;}
+        if(command.equals("giaodich off")||command.equals("gd off")){trade.configure(false,false,false);return;}
         if(command.equals("as50")){
             boolean wasRunning=auto50Running();
             auto50().toggle();
@@ -547,12 +557,14 @@ public final class LegacyEngine implements AutoCloseable {
         try { receiver.execute(()->{
             try {
                 if(closed)return;
+                if(trade!=null&&!trade.beforeReceive(packet))return;
                 if(gear!=null&&!gear.beforeReceive(packet))return;
                 Protocol.Packet pkt=gear!=null?gear.normalizeIncoming(packet):packet;
                 Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytes());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
                 if(auto50!=null)auto50.received(pkt);
                 if(gear!=null)gear.received(pkt);
+                if(trade!=null)trade.received(pkt);
                 if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
             }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
             finally{pendingBytes.addAndGet(-packet.size());}
@@ -755,9 +767,9 @@ public final class LegacyEngine implements AutoCloseable {
             return next==null?-1:Math.max(1000,java.time.Duration.between(now,next).toMillis());
         }catch(Exception ex){return -1;}
     }
-    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","TradeSettings","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}
-    @Override public void close(){closed=true;ready=false;if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+    @Override public void close(){closed=true;ready=false;if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
 }

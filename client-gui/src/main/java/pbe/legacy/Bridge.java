@@ -43,12 +43,20 @@ public final class Bridge {
         e.pkNegative().reset(task);
     }
     private static Object filter(String name,Class<?> result)throws Exception{return engine().call(null,"G",name,result,new Class<?>[0]);}
-    private static boolean ownsGear()throws Exception{return engine().gear()!=null&&engine().gear().ownsFilters();}
+    private static boolean ownsGear()throws Exception{
+        LegacyEngine cur=engine();
+        return (cur.gear()!=null&&cur.gear().ownsFilters())||(cur.trade()!=null&&cur.trade().enabled());
+    }
     public static boolean gearTick(){
         try{
             LegacyEngine cur=engine();
             if(cur.gear()!=null)cur.gear().processOtherPlayerDrops();
-            return ownsGear()?cur.gear().tick():(Boolean)filter("b",boolean.class);
+            if(cur.trade()!=null&&cur.trade().isTrading())return cur.trade().tick();
+            if(cur.gear()!=null&&cur.gear().ownsFilters())return cur.gear().tick();
+            if(cur.trade()!=null&&cur.trade().enabled()){
+                if(cur.trade().tick())return true;
+            }
+            return (Boolean)filter("b",boolean.class);
         }catch(Exception ex){throw new IllegalStateException(ex);}
     }
     public static void filterNormal(){try{if(!ownsGear())filter("b",void.class);}catch(Exception ex){throw new IllegalStateException(ex);}}

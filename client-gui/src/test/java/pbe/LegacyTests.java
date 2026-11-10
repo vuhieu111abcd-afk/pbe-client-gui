@@ -32,7 +32,9 @@ public final class LegacyTests {
         LegacyEngine a=new LegacyEngine(root.resolve("A"),aPackets::add,s->{},errors::add),b=new LegacyEngine(root.resolve("B"),bPackets::add,s->{},errors::add);
         try {
             waitFor(a.initialize());waitFor(b.initialize());
-            check(a.screen().options().size()==18,"Full original main menu plus Auto50 and gear settings");
+            check(a.screen().options().size()==19,"Full original main menu plus Auto50, gear and trade settings");
+            choose(a,"Giao dịch");check(form(a).title.contains("Giao dịch"),"Trade settings form opens from main menu");
+            waitFor(a.rootMenu());
             check(a.type("A")!=b.type("A"),"Same named original classes isolated per account");
             check(aPackets.isEmpty()&&bPackets.isEmpty(),"Initializing menus sends no network requests");
             choose(a,"KC Nhặt");check(a.screen().value().equals("150"),"Original prompt default preserved");
