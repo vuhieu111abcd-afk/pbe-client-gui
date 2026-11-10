@@ -1902,6 +1902,189 @@ public final class GearTests {
             }));
             tick(e);
 
+            // Test 41: closeFurnace never sends BAG_SORT (-30:-107); server-pushed bag shift + Kenshinto stone notice recovers slot without skipEquip or opcode 42 spam
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, true, 1, 5, 10000, true, false);
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                set(e.gear(), "currentMapTracker", 22);
+                set(e.gear(), "mapArrivalTime", System.currentTimeMillis() - 15000);
+                e.set(null, "A", "a", e.type("c"), make(e, "v"));
+
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 45);
+                e.set(me, "aL", "X", int.class, 50000);
+                Object[] bag41 = array(e, 36);
+                Object[] worn41 = array(e, 16);
+                e.set(me, "aL", "a", bag41.getClass(), bag41);
+                e.set(me, "aL", "c", worn41.getClass(), worn41);
+
+                // Worn[1]: Trấn Ma Kiếm (96) +3
+                Object sword = item(e, 96, 1, 1, 100);
+                e.set(sword, "aS", "f", int.class, 3);
+                e.set(sword, "aS", "k", int.class, 5);
+                option(e, sword, 0, 2); option(e, sword, 1, 0); option(e, sword, 8, 0); option(e, sword, 10, 0);
+                worn41[1] = sword;
+
+                // Bag[10]: Stone level 1 (consumed during upgrade, lower index than unequipped slot 21)
+                bag41[10] = item(e, 0, 26, 10, 5);
+
+                // Bag[15]: Already-inspected Kim Lân Trâm (169) +3 kept in bag (lower level than worn[0] so not auto-swapped)
+                Object wornHelm = item(e, 170, 0, 0, 100);
+                e.set(e.field(wornHelm, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte) 40);
+                e.set(wornHelm, "aS", "f", int.class, 6);
+                e.set(wornHelm, "aS", "k", int.class, 5);
+                goodArmor(e, wornHelm);
+                worn41[0] = wornHelm;
+
+                Object bagHelm = item(e, 169, 0, 15, 100);
+                e.set(bagHelm, "aS", "f", int.class, 3);
+                goodArmor(e, bagHelm);
+                bag41[15] = bagHelm;
+            });
+            // Step 1: UNEQUIP sword (worn[1] -> bag[21])
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 15 && p.bytes()[0] == 1), "Requests UNEQUIP on weapon slot 1");
+            receive(e, Protocol.packet(15, o -> {
+                o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0);
+                o.writeByte(1); o.writeByte(21); o.writeShort(0);
+            }));
+            tick(e);
+            receive(e, Protocol.packet(30, o -> o.writeByte(10)));
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> p.command() == 21 && p.bytes()[1] == 21 && p.bytes()[2] == 10),
+                "Sends UPGRADE for Trấn Ma Kiếm at bag[21] with stone at bag[10]");
+            sent.clear();
+            // Upgrade succeeds: +3 -> +4!
+            receive(e, Protocol.packet(21, o -> {
+                o.writeByte(1); o.writeInt(0); o.writeInt(0); o.writeInt(49000); o.writeByte(4);
+            }));
+            check(sent.stream().noneMatch(p -> p.command() == -30),
+                "closeFurnace() after UPGRADE does NOT send BAG_SORT (-30:-107)");
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == -30),
+                "finish() UPGRADE -> equip() also does NOT send BAG_SORT (-30:-107)");
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 21,
+                "Immediately sends EQUIP (opcode 11) for Trấn Ma Kiếm at slot 21");
+
+            // 41B: Simulate server-pushed BAG_SORT replacing aL.a while opcode 11 (slot 21) was in flight:
+            // Kim Lân Trâm +3 shifts 15 -> 14, Trấn Ma Kiếm +4 shifts 21 -> 18, and a stone shifts into slot 21!
+            run(e, () -> {
+                Object me = me(e);
+                Object[] sortedBag = array(e, 36);
+                Object shiftedHelm = item(e, 169, 0, 14, 100);
+                e.set(shiftedHelm, "aS", "f", int.class, 3);
+                e.set(shiftedHelm, "aS", "c", boolean.class, false); // fresh uninspected instance from server sort!
+                ((Vector<?>) e.field(shiftedHelm, "aS", "a", e.type("cv"))).clear();
+                sortedBag[14] = shiftedHelm;
+
+                Object shiftedSword = item(e, 96, 1, 18, 100);
+                e.set(shiftedSword, "aS", "f", int.class, 4);
+                e.set(shiftedSword, "aS", "c", boolean.class, false); // fresh uninspected instance with new +4 level!
+                ((Vector<?>) e.field(shiftedSword, "aS", "a", e.type("cv"))).clear();
+                sortedBag[18] = shiftedSword;
+
+                sortedBag[21] = item(e, 2, 26, 21, 5); // stone now sits at old slot 21!
+                e.set(me, "aL", "a", sortedBag.getClass(), sortedBag);
+            });
+            // Server replies to stale slot 21 equip with Kenshinto stone notice:
+            receive(e, Protocol.packet(-26, o -> o.writeUTF("Vật phẩm liên quan đến nâng cấp, hãy gặp Kenshinto trong làng để sử dụng.")));
+            check(field(e.gear(), "pending") == null, "Kenshinto stone notice immediately clears stale EQUIP pending");
+
+            // Next tick MUST re-equip Trấn Ma Kiếm +4 at new slot 18 AND send ZERO opcode 42 re-inspections!
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == 42),
+                "Shift-resilient bagCache restores shifted Kim Lân Trâm (14) and upgraded Trấn Ma Kiếm +4 (18) with ZERO opcode 42 spam");
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 18,
+                "Immediately re-sends EQUIP (opcode 11) for Trấn Ma Kiếm +4 at its true shifted slot 18");
+            receive(e, Protocol.packet(11, o -> {
+                o.writeByte(18); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0);
+            }));
+            tick(e);
+            run(e, () -> {
+                Object[] worn41 = (Object[]) e.field(me(e), "aL", "c", e.type("[LaS;"));
+                check(worn41[1] != null && (Integer) e.field(worn41[1], "aS", "f", int.class) == 4,
+                    "Trấn Ma Kiếm +4 is equipped back onto worn[1]");
+                check((Boolean) e.field(worn41[1], "aS", "c", boolean.class),
+                    "Equipped Trấn Ma Kiếm +4 retains cached options (aS.c=true)");
+            });
+
+            // Test 42: EQUIP timeout never bans gear for 5m, and village exit refuses to return to monster map bare-handed
+            run(e, () -> {
+                e.gear().cancelReturn();
+                e.gear().configure(true, true, true, 1, 5, 10000, true, false);
+                e.set(null, "cG", "a", short.class, (short) 22);
+                e.set(null, "cG", "b", byte.class, (byte) 20);
+                set(e.gear(), "currentMapTracker", 22);
+                set(e.gear(), "mapArrivalTime", System.currentTimeMillis() - 15000);
+                e.set(null, "A", "a", e.type("c"), null);
+                set(e.gear(), "inVillageMaintenance", true);
+                set(e.gear(), "farmMap", 67);
+                set(e.gear(), "farmZone", 18);
+                set(e.gear(), "farmCommand", "ts");
+                e.resumeLocation(67, 18);
+
+                Object me = me(e);
+                e.set(me, "aL", "n", int.class, 45);
+                e.set(me, "aL", "X", int.class, 50000);
+                Object[] bag42 = array(e, 36);
+                Object[] worn42 = array(e, 16);
+                e.set(me, "aL", "a", bag42.getClass(), bag42);
+                e.set(me, "aL", "c", worn42.getClass(), worn42);
+
+                Object unequippedSword = item(e, 96, 1, 13, 100);
+                e.set(unequippedSword, "aS", "f", int.class, 4);
+                option(e, unequippedSword, 0, 2); option(e, unequippedSword, 1, 0); option(e, unequippedSword, 8, 0); option(e, unequippedSword, 10, 0);
+                bag42[13] = unequippedSword; // No stones in bag -> all upgrades/refines done!
+
+                @SuppressWarnings("unchecked")
+                Map<Integer, Integer> ubi = (Map<Integer, Integer>) field(e.gear(), "unequippedBodyItems");
+                ubi.put(1, 96);
+            });
+            // Tick 1: recovers unequipped sword at slot 13 -> sends opcode 11
+            sent.clear();
+            tick(e);
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 13,
+                "Recovers unequipped weapon from bag[13] before leaving village");
+            // Simulate full 6s network timeout on EQUIP (both initial + retry)
+            run(e, () -> {
+                Object p42 = field(e.gear(), "pending");
+                set(p42, "equipRetried", true);
+                set(p42, "since", System.currentTimeMillis() - 7000);
+            });
+            tick(e);
+            check(field(e.gear(), "pending") == null, "6s EQUIP timeout clears pending");
+            run(e, () -> {
+                Object bagSword = ((Object[]) e.field(me(e), "aL", "a", e.type("[LaS;")))[13];
+                var isEqSkip = GearRuntime.class.getDeclaredMethod("isEquipSkipped", Object.class, Object.class);
+                isEqSkip.setAccessible(true);
+                check(!(Boolean) isEqSkip.invoke(e.gear(), me(e), bagSword),
+                    "EQUIP timeout does NOT apply 5-minute skipEquip ban");
+            });
+
+            // Next tick at village when ready to leave: MUST NOT set returningToFarm=true while worn[1] is empty!
+            sent.clear();
+            tick(e);
+            check(!e.gear().isReturningToFarm(),
+                "Village safety gate blocks returningToFarm while weapon is still unequipped in bag");
+            check(sent.size() == 1 && sent.get(0).command() == 11 && sent.get(0).bytes()[0] == 13,
+                "Village safety gate retries equipping weapon at bag[13] before leaving village");
+            receive(e, Protocol.packet(11, o -> {
+                o.writeByte(13); o.writeByte(1); o.writeInt(100); o.writeInt(100); o.writeShort(0); o.writeShort(0);
+            }));
+            tick(e);
+            sent.clear();
+            tick(e);
+            check(e.gear().isReturningToFarm() && ((Object[]) e.field(me(e), "aL", "c", e.type("[LaS;")))[1] != null,
+                "Transitions to returningToFarm ONLY AFTER weapon is safely equipped on worn[1]");
+            check(sent.stream().noneMatch(p -> p.command() == -30),
+                "Village exit also does NOT send BAG_SORT (-30:-107)");
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
