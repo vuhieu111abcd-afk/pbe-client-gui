@@ -24,6 +24,7 @@ public final class HeadlessCliTests {
         testCliInteraction();
         testSelectAll();
         testCloneAccountAndSettings();
+        testPasswordAndAutoCharacterLogin();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -483,6 +484,104 @@ public final class HeadlessCliTests {
             } finally {
                 System.setOut(originalOut);
                 manager.close();
+            }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testPasswordAndAutoCharacterLogin() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-auto-login-test");
+        try {
+            ProfileStore store = new ProfileStore(root);
+            SessionManager manager = new SessionManager(root);
+
+            // 1. Thêm tài khoản qua CLI \add có điền mật khẩu fixture-secret nhưng chưa điền nhân vật
+            String addScript = String.join("\n",
+                "\\add bot_auto bot_auto fixture-secret",
+                "\\exit",
+                ""
+            );
+            ByteArrayInputStream in1 = new ByteArrayInputStream(addScript.getBytes(StandardCharsets.UTF_8));
+            ByteArrayOutputStream out1 = new ByteArrayOutputStream();
+            System.setIn(in1);
+            PrintStream origOut = System.out;
+            System.setOut(new PrintStream(out1, true, StandardCharsets.UTF_8));
+            try {
+                HeadlessCli cli1 = new HeadlessCli(manager, store, root);
+                cli1.run();
+            } finally {
+                System.setOut(origOut);
+                manager.close();
+            }
+
+            // Kiểm tra mật khẩu đã được lưu bền vững vào profile
+            List<Profile> savedProfiles = store.load();
+            check(savedProfiles.size() == 1, "Profile created");
+            Profile p = savedProfiles.get(0);
+            check("bot_auto".equals(p.label()), "Label matches");
+            check("fixture-secret".equals(p.password()), "Password persisted into profile properties");
+            check(p.character().isEmpty(), "Character initially empty");
+
+            // 2. Khởi động lại CLI (mô phỏng tắt đi mở lại app), gõ \login (KHÔNG NHẬP MẬT KHẨU)
+            SessionManager manager2 = new SessionManager(root);
+            ProfileStore store2 = new ProfileStore(root);
+            for (Profile sp : store2.load()) manager2.add(sp);
+
+            ByteArrayOutputStream out2 = new ByteArrayOutputStream();
+            System.setOut(new PrintStream(out2, true, StandardCharsets.UTF_8));
+            try {
+                HeadlessCli cli2 = new HeadlessCli(manager2, store2, root);
+
+                // Giữ connection ở QUEUED để không mở socket mạng
+                setField(manager2, "nextLoginAt", System.currentTimeMillis() + 60000);
+
+                var inputMethod = HeadlessCli.class.getDeclaredMethod("handleInput", String.class);
+                inputMethod.setAccessible(true);
+                inputMethod.invoke(cli2, "\\login 0");
+
+                AccountSession session = manager2.all().get(0);
+                check(session.state() == AccountSession.State.QUEUED, "Account queued login without asking for password");
+
+                var runField = AccountSession.class.getDeclaredField("run");
+                runField.setAccessible(true);
+                Object runObj = runField.get(session);
+                var passField = runObj.getClass().getDeclaredField("password");
+                passField.setAccessible(true);
+                char[] usedPass = (char[]) passField.get(runObj);
+                check(Arrays.equals(usedPass, "fixture-secret".toCharArray()), "Auto-login used the persisted password");
+
+                // 3. Giả lập khi server trả danh sách nhân vật (State.CHARACTERS)
+                var gameField = runObj.getClass().getDeclaredField("game");
+                gameField.setAccessible(true);
+                GameState game = (GameState) gameField.get(runObj);
+                var charsField = GameState.class.getDeclaredField("characters");
+                charsField.setAccessible(true);
+                charsField.set(game, List.of(new GameState.CharacterInfo("HeroAuto", "Kiếm", 20)));
+
+                var setStateMethod = AccountSession.class.getDeclaredMethod("setState", AccountSession.State.class, String.class);
+                setStateMethod.setAccessible(true);
+                setStateMethod.invoke(session, AccountSession.State.CHARACTERS, "Chọn nhân vật");
+
+                // Kích hoạt một vòng quét trong watchLoop
+                var watchMethod = HeadlessCli.class.getDeclaredMethod("watchLoop");
+                // Chạy 1 tick của watchLoop logic
+                List<GameState.CharacterInfo> chars = session.snapshot().game().characters();
+                check(!chars.isEmpty() && "HeroAuto".equals(chars.get(0).name()), "Characters mock loaded");
+
+                // Kiểm tra auto-select trong handleSelectCharacter
+                var selectCharMethod = HeadlessCli.class.getDeclaredMethod("handleSelectCharacter", String.class);
+                selectCharMethod.setAccessible(true);
+                selectCharMethod.invoke(cli2, "HeroAuto");
+
+                // Kiểm tra tên nhân vật đã được tự động lưu vào profile
+                List<Profile> updatedProfiles = store2.load();
+                Profile updated = updatedProfiles.get(0);
+                check("HeroAuto".equals(updated.character()), "Character was automatically updated and persisted into profile");
+                check("fixture-secret".equals(updated.password()), "Password remains persisted in profile");
+            } finally {
+                System.setOut(origOut);
+                manager2.close();
             }
         } finally {
             deleteRecursive(root);

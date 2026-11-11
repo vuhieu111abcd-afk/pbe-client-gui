@@ -64,6 +64,11 @@ final class Gui extends JPanel {
     }
     Gui(SessionManager manager, ProfileStore store, Path root) {
         this.manager = manager; this.store = store; this.dataRoot = root;
+        for (AccountSession s : manager.all()) {
+            if (s.profile().password() != null && !s.profile().password().isEmpty()) {
+                secrets.put(s.profile().id(), s.profile().password().toCharArray());
+            }
+        }
         setLayout(new BorderLayout(18, 18)); setBorder(new EmptyBorder(22, 24, 18, 24));
         add(header(), BorderLayout.NORTH);
         JPanel center = new JPanel(new BorderLayout(18, 0));
@@ -127,7 +132,8 @@ final class Gui extends JPanel {
         heading.add(all, BorderLayout.EAST); panel.add(heading, BorderLayout.NORTH);
         accountTable.setRowHeight(48); accountTable.setAutoResizeMode(JTable.AUTO_RESIZE_LAST_COLUMN);
         accountTable.getColumnModel().getColumn(0).setMaxWidth(30);
-        accountTable.getColumnModel().getColumn(1).setPreferredWidth(130);
+        accountTable.getColumnModel().getColumn(1).setPreferredWidth(120);
+        accountTable.getColumnModel().getColumn(2).setPreferredWidth(110);
         panel.add(scroll(accountTable), BorderLayout.CENTER);
         JPanel bottom = new JPanel(new GridLayout(0, 1, 0, 8)); bottom.setOpaque(false);
         JButton edit = button("Sửa hồ sơ đang xem", false), delete = button("Xóa hồ sơ", false);
@@ -308,9 +314,18 @@ final class Gui extends JPanel {
     private void login(AccountSession session) {
         char[] secret = secrets.get(session.profile().id());
         if (secret == null || secret.length == 0) {
+            if (session.profile().password() != null && !session.profile().password().isEmpty()) {
+                secret = session.profile().password().toCharArray();
+                secrets.put(session.profile().id(), secret);
+            }
+        }
+        if (secret == null || secret.length == 0) {
             JPasswordField field = new JPasswordField(22);
             if (JOptionPane.showConfirmDialog(this, field, "Mật khẩu · " + session.profile().label(), JOptionPane.OK_CANCEL_OPTION) != JOptionPane.OK_OPTION) return;
             secret = field.getPassword(); field.setText(""); secrets.put(session.profile().id(), secret);
+            Profile updated = session.profile().withPassword(new String(secret));
+            session.updateProfile(updated);
+            files.execute(() -> { try { store.save(updated); } catch (Exception ignored) {} });
         }
         char[] value = secret;
         perform(() -> manager.connect(session, value));
@@ -368,10 +383,11 @@ final class Gui extends JPanel {
             int cloneIdx = cloneSource.getSelectedIndex();
             AccountSession cloneSrc = (session == null && cloneIdx > 0) ? allAccounts.get(cloneIdx - 1) : null;
             UUID cloneSrcId = cloneSrc != null ? cloneSrc.profile().id() : null;
+            char[] secret = password.getPassword(); password.setText("");
             Profile updated = new Profile(p.id(), label.getText(), user.getText(), host.getText(), (Integer)port.getValue(),
                 preferred.getText(), reconnect.isSelected(), (Integer)retry.getValue(), (Integer)server.getValue(),
-                SocksProxy.parse(new String(proxy.getPassword())));
-            char[] secret = password.getPassword(); password.setText("");
+                SocksProxy.parse(new String(proxy.getPassword())),
+                secret.length > 0 ? new String(secret) : p.password());
             files.execute(() -> {
                 try {
                     if (cloneSrcId != null) {
@@ -450,13 +466,16 @@ final class Gui extends JPanel {
     }
     private final class AccountTable extends AbstractTableModel {
         public int getRowCount() { return manager == null ? 0 : manager.all().size(); }
-        public int getColumnCount() { return 3; }
-        public String getColumnName(int c) { return new String[]{"", "Tài khoản", "Trạng thái"}[c]; }
+        public int getColumnCount() { return 4; }
+        public String getColumnName(int c) { return new String[]{"", "Tài khoản", "IP", "Trạng thái"}[c]; }
         public Class<?> getColumnClass(int c) { return c == 0 ? Boolean.class : String.class; }
         public boolean isCellEditable(int row, int c) { return c == 0; }
         public Object getValueAt(int row, int c) {
             var s = manager.all().get(row);
-            return c == 0 ? checked.contains(s.profile().id()) : c == 1 ? s.profile().label() : s.state().label;
+            if (c == 0) return checked.contains(s.profile().id());
+            if (c == 1) return s.profile().label();
+            if (c == 2) return s.profile().proxy() != null ? s.profile().proxy().host() : HeadlessCli.getMyIp();
+            return s.state().label;
         }
         public void setValueAt(Object value, int row, int c) {
             UUID id = manager.all().get(row).profile().id();

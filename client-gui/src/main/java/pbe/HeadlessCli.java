@@ -3,6 +3,7 @@ package pbe;
 import pbe.legacy.LegacyEngine;
 import javax.microedition.lcdui.*;
 import java.io.*;
+import java.net.*;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
 import java.util.*;
@@ -43,6 +44,60 @@ public final class HeadlessCli {
         liveMessagesQueue.add(prefix + text);
     }
 
+    private static volatile String detectedMyIp = null;
+
+    public static String getMyIp() {
+        if (detectedMyIp != null && !detectedMyIp.isBlank()) return detectedMyIp;
+        try {
+            Enumeration<NetworkInterface> interfaces = NetworkInterface.getNetworkInterfaces();
+            while (interfaces != null && interfaces.hasMoreElements()) {
+                NetworkInterface iface = interfaces.nextElement();
+                if (iface.isLoopback() || !iface.isUp()) continue;
+                Enumeration<InetAddress> addrs = iface.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && !addr.isLoopbackAddress()) {
+                        String host = addr.getHostAddress();
+                        if (host != null && !host.isBlank() && !host.startsWith("127.")) {
+                            detectedMyIp = host;
+                            break;
+                        }
+                    }
+                }
+                if (detectedMyIp != null) break;
+            }
+        } catch (Throwable ignored) {}
+        return (detectedMyIp != null && !detectedMyIp.isBlank()) ? detectedMyIp : "127.0.0.1";
+    }
+
+    public static void resolveMyPublicIpAsync() {
+        Thread t = new Thread(() -> {
+            String[] providers = {
+                "https://api.ipify.org",
+                "https://checkip.amazonaws.com",
+                "https://icanhazip.com"
+            };
+            for (String urlStr : providers) {
+                try {
+                    URI uri = URI.create(urlStr);
+                    HttpURLConnection conn = (HttpURLConnection) uri.toURL().openConnection();
+                    conn.setConnectTimeout(2000);
+                    conn.setReadTimeout(2000);
+                    conn.setRequestMethod("GET");
+                    try (BufferedReader r = new BufferedReader(new InputStreamReader(conn.getInputStream(), StandardCharsets.UTF_8))) {
+                        String ip = r.readLine();
+                        if (ip != null && !ip.isBlank() && ip.trim().matches("^[0-9a-fA-F.:]+$")) {
+                            detectedMyIp = ip.trim();
+                            break;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }, "pbe-ip-resolver");
+        t.setDaemon(true);
+        t.start();
+    }
+
     public HeadlessCli(SessionManager manager, ProfileStore store, Path root) {
         this(manager, store, root, System.out);
     }
@@ -53,9 +108,13 @@ public final class HeadlessCli {
         this.root = root;
         this.reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         this.out = out;
+        resolveMyPublicIpAsync();
         for (AccountSession s : manager.all()) {
             lastStates.put(s.profile().id(), s.state());
             s.addNoticeListener(msg -> onNewNotice(s, msg));
+            if (s.profile().password() != null && !s.profile().password().isEmpty()) {
+                secrets.put(s.profile().id(), s.profile().password().toCharArray());
+            }
         }
     }
 
@@ -178,6 +237,27 @@ public final class HeadlessCli {
                             out.println();
                             printStateTransition(session, snap);
                             reprintPrompt = true;
+                        }
+                    }
+
+                    // Tự động vào nhân vật ngay khi tải xong danh sách nhân vật
+                    if (snap.state() == AccountSession.State.CHARACTERS) {
+                        List<GameState.CharacterInfo> chars = snap.game().characters();
+                        if (!chars.isEmpty()) {
+                            String configuredChar = session.profile().character();
+                            String targetChar = (configuredChar.isEmpty() || chars.stream().noneMatch(c -> c.name().equalsIgnoreCase(configuredChar)))
+                                ? chars.get(0).name()
+                                : chars.stream().filter(c -> c.name().equalsIgnoreCase(configuredChar)).findFirst().map(GameState.CharacterInfo::name).orElse(chars.get(0).name());
+                            try {
+                                session.selectCharacter(snap.generation(), targetChar);
+                                if (!targetChar.equals(session.profile().character())) {
+                                    Profile updated = session.profile().withCharacter(targetChar);
+                                    session.updateProfile(updated);
+                                    try { store.save(updated); } catch (Exception ignored) {}
+                                }
+                                out.printf("⚡ [%s] Tự động vào nhân vật: %s%n", session.profile().label(), targetChar);
+                                reprintPrompt = true;
+                            } catch (Exception ignored) {}
                         }
                     }
                 }
@@ -565,6 +645,8 @@ public final class HeadlessCli {
         out.printf(" [TỔNG QUAN TÀI KHOẢN: %s]%n", p.label());
         out.printf(" Username: %-16s | Server: %s:%d (ID: %d) | Phiên: #%d%n",
             p.username(), p.host(), p.port(), p.serverId(), snap.generation());
+        String ipDisplay = p.proxy() != null ? ("Proxy (" + p.proxy().host() + ")") : ("IP máy (" + getMyIp() + ")");
+        out.printf(" IP mạng            : %s%n", ipDisplay);
         out.printf(" Trạng thái kết nối : %s (%s)%n", snap.state().label, snap.status());
         out.println("--------------------------------------------------------------------------------");
 
@@ -680,8 +762,8 @@ public final class HeadlessCli {
             return;
         }
 
-        out.println("STT | TÊN HỒ SƠ        | USERNAME         | TRẠNG THÁI    | NHÂN VẬT         | HP/MP         | MAP (KHU)");
-        out.println("----+------------------+------------------+---------------+------------------+---------------+------------");
+        out.println("STT | TÊN HỒ SƠ        | USERNAME         | IP              | TRẠNG THÁI    | NHÂN VẬT         | HP/MP         | MAP (KHU)");
+        out.println("----+------------------+------------------+-----------------+---------------+------------------+---------------+------------");
         for (int i = 0; i < list.size(); i++) {
             AccountSession s = list.get(i);
             AccountSession.Snapshot snap = s.snapshot();
@@ -695,11 +777,15 @@ public final class HeadlessCli {
             String mapName = (hasLive && !live.map().isEmpty()) ? live.map() : g.map();
             int zone = hasLive ? live.zone() : g.zone();
             String place = mapName.isEmpty() ? "—" : (mapName + " (" + zone + ")");
+            String ip = (snap.profile().proxy() != null && !snap.profile().proxy().host().isEmpty())
+                ? snap.profile().proxy().host()
+                : getMyIp();
 
-            out.printf("%s%2d | %-16s | %-16s | %-13s | %-16s | %-13s | %s%n",
+            out.printf("%s%2d | %-16s | %-16s | %-15s | %-13s | %-16s | %-13s | %s%n",
                 isCurrent, i,
                 snap.profile().label(),
                 snap.profile().username(),
+                ip,
                 snap.state().name(),
                 charName,
                 hpmp,
@@ -853,7 +939,7 @@ public final class HeadlessCli {
                 clonedFiles = manager.cloneSettings(sourceSession.profile().id(), newId);
             }
 
-            Profile p = new Profile(newId, label, username, host, port, character, reconnect, retries, serverId, proxy);
+            Profile p = new Profile(newId, label, username, host, port, character, reconnect, retries, serverId, proxy, pass.length > 0 ? new String(pass) : "");
             store.save(p);
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
@@ -901,7 +987,7 @@ public final class HeadlessCli {
             Profile updated = new Profile(dst.profile().id(), dst.profile().label(), dst.profile().username(),
                 dst.profile().host(), dst.profile().port(), dst.profile().character(),
                 src.profile().reconnect(), src.profile().retries(), src.profile().serverId(),
-                dst.profile().proxy());
+                dst.profile().proxy(), dst.profile().password());
             store.save(updated);
             dst.updateProfile(updated);
             out.printf("Đã clone cài đặt từ '%s' sang '%s' (%d tệp: menu, lọc/nhặt đồ, PK âm, Auto50, đập đồ, On/Off, reconnect). Lưu cấu hình thành công.%n",
@@ -970,6 +1056,9 @@ public final class HeadlessCli {
         }
         if (!inlinePass.isEmpty()) {
             secrets.put(target.profile().id(), inlinePass.toCharArray());
+            Profile updated = target.profile().withPassword(inlinePass);
+            target.updateProfile(updated);
+            try { store.save(updated); } catch (Exception ignored) {}
         }
         // Automatically switch selected to the account being logged in!
         if(commandTarget==null)selectSessionInternal(target);
@@ -986,6 +1075,12 @@ public final class HeadlessCli {
             return;
         }
         char[] pass = secrets.get(s.profile().id());
+        if (pass == null || pass.length == 0) {
+            if (s.profile().password() != null && !s.profile().password().isEmpty()) {
+                pass = s.profile().password().toCharArray();
+                secrets.put(s.profile().id(), pass);
+            }
+        }
         if (pass == null || pass.length == 0) {
             Console console = System.console();
             if (console != null) {
@@ -1005,6 +1100,9 @@ public final class HeadlessCli {
                 return;
             }
             secrets.put(s.profile().id(), pass);
+            Profile updated = s.profile().withPassword(new String(pass));
+            s.updateProfile(updated);
+            try { store.save(updated); } catch (Exception ignored) {}
         }
         try {
             everOnline.put(s.profile().id(), false);
@@ -1068,6 +1166,11 @@ public final class HeadlessCli {
 
         try {
             selected.selectCharacter(snap.generation(), targetName);
+            if (!targetName.equals(selected.profile().character())) {
+                Profile updated = selected.profile().withCharacter(targetName);
+                selected.updateProfile(updated);
+                try { store.save(updated); } catch (Exception ignored) {}
+            }
             out.printf("⏳ Đang vào nhân vật: %s...%n", targetName);
         } catch (Exception e) {
             out.printf("Lỗi chọn nhân vật: %s%n", e.getMessage());

@@ -76,6 +76,9 @@ public final class AccountSession implements AutoCloseable {
         if (!value.id().equals(profile.id())) throw new IllegalArgumentException("Account ID mismatch");
         profile = value;
         if (!profile.reconnect() && state == State.RETRY_WAIT) disconnect();
+        if (dataRoot != null) {
+            try { new ProfileStore(dataRoot).save(profile); } catch (Throwable ignored) {}
+        }
     }
     public PacketLog log() { return log; }
     private final CopyOnWriteArrayList<Consumer<String>> noticeListeners = new CopyOnWriteArrayList<>();
@@ -101,6 +104,10 @@ public final class AccountSession implements AutoCloseable {
         if (profile.username().isBlank() || secret.length == 0) throw new IllegalArgumentException("Nhập tài khoản và mật khẩu");
         Arrays.fill(password, '\0'); password = secret.clone(); attempts = 0;
         resumeAuto50=false;resumePkNegative=false;resumeTaskCommand="";resumeMapId=-1;resumeZone=-1;auto50Character="";lastAuto50Reconnect=0;
+        String passStr = new String(secret);
+        if (profile.password().isEmpty() || !profile.password().equals(passStr)) {
+            updateProfile(profile.withPassword(passStr));
+        }
         start(delayMillis);
     }
     private synchronized void start() { start(0); }

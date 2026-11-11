@@ -25,11 +25,12 @@ public final class ProfileStore {
                     if ("2".equals(schema) && p.getProperty("proxy", "").isBlank()) throw new IOException("Thiếu proxy đã cấu hình");
                     UUID id = UUID.fromString(p.getProperty("id"));
                     if (!file.getFileName().toString().equals(id + ".properties")) throw new IOException("ID không khớp file");
+                    String pass = p.getProperty("password", "");
                     result.add(new Profile(id, p.getProperty("label"), p.getProperty("username"),
                         p.getProperty("host"), Integer.parseInt(p.getProperty("port")),
                         p.getProperty("character", ""), Boolean.parseBoolean(p.getProperty("reconnect")),
                         Integer.parseInt(p.getProperty("retries", "4")), Integer.parseInt(p.getProperty("serverId", "0")),
-                        SocksProxy.parse(p.getProperty("proxy", ""))));
+                        SocksProxy.parse(p.getProperty("proxy", "")), pass));
                 } catch (Exception e) { errors.add(file.getFileName() + ": cấu hình không hợp lệ"); }
             }
         }
@@ -44,6 +45,7 @@ public final class ProfileStore {
         p.setProperty("character", profile.character()); p.setProperty("reconnect", "" + profile.reconnect());
         p.setProperty("retries", "" + profile.retries()); p.setProperty("serverId", "" + profile.serverId());
         if (profile.proxy() != null) p.setProperty("proxy", profile.proxy().inputValue());
+        if (profile.password() != null && !profile.password().isEmpty()) p.setProperty("password", profile.password());
         Path temp = Files.createTempFile(directory, ".profile-", ".tmp");
         try {
             if (Files.getFileStore(temp).supportsFileAttributeView("posix"))
