@@ -52,6 +52,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile Runnable scheduledReconnect;
     private volatile String resumeTaskCommand = "";
     private volatile boolean resumePkNegative;
+    private volatile int autoPkAmLevel;
     private volatile int resumeMapId=-1,resumeZone=-1;
     private volatile boolean resuming;
     private volatile boolean resumeComplete;
@@ -147,12 +148,14 @@ public final class LegacyEngine implements AutoCloseable {
     }
     private void refreshState()throws Exception {
         if(!ready)return;
+        checkAutoPkAmLevel();
         if(auto50!=null)auto50.refresh();
         Object task=field(null,"A","a",type("c"));activity=task==null?"Chưa có tác vụ auto":task.toString();
         Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
     }
     public LiveStats liveStats() {
         if(!ready||closed)return null;
+        checkAutoPkAmLevel();
         try {
             Object task=field(null,"A","a",type("c"));
             String act=task==null?"Chưa có tác vụ auto":task.toString();
@@ -324,6 +327,66 @@ public final class LegacyEngine implements AutoCloseable {
         return pkNegativeResumePending();
     }
     public void resumePkNegative(boolean resume){resumePkNegative=resume;}
+    public int autoPkAmLevel(){return autoPkAmLevel;}
+    public boolean isPkNegativeEnabled(){
+        if(closed||!ready)return false;
+        try{return Boolean.TRUE.equals(field(null,"A","k",boolean.class));}
+        catch(Exception ignored){return false;}
+    }
+    public void setPkNegative(boolean enable) {
+        try{set(null,"A","k",boolean.class,enable);}catch(Exception ignored){}
+        try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",enable?1:-1);}
+        catch(Throwable ignored){}
+        notice(enable?"Bật giữ lv và pk âm":"Tắt giữ lv và pk âm");
+    }
+    public void togglePkNegative() {
+        setPkNegative(!isPkNegativeEnabled());
+    }
+    public void setAutoPkAmLevel(int level) {
+        if(level<0||level>130)throw new IllegalArgumentException("Cấp độ không hợp lệ [0..130]: "+level);
+        autoPkAmLevel=level;
+        try{saveExtras();}catch(Exception ignored){}
+        if(level>0){
+            try{
+                Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+                if(me!=null){
+                    int currentLevel=(Integer)field(me,"aL","n",int.class);
+                    if(currentLevel>=level){
+                        set(null,"A","k",boolean.class,true);
+                        try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",1);}
+                        catch(Throwable ignored){}
+                        notice("PK âm: Nhân vật hiện tại cấp "+currentLevel+" (>= "+level+") -> Đã bật PK âm giữ cấp!");
+                    } else {
+                        set(null,"A","k",boolean.class,false);
+                        try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",-1);}
+                        catch(Throwable ignored){}
+                        notice("PK âm: Cài đặt tự động bật khi đạt cấp "+level+". Hiện tại cấp "+currentLevel+" -> Tắt PK âm để up cấp.");
+                    }
+                }
+            }catch(Throwable ignored){}
+        } else {
+            notice("PK âm: Đã tắt tự động bật theo cấp (0). Trạng thái PK âm hiện tại: "+(isPkNegativeEnabled()?"BẬT":"TẮT"));
+        }
+    }
+    public void checkAutoPkAmLevel(){
+        if(!ready||closed)return;
+        int trigger=autoPkAmLevel;
+        if(trigger<=0)return;
+        try{
+            Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+            if(me==null)return;
+            int level=(Integer)field(me,"aL","n",int.class);
+            if(level>=trigger){
+                boolean isPkAm=isPkNegativeEnabled();
+                if(!isPkAm){
+                    set(null,"A","k",boolean.class,true);
+                    try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",1);}
+                    catch(Throwable ignored){}
+                    notice("PK âm: Nhân vật đã đạt cấp "+level+" (>= "+trigger+") -> Tự động bật PK âm giữ cấp!");
+                }
+            }
+        }catch(Throwable ignored){}
+    }
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
         if(trade!=null&&trade.isPausingAuto())return true;
@@ -404,7 +467,12 @@ public final class LegacyEngine implements AutoCloseable {
     }
     void input(Object owner,String text,Object command,int type) {try {screen=new Screen(revision.incrementAndGet(),text,List.of(option(command)),null,owner,type,"");}catch(Exception e){throw new IllegalStateException(e);}}
     void dialog(String text,Object... commands) {if(gear!=null)gear.onNotice(text);if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
-    void display(Displayable form) {screen=new Screen(revision.incrementAndGet(),form.title,List.of(),form,null,0,"");}
+    void display(Displayable form) {
+        if(form instanceof Form f&&"Menu pk âm kinh nghiệm".equals(f.title)){
+            enhancePkNegativeForm(f);
+        }
+        screen=new Screen(revision.incrementAndGet(),form.title,List.of(),form,null,0,"");
+    }
     public CompletableFuture<Void> choose(long rev,int index,String input) {return submit(()->{
         Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
         Object previousTask=field(null,"A","a",type("c"));
@@ -452,6 +520,18 @@ public final class LegacyEngine implements AutoCloseable {
         if(!ready)throw new IllegalStateException("Logic chưa sẵn sàng");
         if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
         String command=text.trim().toLowerCase(Locale.ROOT);
+        if(command.startsWith("pkam")){
+            String[] parts=command.split("\\s+",2);
+            if(parts.length==1){togglePkNegative();return;}
+            String sub=parts[1].strip();
+            if(sub.equals("on")){setPkNegative(true);return;}
+            if(sub.equals("off")){setAutoPkAmLevel(0);setPkNegative(false);return;}
+            try{
+                int level=Integer.parseInt(sub);
+                setAutoPkAmLevel(level);
+                return;
+            }catch(NumberFormatException ignored){}
+        }
         if(command.equals("dapdo")){gear.settings();return;}
         if(command.equals("giaodich")||command.equals("gd")){trade.settings();return;}
         if(command.equals("giaodich on")||command.equals("gd on")){trade.configure(true,true,true);return;}
@@ -546,7 +626,62 @@ public final class LegacyEngine implements AutoCloseable {
         if(curMap>=0&&curZone>=0&&(!curIsVillage||resumeMapId<0)){resumeMapId=curMap;resumeZone=curZone;}
     }
     public CompletableFuture<Void> formAction(long rev, Displayable form, Command command, Runnable edit) {
-        return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();form.listener.commandAction(command,form);if(screen.revision()==rev)display(form);});
+        return submit(()->{
+            if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");
+            edit.run();
+            if(form instanceof Form f&&"Menu pk âm kinh nghiệm".equals(f.title)){
+                syncPkNegativeForm(f);
+            }
+            form.listener.commandAction(command,form);
+            if(form instanceof Form f&&"Menu pk âm kinh nghiệm".equals(f.title)){
+                postSavePkNegativeForm();
+            }
+            if(screen.revision()==rev)display(form);
+        });
+    }
+    private void enhancePkNegativeForm(Form f){
+        for(Object item:f.items){
+            if(item instanceof TextField tf&&tf.label!=null&&tf.label.contains("Cấp tự động")){
+                return;
+            }
+        }
+        f.append(new TextField("Cấp tự động bật PK âm (0 = tắt)",String.valueOf(autoPkAmLevel),5,2));
+    }
+    private void syncPkNegativeForm(Form f){
+        for(Object item:f.items){
+            if(item instanceof TextField tf&&tf.label!=null&&tf.label.contains("Cấp tự động")){
+                try{
+                    String v=tf.getString().trim();
+                    int target=v.isEmpty()?0:Integer.parseInt(v);
+                    if(target>=0&&target<=130){
+                        autoPkAmLevel=target;
+                        saveExtras();
+                    }
+                }catch(Throwable ignored){}
+                break;
+            }
+        }
+    }
+    private void postSavePkNegativeForm(){
+        if(autoPkAmLevel>0){
+            try{
+                Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+                if(me!=null){
+                    int level=(Integer)field(me,"aL","n",int.class);
+                    if(level<autoPkAmLevel){
+                        set(null,"A","k",boolean.class,false);
+                        try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",-1);}
+                        catch(Throwable ignored){}
+                        notice("PK âm: Cài đặt tự động bật khi đạt cấp "+autoPkAmLevel+". Hiện tại cấp "+level+" -> Tắt PK âm để up cấp.");
+                    } else {
+                        set(null,"A","k",boolean.class,true);
+                        try{call(null,"bG","a",void.class,new Class<?>[]{String.class,int.class},"Phongpkam",1);}
+                        catch(Throwable ignored){}
+                        notice("PK âm: Nhân vật hiện tại cấp "+level+" (>= "+autoPkAmLevel+") -> Đã bật PK âm giữ cấp!");
+                    }
+                }
+            }catch(Throwable ignored){}
+        }
     }
     public CompletableFuture<Void> itemChanged(long rev,Form form,Item item,Runnable edit) {
         return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();if(form.itemListener!=null){form.itemListener.itemStateChanged(item);display(form);}});
@@ -723,6 +858,7 @@ public final class LegacyEngine implements AutoCloseable {
         for(String key:List.of("q","n"))p.setProperty("A.int."+key,String.valueOf(field(null,"A",key,int.class)));
         p.setProperty("A.bool.b",String.valueOf(field(null,"A","b",boolean.class)));
         for(String key:List.of("a","b","e","f","g"))p.setProperty("ac."+key,String.valueOf(field(null,"ac",key,boolean.class)));
+        p.setProperty("autoPkAmLevel",String.valueOf(autoPkAmLevel));
         ByteArrayOutputStream out=new ByteArrayOutputStream();p.store(out,"Headless menu settings");record("GuiExtras",out.toByteArray());
     }
     private void loadExtras()throws Exception {
@@ -730,6 +866,7 @@ public final class LegacyEngine implements AutoCloseable {
         for(String key:List.of("q","n"))if(p.containsKey("A.int."+key))set(null,"A",key,int.class,Integer.parseInt(p.getProperty("A.int."+key)));
         if(p.containsKey("A.bool.b"))set(null,"A","b",boolean.class,Boolean.parseBoolean(p.getProperty("A.bool.b")));
         for(String key:List.of("a","b","e","f","g"))if(p.containsKey("ac."+key))set(null,"ac",key,boolean.class,Boolean.parseBoolean(p.getProperty("ac."+key)));
+        if(p.containsKey("autoPkAmLevel"))autoPkAmLevel=Integer.parseInt(p.getProperty("autoPkAmLevel"));
     }
     public void flush() {
         try { saveExtras(); } catch(Exception ignored) {}

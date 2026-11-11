@@ -131,6 +131,7 @@ public final class PkRecoveryTests {
             }
             cycles(root.resolve("cycles"));
             resumeThresholds(root.resolve("resume-thresholds"));
+            autoTriggerTests(root.resolve("auto-trigger"));
             System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target");
         } finally {
             try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}
@@ -193,6 +194,78 @@ public final class PkRecoveryTests {
             check(s_b!=null&&e.type("v").isInstance(s_b),"Underlying farming task is preserved in s.b when debt <= 15%");
             check((Integer)e.field(s_b,"c","a",int.class)==52,"Underlying task map is 52");
             check((Integer)e.field(s_b,"c","b",int.class)==23,"Underlying task zone is 23");
+        }
+    }
+    private static void autoTriggerTests(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> messages = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root.resolve("trigger"), packets::add, messages::add)) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            e.set(me, "aL", "n", int.class, 45);
+
+            // Initially auto level is 0 and PK negative is false
+            check(e.autoPkAmLevel() == 0, "Default auto PK am level is 0");
+            check(!e.isPkNegativeEnabled(), "Default PK negative is disabled");
+
+            // Set auto level to 49 for character at level 45
+            e.setAutoPkAmLevel(49);
+            check(e.autoPkAmLevel() == 49, "Auto level set to 49");
+            check(!e.isPkNegativeEnabled(), "Character at lv 45 (< 49) keeps PK negative disabled to level up");
+            check(messages.stream().anyMatch(m -> m.contains("Cài đặt tự động bật khi đạt cấp 49") && m.contains("Tắt PK âm")),
+                "Notice emitted when auto level set below current level");
+
+            // Character advances to level 48 (still < 49)
+            e.set(me, "aL", "n", int.class, 48);
+            e.checkAutoPkAmLevel();
+            check(!e.isPkNegativeEnabled(), "Character at lv 48 (< 49) still has PK negative disabled");
+
+            // Character reaches level 49 -> Auto triggers PK âm!
+            e.set(me, "aL", "n", int.class, 49);
+            e.checkAutoPkAmLevel();
+            check(e.isPkNegativeEnabled(), "Character reaching lv 49 automatically activates PK negative");
+            check(messages.stream().anyMatch(m -> m.contains("đã đạt cấp 49") && m.contains("Tự động bật PK âm giữ cấp")),
+                "Notice emitted upon automatic activation at level 49");
+
+            // Test command pkam off disables both
+            e.command("pkam off").get(10, TimeUnit.SECONDS);
+            check(!e.isPkNegativeEnabled(), "Command 'pkam off' disables PK negative");
+            check(e.autoPkAmLevel() == 0, "Command 'pkam off' resets auto level trigger to 0");
+
+            // Test command pkam 49 when already level 49
+            e.command("pkam 49").get(10, TimeUnit.SECONDS);
+            check(e.autoPkAmLevel() == 49, "Command 'pkam 49' sets auto level to 49");
+            check(e.isPkNegativeEnabled(), "Command 'pkam 49' on lv 49 character immediately activates PK negative");
+
+            // Test persistence across reload
+            e.flush();
+        }
+
+        // Re-open engine on same root to verify persistence
+        try (LegacyEngine e2 = new LegacyEngine(root.resolve("trigger"), packets::add, messages::add)) {
+            e2.initialize().get(10, TimeUnit.SECONDS);
+            check(e2.autoPkAmLevel() == 49, "Auto PK am level persists across restart/re-init");
+        }
+
+        // Test Form ab enhancement with [t6]
+        try (LegacyEngine e3 = new LegacyEngine(root.resolve("form-ab"), packets::add, messages::add)) {
+            e3.initialize().get(10, TimeUnit.SECONDS);
+            e3.setAutoPkAmLevel(49);
+            // Open form ab
+            e3.command("a").get(10, TimeUnit.SECONDS);
+            LegacyEngine.Screen s = e3.screen();
+            check(s != null && s.form() != null, "Form ab is opened");
+            javax.microedition.lcdui.Form f = (javax.microedition.lcdui.Form) s.form();
+            check("Menu pk âm kinh nghiệm".equals(f.title), "Form ab title matches");
+            boolean foundTf = false;
+            for (Object item : f.items) {
+                if (item instanceof javax.microedition.lcdui.TextField tf && tf.label != null && tf.label.contains("Cấp tự động")) {
+                    foundTf = true;
+                    check("49".equals(tf.getString()), "Enhanced form field has initial value 49");
+                    break;
+                }
+            }
+            check(foundTf, "Form ab contains enhanced TextField for auto level");
         }
     }
 }

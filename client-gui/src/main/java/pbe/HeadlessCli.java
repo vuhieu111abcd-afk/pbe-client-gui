@@ -441,6 +441,7 @@ public final class HeadlessCli {
             case "bag", "inv", "inventory" -> handleBag();
             case "use", "useitem", "item" -> handleUseItem(args);
             case "skills", "skill" -> handleSkills();
+            case "pkam" -> handlePkNegative(args);
             case "zone", "khu" -> handleZone(args);
             case "chat" -> handleChat(args);
             case "cmd" -> handleGameCommand(args);
@@ -547,6 +548,7 @@ public final class HeadlessCli {
               \\bag                    : Xem danh sách vật phẩm trong túi đồ.
               \\use <số_ô_slot>        : Dùng vật phẩm trong túi đồ.
               \\skills                 : Xem danh sách kỹ năng hiện có.
+              \\pkam [cấp/on/off]     : Cài đặt / xem trạng thái PK âm (vd: \\pkam 49 tự bật khi lên Lv 49).
               \\zone [số_khu]          : Xem danh sách khu hoặc đổi sang khu chỉ định.
               \\chat <kênh> <nội dung> : Gửi chat (map, pm <người>, world, group, clan).
 
@@ -698,6 +700,15 @@ public final class HeadlessCli {
         String activity = live != null ? live.activity()
             : ((engine != null && engine.ready()) ? engine.activity() : "Chưa có tác vụ");
         out.printf(" Tác vụ Auto : %s%n", activity);
+        if (engine != null && engine.ready()) {
+            boolean pkOn = engine.isPkNegativeEnabled();
+            int autoLv = engine.autoPkAmLevel();
+            String pkStatus = pkOn ? "🟢 BẬT" : "🔴 TẮT";
+            if (autoLv > 0) {
+                pkStatus += String.format(" (Tự bật khi đạt Lv %d)", autoLv);
+            }
+            out.printf(" Auto PK âm  : %s%n", pkStatus);
+        }
 
         if (!g.notice().isEmpty()) {
             out.printf(" Thông báo sv: %s%n", g.notice());
@@ -1644,6 +1655,89 @@ public final class HeadlessCli {
         for (GameState.Skill s : skills) {
             out.printf("%4d | %-30s | %4d | %4d | %d%n",
                 s.id(), s.name(), s.point(), s.mana(), s.cooldown());
+        }
+    }
+
+    private void handlePkNegative(String args) {
+        AccountSession selected = commandSession();
+        if (selected == null) {
+            out.println("Chưa chọn tài khoản.");
+            return;
+        }
+        LegacyEngine engine = selected.legacy();
+        if (engine == null || !engine.ready() || selected.state() != AccountSession.State.ONLINE) {
+            out.printf("Tài khoản '%s' chưa vào nhân vật.%n", selected.profile().label());
+            return;
+        }
+        String label = selected.profile().label();
+        String text = args.trim();
+
+        if (text.isEmpty()) {
+            boolean enabled = engine.isPkNegativeEnabled();
+            int trigger = engine.autoPkAmLevel();
+            LegacyEngine.LiveStats live = engine.liveStats();
+            int curLevel = live != null ? live.level() : 0;
+
+            out.printf("[%s] === CÀI ĐẶT PK ÂM (GIỮ CẤP) ===%n", label);
+            out.printf("  Trạng thái PK âm       : %s%n", enabled ? "🟢 ĐANG BẬT" : "🔴 ĐANG TẮT");
+            if (trigger > 0) {
+                out.printf("  Cấp tự động bật PK âm  : Lv %d (Nhân vật hiện tại: Lv %d%s)%n",
+                    trigger, curLevel, curLevel >= trigger ? " -> ĐÃ BẬT PK ÂM" : " -> Đang up cấp");
+            } else {
+                out.printf("  Cấp tự động bật PK âm  : Chưa cài đặt (0 = Tắt)%n");
+            }
+            out.println("👉 Cú pháp:");
+            out.println("  \\pkam <cấp> : Cài cấp tự động bật (ví dụ: '\\pkam 49')");
+            out.println("  \\pkam on    : Bật PK âm ngay lập tức");
+            out.println("  \\pkam off   : Tắt PK âm (và tắt tự động bật)");
+            out.println("  \\pkam 0     : Tắt tự động bật theo cấp");
+            out.println("  \\cmd a      : Mở bảng cài đặt tọa độ, map, khu PK âm (Form ab)");
+            return;
+        }
+
+        if (text.equalsIgnoreCase("on")) {
+            try {
+                engine.setPkNegative(true);
+                out.printf("✅ [%s] Đã bật PK âm giữ cấp ngay lập tức.%n", label);
+            } catch (Exception e) {
+                out.printf("❌ [%s] Lỗi bật PK âm: %s%n", label, e.getMessage());
+            }
+            return;
+        }
+
+        if (text.equalsIgnoreCase("off")) {
+            try {
+                engine.setAutoPkAmLevel(0);
+                engine.setPkNegative(false);
+                out.printf("✅ [%s] Đã tắt PK âm và tắt tự động bật theo cấp.%n", label);
+            } catch (Exception e) {
+                out.printf("❌ [%s] Lỗi tắt PK âm: %s%n", label, e.getMessage());
+            }
+            return;
+        }
+
+        try {
+            int level = Integer.parseInt(text);
+            if (level < 0 || level > 130) {
+                out.println("Cấp độ không hợp lệ [0..130].");
+                return;
+            }
+            engine.setAutoPkAmLevel(level);
+            if (level == 0) {
+                out.printf("✅ [%s] Đã tắt tự động bật PK âm theo cấp (0).%n", label);
+            } else {
+                LegacyEngine.LiveStats live = engine.liveStats();
+                int curLevel = live != null ? live.level() : 0;
+                if (curLevel >= level) {
+                    out.printf("✅ [%s] Đã cài đặt tự động bật PK âm = Lv %d. Nhân vật hiện tại Lv %d >= %d -> ĐÃ BẬT PK ÂM!%n",
+                        label, level, curLevel, level);
+                } else {
+                    out.printf("✅ [%s] Đã cài đặt tự động bật PK âm = Lv %d. Nhân vật hiện tại Lv %d -> Đang up cấp (đến Lv %d sẽ tự động bật).%n",
+                        label, level, curLevel, level);
+                }
+            }
+        } catch (NumberFormatException e) {
+            out.println("Cú pháp không hợp lệ. Gõ '\\pkam' để xem hướng dẫn hoặc '\\pkam <cấp>' (ví dụ: '\\pkam 49').");
         }
     }
 
