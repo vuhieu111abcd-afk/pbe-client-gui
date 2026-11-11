@@ -50,7 +50,10 @@ public final class Bridge {
     public static boolean gearTick(){
         try{
             LegacyEngine cur=engine();
-            if(cur!=null)cur.checkAutoPkAmLevel();
+            if(cur!=null){
+                cur.checkAutoPkAmLevel();
+                if(cur.dailyQuest()!=null)cur.dailyQuest().checkSchedule();
+            }
             if(cur.gear()!=null)cur.gear().processOtherPlayerDrops();
             if(cur.trade()!=null&&cur.trade().isTrading())return cur.trade().tick();
             if(cur.gear()!=null&&cur.gear().ownsFilters())return cur.gear().tick();

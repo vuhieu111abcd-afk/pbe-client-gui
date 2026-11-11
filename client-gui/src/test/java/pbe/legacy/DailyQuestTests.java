@@ -1,0 +1,177 @@
+package pbe.legacy;
+
+import pbe.Protocol;
+import javax.microedition.lcdui.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class DailyQuestTests {
+    private static int checks;
+    private static void check(boolean condition, String message) {
+        checks++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("Running DailyQuestTests...");
+        testNearestVillageMapping();
+        testScheduleTimeParsing();
+
+        Path tempDir = Files.createTempDirectory("pbe-daily-quest-test-");
+        try {
+            testSettingsPersistenceAndCommands(tempDir);
+            testFormInteraction(tempDir);
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+
+        System.out.println("DailyQuestTests: " + checks + " checks passed successfully.");
+    }
+
+    private static void testNearestVillageMapping() {
+        check(DailyQuestRuntime.findNearestVillage(1) == 1, "Village 1 mapped to 1");
+        check(DailyQuestRuntime.findNearestVillage(5) == 1, "Map 5 mapped to 1");
+        check(DailyQuestRuntime.findNearestVillage(10) == 10, "Village 10 mapped to 10");
+        check(DailyQuestRuntime.findNearestVillage(14) == 10, "Map 14 mapped to 10");
+        check(DailyQuestRuntime.findNearestVillage(17) == 17, "Village 17 mapped to 17");
+        check(DailyQuestRuntime.findNearestVillage(20) == 17, "Map 20 mapped to 17");
+        check(DailyQuestRuntime.findNearestVillage(22) == 22, "School 22 mapped to 22");
+        check(DailyQuestRuntime.findNearestVillage(25) == 22, "Map 25 mapped to 22");
+        check(DailyQuestRuntime.findNearestVillage(27) == 27, "School 27 mapped to 27");
+        check(DailyQuestRuntime.findNearestVillage(30) == 27, "Map 30 mapped to 27");
+        check(DailyQuestRuntime.findNearestVillage(32) == 32, "School 32 mapped to 32");
+        check(DailyQuestRuntime.findNearestVillage(35) == 32, "Map 35 mapped to 32");
+        check(DailyQuestRuntime.findNearestVillage(40) == 38, "Map 40 mapped to 38");
+        check(DailyQuestRuntime.findNearestVillage(45) == 43, "Map 45 mapped to 43");
+        check(DailyQuestRuntime.findNearestVillage(50) == 48, "Map 50 mapped to 48");
+        check(DailyQuestRuntime.findNearestVillage(60) == 72, "Map 60 mapped to 72");
+    }
+
+    private static void testScheduleTimeParsing() throws Exception {
+        Path tempDir = Files.createTempDirectory("pbe-dq-parse-");
+        try (LegacyEngine e = new LegacyEngine(tempDir, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            var parseMethod = DailyQuestRuntime.class.getDeclaredMethod("parseTimeList", String.class);
+            parseMethod.setAccessible(true);
+
+            @SuppressWarnings("unchecked")
+            List<String> list1 = (List<String>) parseMethod.invoke(dq, "06:00");
+            check(list1.size() == 1 && list1.contains("06:00"), "Parse single time");
+
+            @SuppressWarnings("unchecked")
+            List<String> list2 = (List<String>) parseMethod.invoke(dq, "06:00, 12:30; 18:45  21:00");
+            check(list2.size() == 4 && list2.contains("06:00") && list2.contains("12:30") && list2.contains("18:45") && list2.contains("21:00"), "Parse multiple times with mixed delimiters");
+
+            @SuppressWarnings("unchecked")
+            List<String> list3 = (List<String>) parseMethod.invoke(dq, "invalid, 25:00, 10:99, 7:05");
+            check(list3.size() == 1 && list3.contains("07:05"), "Filter invalid times and format with leading zero");
+
+            @SuppressWarnings("unchecked")
+            List<String> list4 = (List<String>) parseMethod.invoke(dq, "");
+            check(list4.size() == 1 && list4.contains("06:00"), "Empty string defaults to 06:00");
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    private static void testSettingsPersistenceAndCommands(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        // 1. Khởi tạo engine lần đầu, thiết lập cấu hình và test các lệnh command("nvhn ...")
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+            check(dq != null, "DailyQuestRuntime initialized");
+            check(!dq.enabled(), "Initially disabled");
+            check(dq.questZone() == 18, "Default quest zone is 18");
+
+            // Test commands
+            e.command("nvhn on").get(5, TimeUnit.SECONDS);
+            check(dq.enabled(), "nvhn on enables daily quest");
+
+            e.command("nvhn time 07:15,19:45").get(5, TimeUnit.SECONDS);
+            check("07:15,19:45".equals(dq.scheduleTimes()), "nvhn time updates schedule times");
+
+            dq.setQuestZone(15);
+            dq.setCustomHomeVillage(22);
+            check(dq.questZone() == 15, "Quest zone updated to 15");
+            check(dq.customHomeVillage() == 22, "Custom home village set to 22");
+
+            e.command("nvhn off").get(5, TimeUnit.SECONDS);
+            check(!dq.enabled(), "nvhn off disables daily quest");
+
+            // Re-enable to test persistence
+            e.command("nvhn on").get(5, TimeUnit.SECONDS);
+            check(dq.enabled(), "Re-enabled before engine close");
+        }
+
+        // 2. Mở lại engine từ cùng thư mục để kiểm tra tính bền vững (RMS / RecordStore persistence)
+        try (LegacyEngine e2 = new LegacyEngine(root, packets::add, notices::add)) {
+            e2.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq2 = e2.dailyQuest();
+            check(dq2 != null, "DailyQuestRuntime loaded on restart");
+            check(dq2.enabled(), "Persisted enabled flag");
+            check("07:15,19:45".equals(dq2.scheduleTimes()), "Persisted schedule times");
+            check(dq2.questZone() == 15, "Persisted quest zone");
+            check(dq2.customHomeVillage() == 22, "Persisted custom home village");
+        }
+    }
+
+    private static void testFormInteraction(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            // Mở form cài đặt
+            dq.settingsForm();
+            LegacyEngine.Screen screen = e.screen();
+            check(screen != null && "Cài đặt Nhiệm vụ hằng ngày".equals(screen.title()), "Daily quest settings form opened");
+            check(screen.form() instanceof Form, "Form object exists");
+
+            Form form = (Form) screen.form();
+            check(form.items.size() >= 4, "Form has at least 4 items");
+
+            ChoiceGroup enableChoice = (ChoiceGroup) form.items.get(0);
+            TextField timeField = (TextField) form.items.get(1);
+            TextField zoneField = (TextField) form.items.get(2);
+            TextField homeField = (TextField) form.items.get(3);
+
+            // Giả lập thay đổi trường trong Form
+            enableChoice.setSelectedIndex(0, false);
+            timeField.setString("05:30");
+            zoneField.setString("14");
+            homeField.setString("10");
+
+            // Bấm lệnh "Lưu" (Command.OK)
+            Command saveCmd = form.commands.stream()
+                    .filter(c -> c.label.startsWith("Lưu"))
+                    .findFirst()
+                    .orElseThrow();
+
+            e.formAction(screen.revision(), form, saveCmd, () -> {}).get(5, TimeUnit.SECONDS);
+            e.awaitIdle();
+
+            // Kiểm tra runtime nhận giá trị đã lưu
+            check(!dq.enabled(), "Form saved enabled = false");
+            check("05:30".equals(dq.scheduleTimes()), "Form saved scheduleTimes = 05:30");
+            check(dq.questZone() == 14, "Form saved questZone = 14");
+            check(dq.customHomeVillage() == 10, "Form saved customHomeVillage = 10");
+        }
+    }
+}

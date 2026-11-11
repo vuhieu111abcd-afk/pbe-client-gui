@@ -45,6 +45,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile Auto50Runtime auto50;
     private volatile GearRuntime gear;
     private volatile TradeRuntime trade;
+    private volatile DailyQuestRuntime dailyQuest;
     private final PkNegativeRuntime pkNegative=new PkNegativeRuntime(this);
     private Runnable auto50Reconnect;
     private volatile Runnable gearReconnect;
@@ -115,7 +116,7 @@ public final class LegacyEngine implements AutoCloseable {
             controller=call(null,"bH","a",type("bH"),new Class<?>[0]);
             // Keep all image effects off; geometry and original automation remain available.
             call(null,"A","a",void.class,new Class<?>[]{boolean.class},true);
-            loadExtras();gear=new GearRuntime(this);trade=new TradeRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
+            loadExtras();gear=new GearRuntime(this);trade=new TradeRuntime(this);dailyQuest=new DailyQuestRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
         });
     }
     public CompletableFuture<Void> submit(Throwing work) {
@@ -235,8 +236,11 @@ public final class LegacyEngine implements AutoCloseable {
         options.add(new Option("Menu Auto50",(Throwing)()->auto50().menu()));
         options.add(new Option("Đập đồ riêng · Lọc và nâng trang bị",(Throwing)()->gear.settings()));
         options.add(new Option("Giao dịch · Chia sẻ trang bị",(Throwing)()->trade.settings()));
+        options.add(new Option("Nhiệm vụ hằng ngày · Tự động làm theo giờ",(Throwing)()->dailyQuest.settingsForm()));
         customMenu("Menu client",options);
     }
+    public CompletableFuture<Void> dailyQuestMenu(){return submit(()->dailyQuest.settingsForm());}
+    public DailyQuestRuntime dailyQuest(){return dailyQuest;}
     void customMenu(String title,List<Option> options){screen=new Screen(revision.incrementAndGet(),title,List.copyOf(options),null,null,0,"");}
     synchronized Auto50Runtime auto50()throws Exception {if(auto50==null)auto50=new Auto50Runtime(this);return auto50;}
     public CompletableFuture<Void> auto50Menu(){return submit(()->auto50().menu());}
@@ -389,6 +393,7 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
+        if(dailyQuest!=null&&dailyQuest.isRunning())return true;
         if(trade!=null&&trade.isPausingAuto())return true;
         if(gear!=null&&gear.isPausingAuto())return true;
         try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
@@ -409,7 +414,8 @@ public final class LegacyEngine implements AutoCloseable {
             return false;
         }
     }
-    private void reviveIfDead() {
+    public boolean isClosed(){return closed;}
+    void reviveIfDead() {
         try {
             if(isDead()){
                 notice("Nhân vật đang kiệt sức; thực hiện hồi sinh trước khi trở lại bản đồ");
@@ -455,7 +461,7 @@ public final class LegacyEngine implements AutoCloseable {
         return resumeZone;
     }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
-    void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}}
+    void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}if(dailyQuest!=null)dailyQuest.checkSchedule();}
     void sendAuto50(Protocol.Packet packet){if(!closed){
         try{if(gear!=null&&!gear.allowPacket(packet))return;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được bảo vệ đồ mồi",ex);}
         if(auto50!=null)auto50.sending(packet);if(gear!=null)gear.sending(packet);outgoing.accept(packet);
@@ -531,6 +537,20 @@ public final class LegacyEngine implements AutoCloseable {
                 setAutoPkAmLevel(level);
                 return;
             }catch(NumberFormatException ignored){}
+        }
+        if(command.startsWith("nvhn")){
+            String[] parts=command.split("\\s+",2);
+            if(parts.length==1){
+                if(dailyQuest!=null)dailyQuest.settingsForm();
+                return;
+            }
+            String sub=parts[1].strip();
+            if(sub.equals("start")||sub.equals("run")){if(dailyQuest!=null)dailyQuest.start();return;}
+            if(sub.equals("stop")){if(dailyQuest!=null)dailyQuest.stop();return;}
+            if(sub.equals("on")){if(dailyQuest!=null)dailyQuest.setEnabled(true);return;}
+            if(sub.equals("off")){if(dailyQuest!=null)dailyQuest.setEnabled(false);return;}
+            if(sub.startsWith("time ")){if(dailyQuest!=null)dailyQuest.setScheduleTimes(sub.substring(5).strip());return;}
+            if(sub.equals("menu")){if(dailyQuest!=null)dailyQuest.settingsForm();return;}
         }
         if(command.equals("dapdo")){gear.settings();return;}
         if(command.equals("giaodich")||command.equals("gd")){trade.settings();return;}
@@ -810,7 +830,7 @@ public final class LegacyEngine implements AutoCloseable {
         },"pbe-auto-resume");
         thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
     }
-    private boolean legacyCommand(String command)throws Exception{
+    boolean legacyCommand(String command)throws Exception{
         CompletableFuture<Boolean> future=new CompletableFuture<>();
         submit(()->{
             try {
@@ -819,7 +839,7 @@ public final class LegacyEngine implements AutoCloseable {
         });
         return future.get(10,TimeUnit.SECONDS);
     }
-    private boolean waitForLocation(int mapId,int zone)throws InterruptedException{
+    boolean waitForLocation(int mapId,int zone)throws InterruptedException{
         long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(45);
         int lastMap=-1;
         boolean sawWalk=false;
@@ -904,9 +924,9 @@ public final class LegacyEngine implements AutoCloseable {
             return next==null?-1:Math.max(1000,java.time.Duration.between(now,next).toMillis());
         }catch(Exception ex){return -1;}
     }
-    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","TradeSettings","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
+    private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","TradeSettings","DailyQuestSettings","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}
-    @Override public void close(){closed=true;ready=false;if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+    @Override public void close(){closed=true;ready=false;if(dailyQuest!=null)dailyQuest.stop();if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
 }

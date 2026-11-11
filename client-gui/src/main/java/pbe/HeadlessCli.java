@@ -1,6 +1,7 @@
 package pbe;
 
 import pbe.legacy.LegacyEngine;
+import pbe.legacy.DailyQuestRuntime;
 import javax.microedition.lcdui.*;
 import java.io.*;
 import java.net.*;
@@ -442,6 +443,7 @@ public final class HeadlessCli {
             case "use", "useitem", "item" -> handleUseItem(args);
             case "skills", "skill" -> handleSkills();
             case "pkam" -> handlePkNegative(args);
+            case "nvhn" -> handleDailyQuest(args);
             case "zone", "khu" -> handleZone(args);
             case "chat" -> handleChat(args);
             case "cmd" -> handleGameCommand(args);
@@ -512,7 +514,7 @@ public final class HeadlessCli {
             "lay", "cat", "autopk", "att", "anv", "boss", "aboss", "ask",
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
             "s", "pt", "gd", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
-            "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "a",
+            "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "a",
             "atpk", "atn", "atb", "v", "t", "cn", "sn", "cy", "clv",
             "b", "n", "c", "d", "u", "l", "r", "fz", "bang", "fs",
             "bangs", "fb", "bangb", "pbang", "g", "die", "hs", "hr",
@@ -549,6 +551,7 @@ public final class HeadlessCli {
               \\use <số_ô_slot>        : Dùng vật phẩm trong túi đồ.
               \\skills                 : Xem danh sách kỹ năng hiện có.
               \\pkam [cấp/on/off]     : Cài đặt / xem trạng thái PK âm (vd: \\pkam 49 tự bật khi lên Lv 49).
+              \\nvhn [start/stop/...]  : Tự động làm 20 nhiệm vụ hằng ngày theo khung giờ đã đặt.
               \\zone [số_khu]          : Xem danh sách khu hoặc đổi sang khu chỉ định.
               \\chat <kênh> <nội dung> : Gửi chat (map, pm <người>, world, group, clan).
 
@@ -1738,6 +1741,76 @@ public final class HeadlessCli {
             }
         } catch (NumberFormatException e) {
             out.println("Cú pháp không hợp lệ. Gõ '\\pkam' để xem hướng dẫn hoặc '\\pkam <cấp>' (ví dụ: '\\pkam 49').");
+        }
+    }
+
+    private void handleDailyQuest(String text) {
+        AccountSession selected = commandSession();
+        if (selected == null) {
+            out.println("Chưa chọn tài khoản.");
+            return;
+        }
+        LegacyEngine engine = selected.legacy();
+        if (engine == null || !engine.ready()) {
+            out.println("Tài khoản chưa vào game (chưa khởi tạo LegacyEngine).");
+            return;
+        }
+        DailyQuestRuntime dq = engine.dailyQuest();
+        if (dq == null) {
+            out.println("Tính năng Nhiệm vụ hằng ngày chưa sẵn sàng.");
+            return;
+        }
+
+        String label = selected.profile().label();
+        if (text == null || text.isBlank()) {
+            out.printf("[%s] === NHIỆM VỤ HẰNG NGÀY (20 LƯỢT/NGÀY) ===%n", label);
+            out.printf("  Tự động chạy theo giờ  : %s%n", dq.enabled() ? "🟢 BẬT" : "🔴 TẮT");
+            out.printf("  Giờ chạy tự động       : %s (Giờ VN - Asia/Bangkok)%n", dq.scheduleTimes());
+            out.printf("  Khu làm nhiệm vụ       : Khu %d%n", dq.questZone());
+            out.printf("  Làng LTD khôi phục     : %s%n", dq.customHomeVillage() > 0 ? ("Map " + dq.customHomeVillage()) : "Tự động theo map treo");
+            out.printf("  Trạng thái hiện tại    : %s (%s)%n", dq.isRunning() ? "🏃 ĐANG CHẠY" : "⏹ ĐÃ DỪNG", dq.currentStep());
+            out.printf("  Tiến độ hôm nay        : %d/20 nhiệm vụ%n", dq.questsCompletedToday());
+            out.println("👉 Cú pháp:");
+            out.println("  \\nvhn start           : Chạy tiến trình làm nhiệm vụ hằng ngày ngay lập tức");
+            out.println("  \\nvhn stop            : Dừng tiến trình làm nhiệm vụ");
+            out.println("  \\nvhn on              : Bật tự động chạy theo khung giờ đã đặt");
+            out.println("  \\nvhn off             : Tắt tự động chạy theo giờ");
+            out.println("  \\nvhn time <HH:mm>    : Cài đặt giờ chạy (vd: '\\nvhn time 06:00' hoặc '06:00,12:00')");
+            out.println("  \\nvhn zone <số_khu>   : Cài đặt khu làm NV (mặc định khu 18)");
+            out.println("  \\nvhn menu            : Mở bảng Form cài đặt NVHN");
+            return;
+        }
+
+        String sub = text.trim();
+        if (sub.equalsIgnoreCase("start") || sub.equalsIgnoreCase("run")) {
+            dq.start();
+            out.printf("🚀 [%s] Đã khởi động chuỗi 20 nhiệm vụ hằng ngày!%n", label);
+        } else if (sub.equalsIgnoreCase("stop")) {
+            dq.stop();
+            out.printf("⏹ [%s] Đã dừng tiến trình nhiệm vụ hằng ngày.%n", label);
+        } else if (sub.equalsIgnoreCase("on")) {
+            dq.setEnabled(true);
+            out.printf("✅ [%s] Đã BẬT tự động làm nhiệm vụ hằng ngày theo giờ (%s).%n", label, dq.scheduleTimes());
+        } else if (sub.equalsIgnoreCase("off")) {
+            dq.setEnabled(false);
+            out.printf("❌ [%s] Đã TẮT tự động làm nhiệm vụ hằng ngày theo giờ.%n", label);
+        } else if (sub.toLowerCase(Locale.ROOT).startsWith("time ")) {
+            String timeStr = sub.substring(5).strip();
+            dq.setScheduleTimes(timeStr);
+            out.printf("⏰ [%s] Đã cài đặt khung giờ làm NVHN: %s%n", label, dq.scheduleTimes());
+        } else if (sub.toLowerCase(Locale.ROOT).startsWith("zone ")) {
+            try {
+                int z = Integer.parseInt(sub.substring(5).strip());
+                dq.setQuestZone(z);
+                out.printf("🗺 [%s] Đã cài đặt khu làm NVHN: Khu %d%n", label, dq.questZone());
+            } catch (NumberFormatException e) {
+                out.println("Số khu không hợp lệ. Ví dụ: '\\nvhn zone 18'");
+            }
+        } else if (sub.equalsIgnoreCase("menu")) {
+            engine.dailyQuestMenu();
+            out.printf("[%s] Đang mở Form cài đặt Nhiệm vụ hằng ngày... Gõ '\\form' để xem form.%n", label);
+        } else {
+            out.println("Lệnh không hợp lệ. Gõ '\\nvhn' để xem hướng dẫn cú pháp.");
         }
     }
 
