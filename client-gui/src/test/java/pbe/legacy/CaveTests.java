@@ -1,0 +1,193 @@
+package pbe.legacy;
+
+import pbe.Protocol;
+import javax.microedition.lcdui.*;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.*;
+
+public final class CaveTests {
+    private static int checks;
+    private static void check(boolean condition, String message) {
+        checks++;
+        if (!condition) throw new AssertionError(message);
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println("Running CaveTests...");
+        testCaveLevelMapping();
+        testScheduleTimeParsing();
+
+        Path tempDir = Files.createTempDirectory("pbe-cave-test-");
+        try {
+            testSettingsPersistenceAndCommands(tempDir);
+            testFormInteraction(tempDir);
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+
+        System.out.println("CaveTests: " + checks + " checks passed successfully.");
+    }
+
+    private static void testCaveLevelMapping() throws Exception {
+        Path tempDir = Files.createTempDirectory("pbe-cave-map-");
+        try (LegacyEngine e = new LegacyEngine(tempDir, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            check(cave.getCaveOptionIndexForLevel(30) == 0, "Level 30 -> Hang 3x");
+            check(cave.getCaveOptionIndexForLevel(39) == 0, "Level 39 -> Hang 3x");
+            check(cave.getCaveOptionIndexForLevel(40) == 1, "Level 40 -> Hang 4x");
+            check(cave.getCaveOptionIndexForLevel(49) == 1, "Level 49 -> Hang 4x");
+            check(cave.getCaveOptionIndexForLevel(50) == 2, "Level 50 -> Hang 5x");
+            check(cave.getCaveOptionIndexForLevel(59) == 2, "Level 59 -> Hang 5x");
+            check(cave.getCaveOptionIndexForLevel(60) == 3, "Level 60 -> Hang 6x");
+            check(cave.getCaveOptionIndexForLevel(69) == 3, "Level 69 -> Hang 6x");
+            check(cave.getCaveOptionIndexForLevel(70) == 4, "Level 70 -> Hang 7x");
+            check(cave.getCaveOptionIndexForLevel(89) == 4, "Level 89 -> Hang 7x");
+            check(cave.getCaveOptionIndexForLevel(90) == 5, "Level 90 -> Hang 9x");
+            check(cave.getCaveOptionIndexForLevel(120) == 5, "Level 120 -> Hang 9x");
+
+            check(!CaveRuntime.isSoloCave(30), "Level 30 is not solo cave");
+            check(!CaveRuntime.isSoloCave(59), "Level 59 is not solo cave");
+            check(CaveRuntime.isSoloCave(60), "Level 60 is solo cave 6x");
+            check(CaveRuntime.isSoloCave(65), "Level 65 is solo cave 6x");
+            check(CaveRuntime.isSoloCave(69), "Level 69 is solo cave 6x");
+            check(!CaveRuntime.isSoloCave(70), "Level 70 is not solo cave");
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    private static void testScheduleTimeParsing() throws Exception {
+        Path tempDir = Files.createTempDirectory("pbe-cave-parse-");
+        try (LegacyEngine e = new LegacyEngine(tempDir, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            var parseMethod = CaveRuntime.class.getDeclaredMethod("parseTimeList", String.class);
+            parseMethod.setAccessible(true);
+
+            @SuppressWarnings("unchecked")
+            List<String> list1 = (List<String>) parseMethod.invoke(cave, "12:00,19:00");
+            check(list1.size() == 2 && list1.contains("12:00") && list1.contains("19:00"), "Parse 2 default times");
+
+            @SuppressWarnings("unchecked")
+            List<String> list2 = (List<String>) parseMethod.invoke(cave, "11:30; 18:45");
+            check(list2.size() == 2 && list2.contains("11:30") && list2.contains("18:45"), "Parse with semicolon delimiter");
+
+            @SuppressWarnings("unchecked")
+            List<String> list3 = (List<String>) parseMethod.invoke(cave, "bad, 28:00, 7:05");
+            check(list3.size() == 1 && list3.contains("07:05"), "Filter invalid and format with leading zeros");
+        } finally {
+            try (var walk = Files.walk(tempDir)) {
+                walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                    try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+                });
+            }
+        }
+    }
+
+    private static void testSettingsPersistenceAndCommands(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        // 1. Khởi tạo engine lần đầu, cấu hình và kiểm tra commands
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+            check(cave != null, "CaveRuntime initialized");
+            check(!cave.enabled(), "Initially disabled");
+            check("12:00,19:00".equals(cave.scheduleTimes()), "Default schedule times is 12:00,19:00");
+            check(cave.maxWaitSeconds() == 30, "Default max wait seconds is 30s");
+
+            // Test commands
+            e.command("cave on").get(5, TimeUnit.SECONDS);
+            check(cave.enabled(), "cave on enables auto cave");
+
+            e.command("cave time 11:00,18:30").get(5, TimeUnit.SECONDS);
+            check("11:00,18:30".equals(cave.scheduleTimes()), "cave time updates 2 hours");
+
+            e.command("cave leader").get(5, TimeUnit.SECONDS);
+            check(cave.isLeader(), "cave leader sets leader role");
+
+            e.command("cave member").get(5, TimeUnit.SECONDS);
+            check(!cave.isLeader(), "cave member sets member role");
+
+            cave.setMaxWaitSeconds(25);
+            check(cave.maxWaitSeconds() == 25, "maxWaitSeconds set to 25");
+
+            e.command("hd off").get(5, TimeUnit.SECONDS);
+            check(!cave.enabled(), "hd off disables auto cave");
+
+            // Re-enable for persistence testing
+            e.command("hd on").get(5, TimeUnit.SECONDS);
+            cave.setLeader(true);
+        }
+
+        // 2. Mở lại engine từ cùng thư mục để kiểm tra tính bền vững (RMS CaveSettings)
+        try (LegacyEngine e2 = new LegacyEngine(root, packets::add, notices::add)) {
+            e2.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave2 = e2.cave();
+            check(cave2 != null, "CaveRuntime reloaded on restart");
+            check(cave2.enabled(), "Persisted enabled flag");
+            check("11:00,18:30".equals(cave2.scheduleTimes()), "Persisted schedule times");
+            check(cave2.isLeader(), "Persisted leader role");
+            check(cave2.maxWaitSeconds() == 25, "Persisted max wait seconds");
+        }
+    }
+
+    private static void testFormInteraction(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Mở form cài đặt
+            cave.settingsForm();
+            LegacyEngine.Screen screen = e.screen();
+            check(screen != null && "Cài đặt hang động".equals(screen.title()), "Cave settings form opened");
+            check(screen.form() instanceof Form, "Form object exists");
+
+            Form form = (Form) screen.form();
+            check(form.items.size() >= 4, "Form has 4 items");
+
+            ChoiceGroup enableChoice = (ChoiceGroup) form.items.get(0);
+            TextField timesField = (TextField) form.items.get(1);
+            ChoiceGroup roleChoice = (ChoiceGroup) form.items.get(2);
+            TextField waitField = (TextField) form.items.get(3);
+
+            // Giả lập thay đổi giá trị trong Form
+            enableChoice.setSelectedIndex(0, false);
+            timesField.setString("10:00,17:00");
+            roleChoice.setSelectedIndex(1, true); // Leader
+            waitField.setString("20");
+
+            // Bấm lệnh "Lưu" (Command.OK)
+            Command saveCmd = form.commands.stream()
+                    .filter(c -> c.label.startsWith("Lưu"))
+                    .findFirst()
+                    .orElseThrow();
+
+            e.formAction(screen.revision(), form, saveCmd, () -> {}).get(5, TimeUnit.SECONDS);
+            e.awaitIdle();
+
+            // Kiểm tra runtime nhận giá trị đã lưu
+            check(!cave.enabled(), "Form saved enabled = false");
+            check("10:00,17:00".equals(cave.scheduleTimes()), "Form saved scheduleTimes = 10:00,17:00");
+            check(cave.isLeader(), "Form saved isLeader = true");
+            check(cave.maxWaitSeconds() == 20, "Form saved maxWaitSeconds = 20");
+        }
+    }
+}

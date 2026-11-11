@@ -32,7 +32,9 @@ public final class LegacyTests {
         LegacyEngine a=new LegacyEngine(root.resolve("A"),aPackets::add,s->{},errors::add),b=new LegacyEngine(root.resolve("B"),bPackets::add,s->{},errors::add);
         try {
             waitFor(a.initialize());waitFor(b.initialize());
-            check(a.screen().options().size()==20,"Full original main menu plus Auto50, gear, trade and daily quest settings");
+            check(a.screen().options().size()==21,"Full original main menu plus Auto50, gear, trade, daily quest and cave settings");
+            choose(a,"Auto Hang động");check(form(a).title.toLowerCase(java.util.Locale.ROOT).contains("hang động"),"Cave settings form opens from main menu");
+            waitFor(a.rootMenu());
             choose(a,"Nhiệm vụ hằng ngày");check(form(a).title.contains("Nhiệm vụ"),"Daily quest settings form opens from main menu");
             waitFor(a.rootMenu());
             choose(a,"Giao dịch");check(form(a).title.contains("Giao dịch"),"Trade settings form opens from main menu");

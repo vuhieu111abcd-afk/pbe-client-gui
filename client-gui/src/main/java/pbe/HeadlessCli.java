@@ -2,6 +2,7 @@ package pbe;
 
 import pbe.legacy.LegacyEngine;
 import pbe.legacy.DailyQuestRuntime;
+import pbe.legacy.CaveRuntime;
 import javax.microedition.lcdui.*;
 import java.io.*;
 import java.net.*;
@@ -444,6 +445,7 @@ public final class HeadlessCli {
             case "skills", "skill" -> handleSkills();
             case "pkam" -> handlePkNegative(args);
             case "nvhn" -> handleDailyQuest(args);
+            case "cave", "hd" -> handleCave(args);
             case "zone", "khu" -> handleZone(args);
             case "chat" -> handleChat(args);
             case "cmd" -> handleGameCommand(args);
@@ -514,7 +516,7 @@ public final class HeadlessCli {
             "lay", "cat", "autopk", "att", "anv", "boss", "aboss", "ask",
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
             "s", "pt", "gd", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
-            "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "a",
+            "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "cave", "a",
             "atpk", "atn", "atb", "v", "t", "cn", "sn", "cy", "clv",
             "b", "n", "c", "d", "u", "l", "r", "fz", "bang", "fs",
             "bangs", "fb", "bangb", "pbang", "g", "die", "hs", "hr",
@@ -552,6 +554,7 @@ public final class HeadlessCli {
               \\skills                 : Xem danh sách kỹ năng hiện có.
               \\pkam [cấp/on/off]     : Cài đặt / xem trạng thái PK âm (vd: \\pkam 49 tự bật khi lên Lv 49).
               \\nvhn [start/stop/...]  : Tự động làm 20 nhiệm vụ hằng ngày theo khung giờ đã đặt.
+              \\cave [start/stop/...]  : Tự động đi hang động (2 lần/ngày) theo 2 khung giờ đã đặt.
               \\zone [số_khu]          : Xem danh sách khu hoặc đổi sang khu chỉ định.
               \\chat <kênh> <nội dung> : Gửi chat (map, pm <người>, world, group, clan).
 
@@ -1811,6 +1814,84 @@ public final class HeadlessCli {
             out.printf("[%s] Đang mở Form cài đặt Nhiệm vụ hằng ngày... Gõ '\\form' để xem form.%n", label);
         } else {
             out.println("Lệnh không hợp lệ. Gõ '\\nvhn' để xem hướng dẫn cú pháp.");
+        }
+    }
+
+    private void handleCave(String text) {
+        AccountSession selected = commandSession();
+        if (selected == null) {
+            out.println("Chưa chọn tài khoản.");
+            return;
+        }
+        LegacyEngine engine = selected.legacy();
+        if (engine == null || !engine.ready()) {
+            out.println("Tài khoản chưa vào game (chưa khởi tạo LegacyEngine).");
+            return;
+        }
+        CaveRuntime cave = engine.cave();
+        if (cave == null) {
+            out.println("Tính năng Auto Hang động chưa sẵn sàng.");
+            return;
+        }
+
+        String label = selected.profile().label();
+        if (text == null || text.isBlank()) {
+            out.printf("[%s] === AUTO HANG ĐỘNG (2 LẦN/NGÀY) ===%n", label);
+            out.printf("  Tự động đi hang theo giờ : %s%n", cave.enabled() ? "🟢 BẬT" : "🔴 TẮT");
+            out.printf("  2 khung giờ đi hang      : %s (Giờ VN - Asia/Bangkok)%n", cave.scheduleTimes());
+            out.printf("  Vai trò đi hang          : %s%n", cave.detectIsLeader() ? "👑 TRƯỞNG NHÓM (Mở cửa hang)" : "🤝 THÀNH VIÊN (Vào theo nhóm)");
+            out.printf("  Thời gian chờ thành viên : Tối đa %d giây%n", cave.maxWaitSeconds());
+            out.printf("  Trạng thái hiện tại      : %s (%s)%n", cave.isRunning() ? "🏃 ĐANG CHẠY" : "⏹ ĐÃ DỪNG", cave.currentStep());
+            out.printf("  Tiến độ hôm nay          : %d/2 lượt hang%n", cave.cavesCompletedToday());
+            out.println("👉 Cú pháp:");
+            out.println("  \\cave start             : Chạy tiến trình đi hang động ngay lập tức");
+            out.println("  \\cave stop              : Dừng tiến trình hang động");
+            out.println("  \\cave on                : Bật tự động đi hang theo 2 khung giờ");
+            out.println("  \\cave off               : Tắt tự động đi hang theo giờ");
+            out.println("  \\cave time <H1,H2>      : Cài đặt 2 mốc giờ (vd: '\\cave time 12:00,19:00')");
+            out.println("  \\cave leader            : Đặt vai trò Trưởng nhóm (Mở cửa hang)");
+            out.println("  \\cave member            : Đặt vai trò Thành viên (Vào theo nhóm)");
+            out.println("  \\cave wait <giây>       : Cài đặt thời gian chờ tối đa (vd: '\\cave wait 30')");
+            out.println("  \\cave menu              : Mở bảng Form cài đặt Hang động");
+            return;
+        }
+
+        String sub = text.trim();
+        if (sub.equalsIgnoreCase("start") || sub.equalsIgnoreCase("run")) {
+            cave.start();
+            out.printf("🚀 [%s] Đã khởi động tiến trình Hang động!%n", label);
+        } else if (sub.equalsIgnoreCase("stop")) {
+            cave.stop();
+            out.printf("⏹ [%s] Đã dừng tiến trình Hang động.%n", label);
+        } else if (sub.equalsIgnoreCase("on")) {
+            cave.setEnabled(true);
+            out.printf("✅ [%s] Đã BẬT tự động đi hang động theo giờ (%s).%n", label, cave.scheduleTimes());
+        } else if (sub.equalsIgnoreCase("off")) {
+            cave.setEnabled(false);
+            out.printf("❌ [%s] Đã TẮT tự động đi hang động theo giờ.%n", label);
+        } else if (sub.toLowerCase(Locale.ROOT).startsWith("time ")) {
+            String timeStr = sub.substring(5).strip();
+            cave.setScheduleTimes(timeStr);
+            out.printf("⏰ [%s] Đã cài đặt 2 khung giờ đi hang: %s%n", label, cave.scheduleTimes());
+        } else if (sub.equalsIgnoreCase("leader") || sub.equalsIgnoreCase("lead")) {
+            cave.setLeader(true);
+            out.printf("👑 [%s] Đã chuyển vai trò sang: TRƯỞNG NHÓM (Sẽ mở cửa hang tại NPC Kanata).%n", label);
+        } else if (sub.equalsIgnoreCase("member") || sub.equalsIgnoreCase("mem")) {
+            cave.setLeader(false);
+            out.printf("🤝 [%s] Đã chuyển vai trò sang: THÀNH VIÊN (Sẽ vào hang theo trưởng nhóm).%n", label);
+        } else if (sub.toLowerCase(Locale.ROOT).startsWith("wait ")) {
+            try {
+                int sec = Integer.parseInt(sub.substring(5).strip());
+                cave.setMaxWaitSeconds(sec);
+                out.printf("⏱ [%s] Đã đặt thời gian chờ thành viên: %d giây.%n", label, cave.maxWaitSeconds());
+            } catch (NumberFormatException e) {
+                out.println("Số giây không hợp lệ. Ví dụ: '\\cave wait 30'");
+            }
+        } else if (sub.equalsIgnoreCase("menu")) {
+            engine.caveMenu();
+            out.printf("[%s] Đang mở Form cài đặt Hang động... Gõ '\\form' để xem form.%n", label);
+        } else {
+            out.println("Lệnh không hợp lệ. Gõ '\\cave' để xem hướng dẫn cú pháp.");
         }
     }
 

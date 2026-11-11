@@ -53,6 +53,7 @@ public final class Bridge {
             if(cur!=null){
                 cur.checkAutoPkAmLevel();
                 if(cur.dailyQuest()!=null)cur.dailyQuest().checkSchedule();
+                if(cur.cave()!=null)cur.cave().checkSchedule();
             }
             if(cur.gear()!=null)cur.gear().processOtherPlayerDrops();
             if(cur.trade()!=null&&cur.trade().isTrading())return cur.trade().tick();
