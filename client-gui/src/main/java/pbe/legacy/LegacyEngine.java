@@ -531,6 +531,13 @@ public final class LegacyEngine implements AutoCloseable {
         if(!ready)throw new IllegalStateException("Logic chưa sẵn sàng");
         if(text.isBlank()||text.length()>250)throw new IllegalArgumentException("Lệnh trống hoặc quá dài");
         String command=text.trim().toLowerCase(Locale.ROOT);
+        if (command.startsWith("gm ") && command.length() > 3) {
+            command = "gm" + command.substring(3).trim();
+        } else if (command.startsWith("k ") && command.length() > 2) {
+            command = "k" + command.substring(2).trim();
+        } else if (command.startsWith("nm ") && command.length() > 3) {
+            command = "nm" + command.substring(3).trim();
+        }
         if(command.startsWith("pkam")){
             String[] parts=command.split("\\s+",2);
             if(parts.length==1){togglePkNegative();return;}
@@ -795,7 +802,7 @@ public final class LegacyEngine implements AutoCloseable {
                     current=liveStats();
                     if(current!=null&&current.mapId()!=resumeMapId){
                         notice("Đang trở lại map "+resumeMapId+", khu "+resumeZone+" trước khi bật auto");
-                        if(!legacyCommand("gm "+resumeMapId)){
+                        if(!legacyCommand("gm"+resumeMapId)){
                             notice("Client không nhận lệnh chuyển map gm; tiếp tục chuyển bằng tác vụ auto");
                         } else {
                             waitForLocation(resumeMapId,-1);
@@ -851,11 +858,27 @@ public final class LegacyEngine implements AutoCloseable {
         },"pbe-auto-resume");
         thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
     }
+    static String normalizeLegacyCommand(String cmd) {
+        if (cmd == null) return "";
+        String s = cmd.trim();
+        String lower = s.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("gm ") && s.length() > 3) {
+            return "gm" + s.substring(3).trim();
+        }
+        if (lower.startsWith("k ") && s.length() > 2) {
+            return "k" + s.substring(2).trim();
+        }
+        if (lower.startsWith("nm ") && s.length() > 3) {
+            return "nm" + s.substring(3).trim();
+        }
+        return s;
+    }
     boolean legacyCommand(String command)throws Exception{
         CompletableFuture<Boolean> future=new CompletableFuture<>();
+        String normalized=normalizeLegacyCommand(command);
         submit(()->{
             try {
-                future.complete((Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},command));
+                future.complete((Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},normalized));
             } catch(Throwable t){future.completeExceptionally(t);}
         });
         return future.get(10,TimeUnit.SECONDS);
@@ -865,6 +888,9 @@ public final class LegacyEngine implements AutoCloseable {
         int lastMap=-1;
         boolean sawWalk=false;
         while(!closed&&System.nanoTime()<deadline){
+            if (isDead()) {
+                reviveIfDead();
+            }
             LiveStats current=liveStats();
             if(current!=null){
                 if(current.mapId()!=lastMap){

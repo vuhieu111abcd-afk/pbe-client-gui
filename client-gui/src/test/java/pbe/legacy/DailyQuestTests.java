@@ -23,6 +23,7 @@ public final class DailyQuestTests {
         try {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
+            testRikuNpcIdAndExhaustion(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -172,6 +173,19 @@ public final class DailyQuestTests {
             check("05:30".equals(dq.scheduleTimes()), "Form saved scheduleTimes = 05:30");
             check(dq.questZone() == 14, "Form saved questZone = 14");
             check(dq.customHomeVillage() == 10, "Form saved customHomeVillage = 10");
+        }
+    }
+
+    private static void testRikuNpcIdAndExhaustion(Path root) throws Exception {
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            check(dq.findRikuNpcId() == 25, "NPC Riku fallback ID is 25");
+            check(!dq.isDailyQuestsExhausted(), "Initially not exhausted");
+
+            e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");
+            check(dq.isDailyQuestsExhausted(), "Detects exhausted message");
         }
     }
 }

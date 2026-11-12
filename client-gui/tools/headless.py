@@ -118,6 +118,7 @@ if __name__=='__main__':
  root=pathlib.Path(__file__).resolve().parents[1]
  source=root.parent/'PBE72_X1.jar'
  assert hashlib.sha256(source.read_bytes()).hexdigest()=='43e3123ffc319d1815fb240588f63904e330c8bca211dbf2043628e98c3e008a', 'Different client JAR: review hook descriptors before building'
+ import sys; sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
  from auto50 import graft
  additions=graft(root)
  target=root/'build/classes/legacy/headless.jar';target.parent.mkdir(parents=True,exist_ok=True)

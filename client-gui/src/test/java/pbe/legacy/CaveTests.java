@@ -40,18 +40,18 @@ public final class CaveTests {
             e.initialize().get(5, TimeUnit.SECONDS);
             CaveRuntime cave = e.cave();
 
-            check(cave.getCaveOptionIndexForLevel(30) == 0, "Level 30 -> Hang 3x");
-            check(cave.getCaveOptionIndexForLevel(39) == 0, "Level 39 -> Hang 3x");
-            check(cave.getCaveOptionIndexForLevel(40) == 1, "Level 40 -> Hang 4x");
-            check(cave.getCaveOptionIndexForLevel(49) == 1, "Level 49 -> Hang 4x");
-            check(cave.getCaveOptionIndexForLevel(50) == 2, "Level 50 -> Hang 5x");
-            check(cave.getCaveOptionIndexForLevel(59) == 2, "Level 59 -> Hang 5x");
-            check(cave.getCaveOptionIndexForLevel(60) == 3, "Level 60 -> Hang 6x");
-            check(cave.getCaveOptionIndexForLevel(69) == 3, "Level 69 -> Hang 6x");
-            check(cave.getCaveOptionIndexForLevel(70) == 4, "Level 70 -> Hang 7x");
-            check(cave.getCaveOptionIndexForLevel(89) == 4, "Level 89 -> Hang 7x");
-            check(cave.getCaveOptionIndexForLevel(90) == 5, "Level 90 -> Hang 9x");
-            check(cave.getCaveOptionIndexForLevel(120) == 5, "Level 120 -> Hang 9x");
+            check(cave.getCaveOptionIndexForLevel(30) == 1, "Level 30 -> Hang 3x");
+            check(cave.getCaveOptionIndexForLevel(39) == 1, "Level 39 -> Hang 3x");
+            check(cave.getCaveOptionIndexForLevel(40) == 2, "Level 40 -> Hang 4x");
+            check(cave.getCaveOptionIndexForLevel(49) == 2, "Level 49 -> Hang 4x");
+            check(cave.getCaveOptionIndexForLevel(50) == 3, "Level 50 -> Hang 5x");
+            check(cave.getCaveOptionIndexForLevel(59) == 3, "Level 59 -> Hang 5x");
+            check(cave.getCaveOptionIndexForLevel(60) == 4, "Level 60 -> Hang 6x");
+            check(cave.getCaveOptionIndexForLevel(69) == 4, "Level 69 -> Hang 6x");
+            check(cave.getCaveOptionIndexForLevel(70) == 5, "Level 70 -> Hang 7x");
+            check(cave.getCaveOptionIndexForLevel(89) == 5, "Level 89 -> Hang 7x");
+            check(cave.getCaveOptionIndexForLevel(90) == 6, "Level 90 -> Hang 9x");
+            check(cave.getCaveOptionIndexForLevel(120) == 6, "Level 120 -> Hang 9x");
 
             check(!CaveRuntime.isSoloCave(30), "Level 30 is not solo cave");
             check(!CaveRuntime.isSoloCave(59), "Level 59 is not solo cave");
@@ -59,6 +59,11 @@ public final class CaveTests {
             check(CaveRuntime.isSoloCave(65), "Level 65 is solo cave 6x");
             check(CaveRuntime.isSoloCave(69), "Level 69 is solo cave 6x");
             check(!CaveRuntime.isSoloCave(70), "Level 70 is not solo cave");
+
+            check(cave.findKanataNpcId() == 0, "NPC Kanata fallback ID is 0");
+            check(!cave.isCaveDoorOpenedNotice(), "Initially cave door notice not received");
+            e.notice("Trưởng nhóm Test đã mở cửa hang động!");
+            check(cave.isCaveDoorOpenedNotice(), "Notice detected after server message");
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {

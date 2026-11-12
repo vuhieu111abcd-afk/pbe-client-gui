@@ -261,10 +261,20 @@ public final class CaveRuntime {
                 running = false;
                 return;
             }
-            savedFarmMap = e.resumeMapId() >= 0 ? e.resumeMapId() : cur.mapId();
-            savedFarmZone = e.resumeZone() >= 0 ? e.resumeZone() : cur.zone();
+            int rMap = e.resumeMapId();
+            int rZone = e.resumeZone();
+            if (rMap > 0 && rMap != 27) {
+                savedFarmMap = rMap;
+                savedFarmZone = rZone >= 0 ? rZone : cur.zone();
+            } else if (cur.mapId() != 27 && cur.mapId() > 0) {
+                savedFarmMap = cur.mapId();
+                savedFarmZone = cur.zone();
+            } else {
+                savedFarmMap = rMap > 0 ? rMap : cur.mapId();
+                savedFarmZone = rZone >= 0 ? rZone : cur.zone();
+            }
             savedFarmCommand = e.autoTaskCommand();
-            if (savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
+            if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
 
             e.notice(String.format("[HANG ĐỘNG] Bắt đầu tiến trình. Map farm: %d, Khu: %d, Lệnh: '%s'.",
                     savedFarmMap, savedFarmZone, savedFarmCommand));
@@ -273,17 +283,14 @@ public final class CaveRuntime {
             e.legacyCommand("p");
             Thread.sleep(400);
 
-            // 2. Di chuyển về Trường Haruna (map 27)
+            // 2. Di chuyển về Trường Haruna (map 27) với hỗ trợ tự động hồi sinh nếu chết
             currentStep = "Đang chạy về Trường Haruna (map 27)";
             e.notice("[HANG ĐỘNG] Đang di chuyển về Trường Haruna...");
-            e.legacyCommand("hr");
-            if (!e.waitForLocation(27, -1)) {
-                e.legacyCommand("gm 27");
-                if (!e.waitForLocation(27, -1)) {
-                    e.notice("[HANG ĐỘNG] Không thể di chuyển đến Trường Haruna (map 27).");
-                    running = false;
-                    return;
-                }
+            if (!travelToHarunaWithRevive()) {
+                e.notice("[HANG ĐỘNG] Không thể di chuyển đến Trường Haruna (map 27).");
+                returnToOriginalFarm();
+                running = false;
+                return;
             }
 
             boolean amLeader = detectIsLeader();
@@ -297,9 +304,7 @@ public final class CaveRuntime {
                 e.notice(String.format("[HANG ĐỘNG] Nhân vật Lv %d đi Hang 6x (Hang cá nhân 1 mình) -> Tự động mở và vào hang ngay, không cần đợi nhóm!", myLevel));
                 currentStep = "Hang 6x cá nhân: Mở cửa và vào hang";
                 talkKanataOpenCave();
-                Thread.sleep(1500);
-                talkKanataEnterCave();
-                Thread.sleep(2000);
+                Thread.sleep(1200);
 
             } else if (amLeader) {
                 activeLeaderName = myName;
@@ -393,30 +398,30 @@ public final class CaveRuntime {
                 Thread.sleep(1500);
 
             } else {
-                e.notice("[HANG ĐỘNG] Vai trò: THÀNH VIÊN. Đang chờ trưởng nhóm mở cửa hang động...");
-                // Thành viên chờ trưởng nhóm mở cửa hang
-                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(3);
+                e.notice("[HANG ĐỘNG] Vai trò: THÀNH VIÊN. Đang chờ trưởng nhóm mở cửa hang động (không gửi packet trước)...");
+                currentStep = "Chờ trưởng nhóm mở cửa hang";
+                // Thành viên chờ server thông báo trưởng nhóm đã mở cửa hang, tuyệt đối không spam packet
+                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
                 while (running && !e.isClosed() && System.currentTimeMillis() < waitLeaderDeadline) {
-                    if (caveDoorOpenedTime > 0 && (System.currentTimeMillis() - caveDoorOpenedTime) < TimeUnit.MINUTES.toMillis(2)) {
+                    if (isInCaveMap()) break;
+                    if (isCaveDoorOpenedNotice()) {
+                        e.notice("[HANG ĐỘNG] Server/Trưởng nhóm đã mở cửa hang! Bắt đầu vào hang...");
                         break;
                     }
-                    // Kiểm tra nếu nhân vật đã vào hang
-                    if (isInCaveMap()) break;
                     Thread.sleep(1000);
                 }
             }
 
-            // 5. Vào hang động tại NPC Kanata
+            // 5. Vào hang động tại NPC Kanata (không spam dồn dập)
             currentStep = "Vào hang động";
-            talkKanataEnterCave();
-            Thread.sleep(2000);
-
-            // Chờ nhân vật vào map hang
             long enterDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
-            while (running && !e.isClosed() && System.currentTimeMillis() < enterDeadline) {
-                if (isInCaveMap()) break;
+            int enterAttempts = 0;
+            while (running && !e.isClosed() && !isInCaveMap() && System.currentTimeMillis() < enterDeadline && enterAttempts < 5) {
+                enterAttempts++;
                 talkKanataEnterCave();
-                Thread.sleep(2000);
+                for (int t = 0; t < 25 && !isInCaveMap(); t++) {
+                    Thread.sleep(100);
+                }
             }
 
             if (!isInCaveMap()) {
@@ -469,9 +474,8 @@ public final class CaveRuntime {
             }
 
             // Đảm bảo nhân vật đã về lại Haruna (map 27)
-            if (!e.waitForLocation(27, -1)) {
-                e.legacyCommand("hr");
-                e.waitForLocation(27, -1);
+            if (e.liveStats() == null || e.liveStats().mapId() != 27) {
+                travelToHarunaWithRevive();
             }
 
             // 9. Gặp NPC Kanata nhận phần thưởng rương hang động
@@ -484,7 +488,7 @@ public final class CaveRuntime {
             saveSettings();
             e.notice(String.format("[HANG ĐỘNG] Đã hoàn thành lượt đi hang %d/2 hôm nay!", cavesCompletedToday));
 
-            // 10. Khôi phục trạng thái up ban đầu
+            // 10. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
             returnToOriginalFarm();
 
             currentStep = "Hoàn tất lượt hang động";
@@ -499,18 +503,109 @@ public final class CaveRuntime {
         }
     }
 
+    /**
+     * Di chuyển về Haruna (map 27) với cơ chế tự động hồi sinh nếu chết giữa đường.
+     */
+    public boolean travelToHarunaWithRevive() {
+        long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(90);
+        while (running && !e.isClosed() && System.currentTimeMillis() < deadline) {
+            if (e.isDead()) {
+                e.reviveIfDead();
+                try { Thread.sleep(500); } catch (Throwable ignored) {}
+            }
+            var cur = e.liveStats();
+            if (cur != null && cur.mapId() == 27) return true;
+
+            try {
+                e.legacyCommand("hr");
+            } catch (Throwable ignored) {}
+            try {
+                if (e.waitForLocation(27, -1)) return true;
+            } catch (Throwable ignored) {}
+
+            if (e.isDead()) {
+                e.reviveIfDead();
+                try { Thread.sleep(500); } catch (Throwable ignored) {}
+            }
+            cur = e.liveStats();
+            if (cur != null && cur.mapId() == 27) return true;
+
+            try {
+                e.legacyCommand("gm27");
+            } catch (Throwable ignored) {}
+            try {
+                if (e.waitForLocation(27, -1)) return true;
+            } catch (Throwable ignored) {}
+        }
+        var cur = e.liveStats();
+        return cur != null && cur.mapId() == 27;
+    }
+
+    /**
+     * Kiểm tra thông báo máy chủ xem trưởng nhóm đã mở cửa hang động chưa.
+     */
+    public boolean isCaveDoorOpenedNotice() {
+        if (caveDoorOpenedTime > 0 && (System.currentTimeMillis() - caveDoorOpenedTime) < TimeUnit.MINUTES.toMillis(5)) {
+            return true;
+        }
+        List<String> msgs = e.messages();
+        int from = Math.max(0, msgs.size() - 30);
+        for (int i = from; i < msgs.size(); i++) {
+            String m = msgs.get(i).toLowerCase();
+            if (m.contains("đã mở cửa hang") || m.contains("mở cửa hang") || m.contains("đã mở hang")) {
+                return true;
+            }
+            if (!activeLeaderName.isEmpty() && m.contains(activeLeaderName.toLowerCase()) && m.contains("mở")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Tự sát (die) để trở về nơi lưu tọa độ gốc, sau đó gm ra map và khu đang treo để tiếp tục auto.
+     */
     private void returnToOriginalFarm() {
         try {
+            if (savedFarmMap <= 0 || savedFarmMap == 27) {
+                e.notice(String.format("[HANG ĐỘNG] Không có map treo hợp lệ để quay lại (Map %d).", savedFarmMap));
+                return;
+            }
+            currentStep = String.format("Tự sát về nơi lưu tọa độ để quay lại map treo %d", savedFarmMap);
+            e.notice(String.format("[HANG ĐỘNG] Tự sát về nơi lưu tọa độ trước khi gm ra map treo %d khu %d...", savedFarmMap, savedFarmZone));
+
+            // 1. Tự sát (die) để chết và hồi sinh về nơi lưu tọa độ gốc (làng)
+            e.legacyCommand("die");
+            Thread.sleep(800);
+            e.reviveIfDead();
+            Thread.sleep(600);
+
+            // 2. Từ nơi lưu tọa độ gốc, gm ra map treo
             currentStep = String.format("Quay lại map treo ban đầu: Map %d, Khu %d", savedFarmMap, savedFarmZone);
             e.notice(String.format("[HANG ĐỘNG] Đang quay lại map treo %d, khu %d...", savedFarmMap, savedFarmZone));
-            e.legacyCommand("gm " + savedFarmMap);
-            if (e.waitForLocation(savedFarmMap, -1)) {
-                e.legacyCommand("k " + savedFarmZone);
-                e.waitForLocation(savedFarmMap, savedFarmZone);
+            e.legacyCommand("gm" + savedFarmMap);
+            if (!e.waitForLocation(savedFarmMap, -1)) {
+                if (e.isDead()) {
+                    e.reviveIfDead();
+                    Thread.sleep(500);
+                }
+                e.notice(String.format("[HANG ĐỘNG] Thử lại quay về map treo %d...", savedFarmMap));
+                e.legacyCommand("gm" + savedFarmMap);
+                e.waitForLocation(savedFarmMap, -1);
+            }
+
+            // 3. Đổi khu và bật lại lệnh auto ban đầu
+            if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
+                if (savedFarmZone >= 0) {
+                    e.legacyCommand("k" + savedFarmZone);
+                    e.waitForLocation(savedFarmMap, savedFarmZone);
+                }
                 Thread.sleep(500);
                 e.command(savedFarmCommand);
                 e.notice(String.format("[HANG ĐỘNG] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                         savedFarmCommand, savedFarmMap, savedFarmZone));
+            } else {
+                e.notice(String.format("[HANG ĐỘNG] Không thể quay lại map treo %d.", savedFarmMap));
             }
         } catch (Throwable ignored) {}
     }
@@ -557,7 +652,7 @@ public final class CaveRuntime {
     }
 
     /**
-     * Finds NPC Kanata template ID dynamically in current map, fallback to 31.
+     * Finds NPC Kanata template ID dynamically in current map, fallback to 0.
      */
     public int findKanataNpcId() {
         try {
@@ -569,14 +664,14 @@ public final class CaveRuntime {
                     if (be != null) {
                         String name = (String) e.field(be, "be", "a", String.class);
                         int templateId = (Integer) e.field(be, "be", "a", int.class);
-                        if (name != null && (name.toLowerCase().contains("kanata") || name.toLowerCase().contains("sau trường") || templateId == 31)) {
+                        if (name != null && (name.toLowerCase().contains("kanata") || name.toLowerCase().contains("sau trường") || templateId == 0)) {
                             return templateId;
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {}
-        return 31; // Standard Kanata template ID in NSO
+        return 0; // Standard Kanata template ID in NSO is 0
     }
 
     /**
@@ -588,25 +683,28 @@ public final class CaveRuntime {
     }
 
     /**
-     * Returns cave index according to leader level:
-     * 0 = Hang 3x (30-39)
-     * 1 = Hang 4x (40-49)
-     * 2 = Hang 5x (50-59)
-     * 3 = Hang 6x (60-69)
-     * 4 = Hang 7x (70-89)
-     * 5 = Hang 9x (90+)
+     * Returns cave index in NPC Kanata menu:
+     * NPC Kanata -> Menu 2: "Hoạt động sau trường"
+     * 0 = Nhận thưởng (Rương hang động)
+     * 1 = Cấp 35 (Level 30-39)
+     * 2 = Cấp 45 (Level 40-49)
+     * 3 = Cấp 55 (Level 50-59)
+     * 4 = Cấp 65 (Level 60-69)
+     * 5 = Cấp 75 (Level 70-89)
+     * 6 = Cấp 95 (Level 90+)
      */
     public int getCaveOptionIndexForLevel(int level) {
-        if (level < 40) return 0;
-        if (level < 50) return 1;
-        if (level < 60) return 2;
-        if (level < 70) return 3;
-        if (level < 90) return 4;
-        return 5;
+        if (level < 40) return 1;
+        if (level < 50) return 2;
+        if (level < 60) return 3;
+        if (level < 70) return 4;
+        if (level < 90) return 5;
+        return 6;
     }
 
     /**
      * Party Leader opens cave door at NPC Kanata.
+     * Clicks NPC Kanata (packet 40) -> Menu 2 (Hoạt động sau trường) -> Option caveOpt (Cấp hang).
      */
     public void talkKanataOpenCave() {
         try {
@@ -616,10 +714,18 @@ public final class CaveRuntime {
             int caveOpt = getCaveOptionIndexForLevel(level);
 
             e.submit(() -> {
-                // bP.a(npcTemplateId, menuIndex, optionIndex)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 0, caveOpt);
+                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
+            }).get(3, TimeUnit.SECONDS);
+
+            Thread.sleep(400);
+
+            e.submit(() -> {
+                // Menu 2: Hoạt động sau trường, Option caveOpt: Cấp hang (1-6)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 2, caveOpt);
             }).get(5, TimeUnit.SECONDS);
-            e.notice("[HANG ĐỘNG] Trưởng nhóm đã yêu cầu mở cửa hang động (Cấp " + level + ").");
+
+            caveDoorOpenedTime = System.currentTimeMillis();
+            e.notice("[HANG ĐỘNG] Trưởng nhóm đã yêu cầu mở cửa hang động (Cấp " + level + ", mục " + caveOpt + ").");
         } catch (Throwable t) {
             e.notice("[HANG ĐỘNG] Lỗi mở cửa hang: " + t.getMessage());
         }
@@ -631,9 +737,19 @@ public final class CaveRuntime {
     public void talkKanataEnterCave() {
         try {
             int kanataId = findKanataNpcId();
+            LegacyEngine.LiveStats cur = e.liveStats();
+            int level = cur != null ? cur.level() : 40;
+            int caveOpt = getCaveOptionIndexForLevel(level);
+
             e.submit(() -> {
-                // Vào hang động thường là menu 0, option 0 hoặc option 1
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 0, 0);
+                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
+            }).get(3, TimeUnit.SECONDS);
+
+            Thread.sleep(300);
+
+            e.submit(() -> {
+                // Vào hang động: Menu 2 (Hoạt động sau trường), Option caveOpt (Cấp hang)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 2, caveOpt);
             }).get(5, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
     }
@@ -645,8 +761,14 @@ public final class CaveRuntime {
         try {
             int kanataId = findKanataNpcId();
             e.submit(() -> {
-                // Rương hang động tại Kanata
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 1, 0);
+                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
+            }).get(3, TimeUnit.SECONDS);
+
+            Thread.sleep(300);
+
+            e.submit(() -> {
+                // Rương hang động tại Kanata: Menu 2 (Hoạt động sau trường), Option 0 (Nhận thưởng)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 2, 0);
             }).get(5, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
     }
