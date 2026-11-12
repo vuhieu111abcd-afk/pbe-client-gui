@@ -324,19 +324,24 @@ public final class DailyQuestRuntime {
                 e.legacyCommand("p");
                 Thread.sleep(300);
 
-                // 9. Tự sát ('die') để về nơi lưu tọa độ gốc, sau đó quay lại Haruna trả NV
-                currentStep = "Tự sát về nơi lưu tọa độ rồi về Haruna trả NV";
-                e.notice("[NVHN] Tự sát về nơi lưu tọa độ...");
+                // 9. Tự sát ('die') để lập tức hồi sinh về Haruna (nơi đã lưu tọa độ 'ltd' tạm thời) để trả NV
+                currentStep = "Tự sát về Haruna trả NV";
+                e.notice("[NVHN] Đã hoàn thành quái nhiệm vụ -> Tự sát (die) để hồi sinh về Trường Haruna trả NV...");
                 e.legacyCommand("die");
                 Thread.sleep(800);
                 e.reviveIfDead();
                 Thread.sleep(600);
 
-                currentStep = "Di chuyển về Haruna trả NV";
-                e.notice("[NVHN] Đang di chuyển về Trường Haruna để trả nhiệm vụ...");
-                if (!travelToHarunaWithRevive()) {
-                    e.notice("[NVHN] Không thể di chuyển đến Haruna để trả NV.");
-                    break;
+                var curAfterDie = e.liveStats();
+                if (curAfterDie == null || curAfterDie.mapId() != 27) {
+                    currentStep = "Di chuyển về Haruna trả NV";
+                    e.notice("[NVHN] Chưa về Haruna -> Đang di chuyển về Trường Haruna để trả nhiệm vụ...");
+                    if (!travelToHarunaWithRevive()) {
+                        e.notice("[NVHN] Không thể di chuyển đến Haruna để trả NV.");
+                        break;
+                    }
+                } else {
+                    e.notice("[NVHN] Đã hồi sinh về Trường Haruna thành công.");
                 }
 
                 // 10. Turn in quest
@@ -370,9 +375,9 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Di chuyển về Haruna (map 27) với cơ chế tự động hồi sinh nếu chết giữa đường.
+     * Di chuyển đến map chỉ định với cơ chế tự động hồi sinh nếu chết giữa đường.
      */
-    public boolean travelToHarunaWithRevive() {
+    public boolean travelToMapWithRevive(int targetMap) {
         long deadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(90);
         while (running && !e.isClosed() && System.currentTimeMillis() < deadline) {
             if (e.isDead()) {
@@ -380,35 +385,44 @@ public final class DailyQuestRuntime {
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
             var cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) return true;
+            if (cur != null && cur.mapId() == targetMap) return true;
 
-            try {
-                e.legacyCommand("hr");
-            } catch (Throwable ignored) {}
-            try {
-                if (e.waitForLocation(27, -1)) return true;
-            } catch (Throwable ignored) {}
+            if (targetMap == 27) {
+                try {
+                    e.legacyCommand("hr");
+                } catch (Throwable ignored) {}
+                try {
+                    if (e.waitForLocation(27, -1)) return true;
+                } catch (Throwable ignored) {}
+            }
 
             if (e.isDead()) {
                 e.reviveIfDead();
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
             cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) return true;
+            if (cur != null && cur.mapId() == targetMap) return true;
 
             try {
-                e.legacyCommand("gm27");
+                e.legacyCommand("gm" + targetMap);
             } catch (Throwable ignored) {}
             try {
-                if (e.waitForLocation(27, -1)) return true;
+                if (e.waitForLocation(targetMap, -1)) return true;
             } catch (Throwable ignored) {}
         }
         var cur = e.liveStats();
-        return cur != null && cur.mapId() == 27;
+        return cur != null && cur.mapId() == targetMap;
     }
 
     /**
-     * Quay lại map lưu tọa độ gốc để LTD lại, sau đó gm ra map và khu đang treo để tiếp tục auto.
+     * Di chuyển về Haruna (map 27) với cơ chế tự động hồi sinh nếu chết giữa đường.
+     */
+    public boolean travelToHarunaWithRevive() {
+        return travelToMapWithRevive(27);
+    }
+
+    /**
+     * Khi xong chuỗi NVHN: Quay lại làng lưu tọa độ gốc để LTD lại, sau đó gm ra map và khu đang treo để tiếp tục auto.
      */
     public void returnToOriginalFarm() {
         if (farmRestored) return;
@@ -416,52 +430,31 @@ public final class DailyQuestRuntime {
         try {
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
 
-            // 1. Nếu đang ở Haruna (map 27), tự sát để lập tức hồi sinh về làng lưu tọa độ gốc
-            var cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) {
-                currentStep = "Tự sát về nơi lưu tọa độ gốc để quay lại map farm";
-                e.notice(String.format("[NVHN] Tự sát về nơi lưu tọa độ gốc %d trước khi ra map...", homeMap));
-                e.legacyCommand("die");
-                Thread.sleep(800);
-                e.reviveIfDead();
-                Thread.sleep(600);
-            }
-
+            // 1. Khôi phục lại nơi lưu tọa độ tại làng gốc (homeMap):
+            // Lưu ý: Không dùng lệnh "die" tại Haruna vì lúc này tọa độ đang lưu ở Haruna (die sẽ chỉ hồi sinh tại Haruna).
+            // Thay vào đó, di chuyển về làng gốc bằng travelToMapWithRevive(homeMap), sau đó chat "ltd".
             if (homeMap > 0 && homeMap != 27) {
-                cur = e.liveStats();
+                var cur = e.liveStats();
                 if (cur == null || cur.mapId() != homeMap) {
-                    currentStep = String.format("Quay lại map lưu tọa độ gốc (%d) để LTD", homeMap);
-                    e.notice(String.format("[NVHN] Đang quay lại map lưu tọa độ gốc %d để lưu tọa độ lại...", homeMap));
-                    e.legacyCommand("gm" + homeMap);
-                    if (!e.waitForLocation(homeMap, -1)) {
-                        if (e.isDead()) {
-                            e.reviveIfDead();
-                            Thread.sleep(500);
-                        }
-                        e.notice(String.format("[NVHN] Thử lại quay về map lưu tọa độ gốc %d...", homeMap));
-                        e.legacyCommand("gm" + homeMap);
-                        e.waitForLocation(homeMap, -1);
+                    currentStep = String.format("Quay lại làng lưu tọa độ gốc (%d) để LTD", homeMap);
+                    e.notice(String.format("[NVHN] Đang quay lại làng lưu tọa độ gốc %d để khôi phục tọa độ...", homeMap));
+                    if (!travelToMapWithRevive(homeMap)) {
+                        e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến làng gốc %d.", homeMap));
                     }
                 }
                 if (e.liveStats() != null && e.liveStats().mapId() == homeMap) {
                     e.legacyCommand("ltd");
-                    Thread.sleep(800);
-                    e.notice("[NVHN] Đã lưu lại tọa độ tại map gốc " + homeMap + ".");
+                    Thread.sleep(1000);
+                    e.notice("[NVHN] Đã lưu lại tọa độ gốc tại làng " + homeMap + " thành công.");
                 }
             }
 
+            // 2. Quay lại map treo ban đầu
             if (savedFarmMap > 0 && savedFarmMap != 27) {
                 currentStep = String.format("Quay lại map treo ban đầu: Map %d, Khu %d", savedFarmMap, savedFarmZone);
                 e.notice(String.format("[NVHN] Đang quay lại map treo %d, khu %d...", savedFarmMap, savedFarmZone));
-                e.legacyCommand("gm" + savedFarmMap);
-                if (!e.waitForLocation(savedFarmMap, -1)) {
-                    if (e.isDead()) {
-                        e.reviveIfDead();
-                        Thread.sleep(500);
-                    }
-                    e.notice(String.format("[NVHN] Thử lại quay về map treo %d...", savedFarmMap));
-                    e.legacyCommand("gm" + savedFarmMap);
-                    e.waitForLocation(savedFarmMap, -1);
+                if (!travelToMapWithRevive(savedFarmMap)) {
+                    e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến map treo %d.", savedFarmMap));
                 }
                 if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
                     if (savedFarmZone >= 0) {
