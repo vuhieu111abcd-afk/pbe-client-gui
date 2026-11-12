@@ -10,6 +10,7 @@ import java.lang.reflect.Array;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.*;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -260,44 +261,59 @@ public final class DailyQuestRuntime {
                 e.notice(String.format("[NVHN] Nhiệm vụ %d/20: Tiêu diệt %d con %s (ID: %d) tại Map %d (Đã xong: %d/%d).",
                         questsCompletedToday + 1, qTarget, monsterName, qMonster, qMap, qDone, qTarget));
 
-                // 5. Travel to quest map
-                currentStep = String.format("Di chuyển đến Map %d (%s)", qMap, monsterName);
-                e.legacyCommand("gm" + qMap);
-                if (!e.waitForLocation(qMap, -1)) {
-                    // Thử lại 1 lần nếu bị chết dọc đường
-                    if (e.isDead()) {
-                        e.reviveIfDead();
-                        Thread.sleep(500);
-                    }
-                    e.legacyCommand("gm" + qMap);
-                    if (!e.waitForLocation(qMap, -1)) {
-                        e.notice("[NVHN] Không thể di chuyển đến map nhiệm vụ: " + qMap);
-                        break;
-                    }
+                // 5. Bấm vào 'Đi làm nhiệm vụ' để đến map làm NV
+                currentStep = String.format("Chọn 'Đi làm nhiệm vụ' để đến Map %d (%s)", qMap, monsterName);
+                e.notice("[NVHN] Bấm chọn 'Đi làm nhiệm vụ' tại Rikudou...");
+                talkNpcGoQuestMap();
+                Thread.sleep(1000);
+
+                // Đảm bảo đến đúng map làm nhiệm vụ (kèm cơ chế tự hồi sinh nếu ngã gục)
+                if (!travelToMapWithRevive(qMap)) {
+                    e.notice("[NVHN] Không thể di chuyển đến map nhiệm vụ: " + qMap);
+                    break;
                 }
 
-                // 6. Switch to quest zone (default 18)
-                currentStep = "Đổi sang Khu " + questZone;
-                e.legacyCommand("k" + questZone);
-                e.waitForLocation(qMap, questZone);
+                // 6. Switch to quest zone (default 18, retry every 6s up to 3 times)
+                int targetZone = questZone;
+                boolean switched = false;
+                currentStep = "Đổi sang Khu " + targetZone;
+                e.notice(String.format("[NVHN] Đã đến map %d. Đang chuyển sang khu %d...", qMap, targetZone));
+
+                for (int attempt = 1; attempt <= 3; attempt++) {
+                    try {
+                        e.legacyCommand("k" + targetZone);
+                    } catch (Throwable ignored) {}
+
+                    long zoneDeadline = System.currentTimeMillis() + 6000;
+                    while (System.currentTimeMillis() < zoneDeadline) {
+                        Thread.sleep(500);
+                        var zCur = e.liveStats();
+                        if (zCur != null && zCur.zone() == targetZone) {
+                            switched = true;
+                            break;
+                        }
+                    }
+                    if (switched) {
+                        e.notice(String.format("[NVHN] Đã chuyển thành công sang khu %d!", targetZone));
+                        break;
+                    } else {
+                        if (attempt < 3) {
+                            e.notice(String.format("[NVHN] Chưa chuyển được khu %d (lần %d/3). Thử lại sau 6s...", targetZone, attempt));
+                        } else {
+                            e.notice(String.format("[NVHN] Đã thử 3 lần không chuyển được khu %d -> Tiếp tục bật tàn sát tại khu hiện tại.", targetZone));
+                        }
+                    }
+                }
                 Thread.sleep(500);
 
-                // 7. Start Tàn Sát on target monster
-                currentStep = String.format("Tàn sát %s (%d/%d) tại Map %d Khu %d",
-                        monsterName, qDone, qTarget, qMap, questZone);
-                startFarmingMonster(qMonster, qMap, questZone);
+                // 7. Start Tàn Sát on target monster (ts<n>)
+                currentStep = String.format("Tàn sát %s (%d/%d) tại Map %d", monsterName, qDone, qTarget, qMap);
+                startFarmingMonster(qMonster, qMap, targetZone);
 
-                // 8. Monitor quest progress
-                long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(15);
+                // 8. Monitor quest progress & rương đồ
+                long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(20);
                 while (running && !e.isClosed() && System.currentTimeMillis() < deadline) {
                     Thread.sleep(1000);
-
-                    // Cho phép Menu 17 (đập đồ/dọn đồ tại làng) xử lý nếu được trigger
-                    if (e.gear() != null && e.gear().isPausingAuto()) {
-                        currentStep = "Đang tạm dừng để đập đồ/dọn đồ tại làng (Menu 17)";
-                        Thread.sleep(1500);
-                        continue;
-                    }
 
                     Object curQ = getDailyQuest();
                     if (curQ == null) break;
@@ -307,15 +323,40 @@ public final class DailyQuestRuntime {
                                 curCount, qTarget, monsterName));
                         break;
                     }
+
+                    // Kiểm tra nếu nhân vật chết
                     if (e.isDead()) {
                         e.reviveIfDead();
                         LegacyEngine.LiveStats deadCur = e.liveStats();
                         if (deadCur != null && deadCur.mapId() == 27) {
-                            e.legacyCommand("gm" + qMap);
-                            e.waitForLocation(qMap, -1);
-                            e.legacyCommand("k" + questZone);
-                            e.waitForLocation(qMap, questZone);
-                            startFarmingMonster(qMonster, qMap, questZone);
+                            travelToMapWithRevive(qMap);
+                            e.legacyCommand("k" + targetZone);
+                            Thread.sleep(500);
+                            startFarmingMonster(qMonster, qMap, targetZone);
+                        }
+                    }
+
+                    // Nếu trong quá trình ts rương <= 5 ô trống thì về Kojin (map 10) làm việc của Menu 17
+                    int free = freeBagSlots();
+                    if (free <= 5) {
+                        e.notice(String.format("[NVHN] Rương còn %d ô trống (<= 5) -> Tạm dừng tàn sát, về Kojin (map 10) làm việc Menu 17...", free));
+                        e.legacyCommand("p");
+                        Thread.sleep(400);
+
+                        if (travelToMapWithRevive(10)) {
+                            e.notice("[NVHN] Đã đến Kojin -> Chờ hoàn tất bảo trì / đập đồ Menu 17...");
+                            long gearWaitDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
+                            while (running && !e.isClosed() && System.currentTimeMillis() < gearWaitDeadline) {
+                                Thread.sleep(1000);
+                                if ((e.gear() == null || !e.gear().isPausingAuto()) && freeBagSlots() > 5) {
+                                    break;
+                                }
+                            }
+                            e.notice("[NVHN] Đã xử lý xong đồ tại Kojin. Quay lại map nhiệm vụ " + qMap + "...");
+                            travelToMapWithRevive(qMap);
+                            e.legacyCommand("k" + targetZone);
+                            Thread.sleep(500);
+                            startFarmingMonster(qMonster, qMap, targetZone);
                         }
                     }
                 }
@@ -496,7 +537,15 @@ public final class DailyQuestRuntime {
 
     public Object getDailyQuest() {
         try {
-            return e.submit(() -> e.call(null, "aL", "a", e.type("bm"), new Class<?>[]{int.class}, 0)).get(5, TimeUnit.SECONDS);
+            CompletableFuture<Object> future = new CompletableFuture<>();
+            e.submit(() -> {
+                try {
+                    future.complete(e.call(null, "aL", "a", e.type("bm"), new Class<?>[]{int.class}, 0));
+                } catch (Throwable t) {
+                    future.complete(null);
+                }
+            });
+            return future.get(5, TimeUnit.SECONDS);
         } catch (Throwable ignored) {
             return null;
         }
@@ -520,46 +569,148 @@ public final class DailyQuestRuntime {
         return 1; // Mặc định là mục 1 (trên máy chủ có sự kiện Avatar Musik tại mục 0)
     }
 
-    public void talkNpcReceiveQuest() {
+    public int freeBagSlots() {
+        try {
+            if (e.gear() != null) {
+                CompletableFuture<Integer> future = new CompletableFuture<>();
+                e.submit(() -> {
+                    try {
+                        Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+                        future.complete(e.gear().free(me));
+                    } catch (Throwable t) {
+                        future.complete(30);
+                    }
+                });
+                return future.get(2, TimeUnit.SECONDS);
+            }
+        } catch (Throwable ignored) {}
+        return 30;
+    }
+
+    private boolean isMatchingSubOption(String label, String subOptionName) {
+        if (label == null) return false;
+        String lower = label.toLowerCase();
+        String target = subOptionName.toLowerCase();
+        if (target.contains("nhận") || target.contains("nhan")) {
+            return lower.contains("nhận") || lower.contains("nhan");
+        } else if (target.contains("hoàn thành") || target.contains("hoan thanh")) {
+            return lower.contains("hoàn thành") || lower.contains("hoan thanh") || lower.contains("hoàn tất");
+        } else if (target.contains("đi làm") || target.contains("di lam") || target.contains("nhiệm vụ")) {
+            return lower.contains("đi làm") || lower.contains("di lam") || lower.contains("làm nv");
+        }
+        return lower.contains(target);
+    }
+
+    /**
+     * Tương tác với NPC Rikudou tại Haruna:
+     * 1. Bấm vào Rikudou -> hiện ra các option (Tải Avatar Musik, NV mỗi ngày, ...)
+     * 2. Chọn vào option 'NV mỗi ngày' (hoặc 'mỗi ngày' / 'hằng ngày')
+     * 3. Hiện ra submenu: Nhận, Hủy, Hoàn thành, Đi làm nhiệm vụ
+     * 4. Chọn đúng option con cần thiết ('nhận' / 'hoàn thành' / 'đi làm')
+     */
+    public boolean chooseRikudouSubOption(String subOptionName) {
         try {
             int rikuId = findRikuNpcId();
+            int menuIdx = findDailyQuestMenuIndex();
+            int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
+                    : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
+
+            // 1. Kiểm tra xem trên màn hình đã có sẵn submenu hay menu client chưa
+            var currentScreen = e.screen();
+            boolean clickedSubOption = false;
+
+            if (currentScreen != null && currentScreen.options() != null && !currentScreen.options().isEmpty()) {
+                for (int i = 0; i < currentScreen.options().size(); i++) {
+                    String lbl = currentScreen.options().get(i).label();
+                    if (lbl != null && isMatchingSubOption(lbl, subOptionName)) {
+                        e.choose(currentScreen.revision(), i, "");
+                        clickedSubOption = true;
+                        e.notice(String.format("[NVHN] Đã chọn trực tiếp '%s' tại submenu.", lbl));
+                        break;
+                    }
+                }
+            }
+
+            if (!clickedSubOption) {
+                // Mở đối thoại với Rikudou
+                e.submit(() -> {
+                    e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
+                }).get(3, TimeUnit.SECONDS);
+
+                // Chờ menu chính xuất hiện (chứa mục "NV mỗi ngày")
+                long deadline = System.currentTimeMillis() + 3000;
+                LegacyEngine.Screen firstScreen = null;
+                int dailyQuestMenuIdx = -1;
+
+                while (System.currentTimeMillis() < deadline) {
+                    Thread.sleep(200);
+                    var s = e.screen();
+                    if (s != null && s.options() != null && !s.options().isEmpty()) {
+                        for (int i = 0; i < s.options().size(); i++) {
+                            String lbl = s.options().get(i).label();
+                            if (lbl != null) {
+                                String lower = lbl.toLowerCase();
+                                if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày") || lower.contains("hằng ngày")) {
+                                    firstScreen = s;
+                                    dailyQuestMenuIdx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        if (dailyQuestMenuIdx >= 0) break;
+                    }
+                }
+
+                if (dailyQuestMenuIdx >= 0 && firstScreen != null) {
+                    long prevRev = firstScreen.revision();
+                    // Bấm chọn mục "NV mỗi ngày" trên menu client
+                    e.choose(firstScreen.revision(), dailyQuestMenuIdx, "");
+                    menuIdx = dailyQuestMenuIdx;
+
+                    // Chờ submenu hiện lên (Nhận / Hủy / Hoàn thành / Đi làm nhiệm vụ)
+                    long subDeadline = System.currentTimeMillis() + 3000;
+                    while (System.currentTimeMillis() < subDeadline) {
+                        Thread.sleep(200);
+                        var s = e.screen();
+                        if (s != null && s.revision() != prevRev && s.options() != null && !s.options().isEmpty()) {
+                            for (int i = 0; i < s.options().size(); i++) {
+                                String lbl = s.options().get(i).label();
+                                if (lbl != null && isMatchingSubOption(lbl, subOptionName)) {
+                                    e.choose(s.revision(), i, "");
+                                    clickedSubOption = true;
+                                    e.notice(String.format("[NVHN] Đã chọn '%s' tại submenu NPC Rikudou.", lbl));
+                                    break;
+                                }
+                            }
+                            if (clickedSubOption) break;
+                        }
+                    }
+                }
+            }
+
+            // Gửi thêm gói bP.a (Packet 29) để đảm bảo đồng bộ phía client bytecode & server
+            final int fMenuIdx = menuIdx;
             e.submit(() -> {
-                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, fMenuIdx, optCode);
             }).get(3, TimeUnit.SECONDS);
 
-            Thread.sleep(500);
-            int menuIdx = findDailyQuestMenuIndex();
+            return true;
+        } catch (Throwable t) {
+            e.notice("[NVHN] Lỗi tương tác NPC Rikudou: " + t.getMessage());
+            return false;
+        }
+    }
 
-            e.submit(() -> {
-                // Nhận NV hằng ngày: Menu menuIdx (NV mỗi ngày), Option 0 (Nhận)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 0);
-            }).get(5, TimeUnit.SECONDS);
-        } catch (Throwable ignored) {}
+    public void talkNpcReceiveQuest() {
+        chooseRikudouSubOption("nhận");
+    }
+
+    public void talkNpcGoQuestMap() {
+        chooseRikudouSubOption("đi làm");
     }
 
     public void talkNpcCompleteQuest() {
-        try {
-            int rikuId = findRikuNpcId();
-            e.submit(() -> {
-                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
-            }).get(3, TimeUnit.SECONDS);
-
-            Thread.sleep(500);
-            int menuIdx = findDailyQuestMenuIndex();
-
-            e.submit(() -> {
-                // Hoàn thành NV hằng ngày: Menu menuIdx (NV mỗi ngày), Option 2 (Hoàn thành)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 2);
-            }).get(5, TimeUnit.SECONDS);
-
-            Thread.sleep(500);
-            if (getDailyQuest() != null) {
-                // Thử thêm Option 0 (Trả nhiệm vụ) nếu server định nghĩa là mục 0
-                e.submit(() -> {
-                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 0);
-                }).get(5, TimeUnit.SECONDS);
-            }
-        } catch (Throwable ignored) {}
+        chooseRikudouSubOption("hoàn thành");
     }
 
     public boolean isDailyQuestsExhausted() {

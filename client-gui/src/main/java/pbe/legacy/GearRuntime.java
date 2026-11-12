@@ -1600,7 +1600,7 @@ public final class GearRuntime {
     private boolean village()throws Exception{
         int map=(Short)get(null,"cG","a",short.class);
         if(map==1||map==27||map==72)return false; // Trường học không phải làng để bảo trì trang bị/đập đồ
-        return e.isVillage(map);
+        return map==10||map==22; // Chỉ làng Kojin (10) hoặc Tone (22) mới làm việc bảo trì trang bị / đập đồ
     }
     int exactBagSlot(Object me,Object item)throws Exception{
         if(item==null||me==null)return -1;
