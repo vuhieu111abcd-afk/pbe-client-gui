@@ -182,6 +182,7 @@ public final class DailyQuestTests {
             DailyQuestRuntime dq = e.dailyQuest();
 
             check(dq.findRikuNpcId() == 25, "NPC Riku fallback ID is 25");
+            check(dq.findDailyQuestMenuIndex() == 1, "Default NVHN menu index is 1");
             check(!dq.isDailyQuestsExhausted(), "Initially not exhausted");
 
             e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");

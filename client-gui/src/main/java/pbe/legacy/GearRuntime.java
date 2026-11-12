@@ -1597,7 +1597,11 @@ public final class GearRuntime {
         }catch(Exception ignored){}
     }
     int free(Object me)throws Exception{Object[] bag=items(me,"a");if(bag==null)return 0;int n=0;for(Object item:bag)if(item==null)n++;return n;}
-    private boolean village()throws Exception{int map=(Short)get(null,"cG","a",short.class);return e.isVillage(map);}
+    private boolean village()throws Exception{
+        int map=(Short)get(null,"cG","a",short.class);
+        if(map==1||map==27||map==72)return false; // Trường học không phải làng để bảo trì trang bị/đập đồ
+        return e.isVillage(map);
+    }
     int exactBagSlot(Object me,Object item)throws Exception{
         if(item==null||me==null)return -1;
         Object[] bag=items(me,"a");if(bag==null)return -1;

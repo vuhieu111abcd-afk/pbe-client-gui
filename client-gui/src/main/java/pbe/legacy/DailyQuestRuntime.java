@@ -324,12 +324,20 @@ public final class DailyQuestRuntime {
                 e.legacyCommand("p");
                 Thread.sleep(300);
 
-                // 9. Self-destruct ('die') to return to Haruna instantly
-                currentStep = "Tự sát về Haruna trả NV";
+                // 9. Tự sát ('die') để về nơi lưu tọa độ gốc, sau đó quay lại Haruna trả NV
+                currentStep = "Tự sát về nơi lưu tọa độ rồi về Haruna trả NV";
+                e.notice("[NVHN] Tự sát về nơi lưu tọa độ...");
                 e.legacyCommand("die");
-                Thread.sleep(500);
+                Thread.sleep(800);
                 e.reviveIfDead();
-                e.waitForLocation(27, -1);
+                Thread.sleep(600);
+
+                currentStep = "Di chuyển về Haruna trả NV";
+                e.notice("[NVHN] Đang di chuyển về Trường Haruna để trả nhiệm vụ...");
+                if (!travelToHarunaWithRevive()) {
+                    e.notice("[NVHN] Không thể di chuyển đến Haruna để trả NV.");
+                    break;
+                }
 
                 // 10. Turn in quest
                 currentStep = "Gặp NPC hoàn thành nhiệm vụ";
@@ -407,18 +415,33 @@ public final class DailyQuestRuntime {
         farmRestored = true;
         try {
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
+
+            // 1. Nếu đang ở Haruna (map 27), tự sát để lập tức hồi sinh về làng lưu tọa độ gốc
+            var cur = e.liveStats();
+            if (cur != null && cur.mapId() == 27) {
+                currentStep = "Tự sát về nơi lưu tọa độ gốc để quay lại map farm";
+                e.notice(String.format("[NVHN] Tự sát về nơi lưu tọa độ gốc %d trước khi ra map...", homeMap));
+                e.legacyCommand("die");
+                Thread.sleep(800);
+                e.reviveIfDead();
+                Thread.sleep(600);
+            }
+
             if (homeMap > 0 && homeMap != 27) {
-                currentStep = String.format("Quay lại map lưu tọa độ gốc (%d) để LTD", homeMap);
-                e.notice(String.format("[NVHN] Đang quay lại map lưu tọa độ gốc %d để lưu tọa độ lại...", homeMap));
-                e.legacyCommand("gm" + homeMap);
-                if (!e.waitForLocation(homeMap, -1)) {
-                    if (e.isDead()) {
-                        e.reviveIfDead();
-                        Thread.sleep(500);
-                    }
-                    e.notice(String.format("[NVHN] Thử lại quay về map lưu tọa độ gốc %d...", homeMap));
+                cur = e.liveStats();
+                if (cur == null || cur.mapId() != homeMap) {
+                    currentStep = String.format("Quay lại map lưu tọa độ gốc (%d) để LTD", homeMap);
+                    e.notice(String.format("[NVHN] Đang quay lại map lưu tọa độ gốc %d để lưu tọa độ lại...", homeMap));
                     e.legacyCommand("gm" + homeMap);
-                    e.waitForLocation(homeMap, -1);
+                    if (!e.waitForLocation(homeMap, -1)) {
+                        if (e.isDead()) {
+                            e.reviveIfDead();
+                            Thread.sleep(500);
+                        }
+                        e.notice(String.format("[NVHN] Thử lại quay về map lưu tọa độ gốc %d...", homeMap));
+                        e.legacyCommand("gm" + homeMap);
+                        e.waitForLocation(homeMap, -1);
+                    }
                 }
                 if (e.liveStats() != null && e.liveStats().mapId() == homeMap) {
                     e.legacyCommand("ltd");
@@ -486,6 +509,24 @@ public final class DailyQuestRuntime {
         }
     }
 
+    public int findDailyQuestMenuIndex() {
+        try {
+            var screen = e.screen();
+            if (screen != null && "Menu client".equals(screen.title()) && screen.options() != null && !screen.options().isEmpty()) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String text = opts.get(i).label();
+                    if (text == null) continue;
+                    String lower = text.toLowerCase();
+                    if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày")) {
+                        return i;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 1; // Mặc định là mục 1 (trên máy chủ có sự kiện Avatar Musik tại mục 0)
+    }
+
     public void talkNpcReceiveQuest() {
         try {
             int rikuId = findRikuNpcId();
@@ -493,11 +534,12 @@ public final class DailyQuestRuntime {
                 e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
             }).get(3, TimeUnit.SECONDS);
 
-            Thread.sleep(400);
+            Thread.sleep(500);
+            int menuIdx = findDailyQuestMenuIndex();
 
             e.submit(() -> {
-                // Nhận NV hằng ngày: Menu 0 (NV mỗi ngày), Option 0 (Nhận)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, 0, 0);
+                // Nhận NV hằng ngày: Menu menuIdx (NV mỗi ngày), Option 0 (Nhận)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 0);
             }).get(5, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
     }
@@ -509,12 +551,21 @@ public final class DailyQuestRuntime {
                 e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
             }).get(3, TimeUnit.SECONDS);
 
-            Thread.sleep(400);
+            Thread.sleep(500);
+            int menuIdx = findDailyQuestMenuIndex();
 
             e.submit(() -> {
-                // Hoàn thành NV hằng ngày: Menu 0 (NV mỗi ngày), Option 2 (Hoàn thành)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, 0, 2);
+                // Hoàn thành NV hằng ngày: Menu menuIdx (NV mỗi ngày), Option 2 (Hoàn thành)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 2);
             }).get(5, TimeUnit.SECONDS);
+
+            Thread.sleep(500);
+            if (getDailyQuest() != null) {
+                // Thử thêm Option 0 (Trả nhiệm vụ) nếu server định nghĩa là mục 0
+                e.submit(() -> {
+                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, 0);
+                }).get(5, TimeUnit.SECONDS);
+            }
         } catch (Throwable ignored) {}
     }
 
