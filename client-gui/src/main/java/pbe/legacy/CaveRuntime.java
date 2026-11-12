@@ -61,6 +61,7 @@ public final class CaveRuntime {
     private static final Map<String, CaveRuntime> ACTIVE_RUNTIMES = new ConcurrentHashMap<>();
     private static volatile long caveDoorOpenedTime = 0;
     private static volatile String activeLeaderName = "";
+    private static volatile int activeCaveOption = -1;
 
     public CaveRuntime(LegacyEngine engine) {
         this.e = engine;
@@ -175,8 +176,8 @@ public final class CaveRuntime {
      */
     public boolean isBusyAtVillageOrPk() {
         try {
-            // 1. Đang lọc đồ, đập đồ riêng tại làng
-            if (e.gear() != null && e.gear().isPausingAuto()) return true;
+            // 1. Đang lọc đồ, đập đồ riêng tại làng (thực sự đang trong tiến trình về làng hoặc bảo trì đồ)
+            if (e.gear() != null && e.gear().isBusyWithVillage()) return true;
             // 2. Đang giao dịch trang bị
             if (e.trade() != null && e.trade().isTrading()) return true;
             // 3. Đang PK âm giữ cấp (đang chạy hoặc đang trong chu kỳ chết trừ exp)
@@ -212,18 +213,36 @@ public final class CaveRuntime {
 
     /**
      * Determines whether this account is the party leader.
-     * Checks explicit setting, or NST auto party leader (A.t == 0 or matching A.a).
+     * Checks explicit setting (isLeader), or NST auto party leader:
+     * In NST Auto nhóm (Form E): A.b == 0 (Trưởng nhóm / Mời vào nhóm), A.b == 1 (Thành viên / Xin vào nhóm).
+     * If A.b == 1 -> Member (false).
+     * If A.b == 0 -> Check if A.a (String) matches me.name(), or party members in A.a (cv) are configured.
      */
     public boolean detectIsLeader() {
         if (isLeader) return true;
         try {
-            // Check NST Auto nhóm setting in A.class
-            int nstRole = (Integer) e.field(null, "A", "t", int.class);
-            if (nstRole == 0) return true; // 0 = Trưởng nhóm trong Form D
-            String leaderName = (String) e.field(null, "A", "a", String.class);
-            LegacyEngine.LiveStats me = e.liveStats();
-            if (me != null && leaderName != null && !leaderName.isEmpty() && leaderName.equalsIgnoreCase(me.name())) {
-                return true;
+            // Check NST Auto nhóm: A.b (0 = Trưởng nhóm, 1 = Thành viên)
+            Object bObj = e.field(null, "A", "b", int.class);
+            if (bObj instanceof Integer nstRole) {
+                if (nstRole == 1) {
+                    return false; // Chắc chắn là thành viên ("Xin vào nhóm")
+                }
+                if (nstRole == 0) {
+                    String leaderName = (String) e.field(null, "A", "a", String.class);
+                    LegacyEngine.LiveStats me = e.liveStats();
+                    if (leaderName != null && !leaderName.isBlank() && me != null) {
+                        if (!leaderName.equalsIgnoreCase(me.name())) {
+                            return false; // Tên cấu hình khác tên mình -> thành viên
+                        }
+                    }
+                    List<String> party = getPartyMembers();
+                    if (!party.isEmpty()) {
+                        return true;
+                    }
+                    if (leaderName != null && me != null && leaderName.equalsIgnoreCase(me.name())) {
+                        return true;
+                    }
+                }
             }
         } catch (Throwable ignored) {}
         return false;
@@ -308,6 +327,8 @@ public final class CaveRuntime {
 
             } else if (amLeader) {
                 activeLeaderName = myName;
+                caveDoorOpenedTime = 0;
+                activeCaveOption = -1;
                 // 3. Tập kết tại Trường Haruna & Trưởng nhóm kiểm tra thành viên
                 currentStep = "Tập kết tại Haruna (Chờ thành viên nhóm)";
                 e.notice("[HANG ĐỘNG] Vai trò: TRƯỞNG NHÓM. Đang kiểm tra các thành viên trong nhóm...");
@@ -410,13 +431,15 @@ public final class CaveRuntime {
                     }
                     Thread.sleep(1000);
                 }
+                // Delay ngẫu nhiên một chút trước khi vào để tránh tất cả thành viên gửi packet cùng 1 mili-giây
+                Thread.sleep(150 + (long)(Math.random() * 350));
             }
 
             // 5. Vào hang động tại NPC Kanata (không spam dồn dập)
             currentStep = "Vào hang động";
-            long enterDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(30);
+            long enterDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(45);
             int enterAttempts = 0;
-            while (running && !e.isClosed() && !isInCaveMap() && System.currentTimeMillis() < enterDeadline && enterAttempts < 5) {
+            while (running && !e.isClosed() && !isInCaveMap() && System.currentTimeMillis() < enterDeadline && enterAttempts < 8) {
                 enterAttempts++;
                 talkKanataEnterCave();
                 for (int t = 0; t < 25 && !isInCaveMap(); t++) {
@@ -549,10 +572,20 @@ public final class CaveRuntime {
             return true;
         }
         List<String> msgs = e.messages();
-        int from = Math.max(0, msgs.size() - 30);
+        int from = Math.max(0, msgs.size() - 40);
         for (int i = from; i < msgs.size(); i++) {
             String m = msgs.get(i).toLowerCase();
-            if (m.contains("đã mở cửa hang") || m.contains("mở cửa hang") || m.contains("đã mở hang")) {
+            if (m.contains("đã mở cửa hang") || m.contains("mở cửa hang") || m.contains("đã mở hang")
+                    || m.contains("vào báo danh tại kanata") || m.contains("hang động sau trường")) {
+                if (activeCaveOption <= 0) {
+                    try {
+                        java.util.regex.Matcher mat = java.util.regex.Pattern.compile("cấp\\s*(\\d+)").matcher(m);
+                        if (mat.find()) {
+                            int lvl = Integer.parseInt(mat.group(1));
+                            activeCaveOption = getCaveOptionIndexForLevel(lvl);
+                        }
+                    } catch (Throwable ignored) {}
+                }
                 return true;
             }
             if (!activeLeaderName.isEmpty() && m.contains(activeLeaderName.toLowerCase()) && m.contains("mở")) {
@@ -725,6 +758,7 @@ public final class CaveRuntime {
             }).get(5, TimeUnit.SECONDS);
 
             caveDoorOpenedTime = System.currentTimeMillis();
+            activeCaveOption = caveOpt;
             e.notice("[HANG ĐỘNG] Trưởng nhóm đã yêu cầu mở cửa hang động (Cấp " + level + ", mục " + caveOpt + ").");
         } catch (Throwable t) {
             e.notice("[HANG ĐỘNG] Lỗi mở cửa hang: " + t.getMessage());
@@ -739,7 +773,7 @@ public final class CaveRuntime {
             int kanataId = findKanataNpcId();
             LegacyEngine.LiveStats cur = e.liveStats();
             int level = cur != null ? cur.level() : 40;
-            int caveOpt = getCaveOptionIndexForLevel(level);
+            int caveOpt = activeCaveOption > 0 ? activeCaveOption : getCaveOptionIndexForLevel(level);
 
             e.submit(() -> {
                 e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);

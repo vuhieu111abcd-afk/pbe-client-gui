@@ -62,8 +62,21 @@ public final class CaveTests {
 
             check(cave.findKanataNpcId() == 0, "NPC Kanata fallback ID is 0");
             check(!cave.isCaveDoorOpenedNotice(), "Initially cave door notice not received");
-            e.notice("Trưởng nhóm Test đã mở cửa hang động!");
-            check(cave.isCaveDoorOpenedNotice(), "Notice detected after server message");
+            e.notice("Server: hjeuvu1 đã mở cửa hang động sau trường cấp 45, vào báo danh tại Kanata.");
+            check(cave.isCaveDoorOpenedNotice(), "Live server notice detected");
+
+            // Test NST auto leader vs member detection
+            e.set(null, "A", "b", int.class, 1); // 1 = Xin vào nhóm (Member)
+            check(!cave.detectIsLeader(), "detectIsLeader returns false when NST A.b == 1 (Member)");
+
+            cave.setLeader(true);
+            check(cave.detectIsLeader(), "detectIsLeader returns true when isLeader explicitly configured");
+            cave.setLeader(false);
+
+            // Test GearRuntime pause during cave run
+            GearRuntime gear = e.gear();
+            check(gear != null, "GearRuntime exists");
+            check(!gear.isBusyWithVillage(), "Initially gear not busy with village");
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {

@@ -97,8 +97,10 @@ public final class GearRuntime {
         }
     }
     void resetKojinBlocked(){kojinBlocked=false;kojinNavStartTime=0;toneZone=-1;}
-    boolean isReturningToVillage(){return returningToVillage;}
-    boolean isReturningToFarm(){return returningToFarm;}
+    public boolean isReturningToVillage(){return returningToVillage;}
+    public boolean isReturningToFarm(){return returningToFarm;}
+    public boolean isInVillageMaintenance(){return inVillageMaintenance;}
+    public boolean isBusyWithVillage(){return enabled&&(returningToVillage||returningToFarm||inVillageMaintenance);}
     public int farmMap(){return farmMap;}
     public int farmZone(){return farmZone;}
     public String farmCommand(){return farmCommand;}
@@ -129,6 +131,7 @@ public final class GearRuntime {
     }
     public boolean isPausingAuto(){
         if(!enabled)return false;
+        if(e.cave()!=null&&e.cave().isRunning())return false;
         boolean inVillage=false;
         try{inVillage=village();}catch(Throwable ignored){}
         if(returningToVillage||returningToFarm||(inVillage&&inVillageMaintenance)){
@@ -1534,6 +1537,7 @@ public final class GearRuntime {
             if(task!=null)processOtherPlayerDrops();
             if(task==null&&!returningToVillage&&!returningToFarm&&!inVillageMaintenance)remapReviving=false;
             if(!enabled)return false;
+            if(e.cave()!=null&&e.cave().isRunning())return false;
             if(task==null&&!isPausingAuto())return false;
             if(!isPausingAuto()&&isPkNegative(task))return false;
             Object me=player();
