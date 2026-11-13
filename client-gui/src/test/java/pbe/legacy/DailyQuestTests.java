@@ -26,6 +26,7 @@ public final class DailyQuestTests {
             testRikuNpcIdAndExhaustion(tempDir);
             testReconnectAndResumePersistence(tempDir);
             testPastScheduleTimeAutoStart(tempDir);
+            testClientDailyQuestCountSync(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -292,6 +293,31 @@ public final class DailyQuestTests {
             dq.checkSchedule();
             check(!dq.isInProgress(), "Does not start when already completed 20 quests");
             check(!dq.isRunning(), "Does not run when already completed 20 quests");
+        }
+    }
+
+    private static void testClientDailyQuestCountSync(Path root) throws Exception {
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            // 1. Kiểm tra đọc n.f từ client memory
+            e.set(null, "n", "f", int.class, 12);
+            check(dq.getClientDailyQuestCount() == 12, "Reads n.f = 12 from client memory");
+            check(dq.syncQuestCount() >= 12, "syncQuestCount syncs questsCompletedToday to at least 12");
+            check(dq.questsCompletedToday() >= 12, "questsCompletedToday reflects synced count");
+
+            // 2. n.f >= 21 đánh dấu máy chủ thông báo hết 20 NV
+            e.set(null, "n", "f", int.class, 21);
+            check(dq.getClientDailyQuestCount() == 20, "n.f >= 21 maps to 20 quests completed");
+            check(dq.isDailyQuestsExhausted(), "isDailyQuestsExhausted returns true when n.f is 21");
+
+            // 3. Reset lại 0
+            e.set(null, "n", "f", int.class, 0);
+            var qCountField = DailyQuestRuntime.class.getDeclaredField("questsCompletedToday");
+            qCountField.setAccessible(true);
+            qCountField.setInt(dq, 0);
+            check(dq.getClientDailyQuestCount() == 0, "Reads n.f = 0");
         }
     }
 }
