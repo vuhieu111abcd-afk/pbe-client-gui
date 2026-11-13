@@ -229,7 +229,7 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
     public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
     public synchronized List<String> messages(){return List.copyOf(messages);}
-    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}if(gear!=null)gear.onNotice(text);}
+    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}if(gear!=null)gear.onNotice(text);if(cave!=null)cave.onNotice(text);}
     void notice(String text){onServerNotice(text);events.accept(text);}
     public CompletableFuture<Void> taskMenu(){return submit(()->call(null,"m","d",void.class,new Class<?>[0]));}
     private void rootMenuNow()throws Exception {

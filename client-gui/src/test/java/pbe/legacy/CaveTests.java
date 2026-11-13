@@ -61,17 +61,36 @@ public final class CaveTests {
             check(!CaveRuntime.isSoloCave(70), "Level 70 is not solo cave");
 
             check(cave.findKanataNpcId() == 0, "NPC Kanata fallback ID is 0");
+
+            // Test strict 2-phrase requirement for Cave Door Open Notice
+            check(!CaveRuntime.isServerCaveOpenNotice(null), "Null notice rejected");
+            check(!CaveRuntime.isServerCaveOpenNotice(""), "Empty notice rejected");
+            check(!CaveRuntime.isServerCaveOpenNotice("[HANG ĐỘNG] Trưởng nhóm đã yêu cầu mở cửa hang động (Cấp 45, mục 2)."), "Client internal log rejected");
+            check(!CaveRuntime.isServerCaveOpenNotice("ai đi hang động sau trường không"), "Single phrase rejected");
+            check(!CaveRuntime.isServerCaveOpenNotice("vào báo danh tại Kanata đi ae"), "Phrase 2 alone rejected");
+            check(!CaveRuntime.isServerCaveOpenNotice("đã mở cửa hang động sau trường cấp 45"), "Phrase 1 alone rejected");
+            check(CaveRuntime.isServerCaveOpenNotice("Server: hjeuvu1 đã mở cửa hang động sau trường cấp 45, vào báo danh tại Kanata."), "Server notice with BOTH phrases accepted");
+            check(CaveRuntime.isServerCaveOpenNotice("hjeuvu1 da mo cua hang dong sau truong cap 45, vao bao danh tai kanata"), "Unaccented notice with BOTH phrases accepted");
+
             check(!cave.isCaveDoorOpenedNotice(), "Initially cave door notice not received");
             e.notice("Server: hjeuvu1 đã mở cửa hang động sau trường cấp 45, vào báo danh tại Kanata.");
             check(cave.isCaveDoorOpenedNotice(), "Live server notice detected");
 
             // Test NST auto leader vs member detection
+            cave.setRoleMode(2); // Cố định Thành viên
+            check(!cave.detectIsLeader(), "detectIsLeader returns false when roleMode == 2 (Member)");
+
+            cave.setRoleMode(1); // Cố định Trưởng nhóm
+            check(cave.detectIsLeader(), "detectIsLeader returns true when roleMode == 1 (Leader)");
+
+            cave.setRoleMode(0); // Tự động theo NST
             e.set(null, "A", "b", int.class, 1); // 1 = Xin vào nhóm (Member)
             check(!cave.detectIsLeader(), "detectIsLeader returns false when NST A.b == 1 (Member)");
 
+            e.set(null, "A", "b", int.class, 0); // 0 = Mời vào nhóm
             cave.setLeader(true);
             check(cave.detectIsLeader(), "detectIsLeader returns true when isLeader explicitly configured");
-            cave.setLeader(false);
+            cave.setRoleMode(0);
 
             // Test GearRuntime pause during cave run
             GearRuntime gear = e.gear();

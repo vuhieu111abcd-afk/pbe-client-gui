@@ -44,6 +44,7 @@ public final class CaveRuntime {
     private volatile boolean enabled = false;
     private volatile String scheduleTimes = "12:00,19:00";
     private volatile boolean isLeader = false; // true = Trưởng nhóm, false = Thành viên / Tự động
+    private volatile int roleMode = 0; // 0 = Tự động theo NST, 1 = Cố định Trưởng nhóm, 2 = Cố định Thành viên
     private volatile int maxWaitSeconds = 30; // Chờ thành viên tối đa 30s
     private volatile boolean running = false;
     private volatile String currentStep = "Chưa chạy";
@@ -51,6 +52,8 @@ public final class CaveRuntime {
     private volatile int lastDayChecked = -1;
     private final Set<String> triggeredToday = Collections.synchronizedSet(new HashSet<>());
     private volatile Thread executionThread;
+    private volatile long runStartTime = 0;
+    private volatile int startMessageIndex = 0;
 
     // State preserved during cave sequence
     private volatile int savedFarmMap = -1;
@@ -83,11 +86,21 @@ public final class CaveRuntime {
         e.notice("[HANG ĐỘNG] Đã đặt giờ đi hang động: " + scheduleTimes);
     }
 
-    public boolean isLeader() { return isLeader; }
+    public boolean isLeader() { return roleMode == 1; }
     public void setLeader(boolean leader) {
+        this.roleMode = leader ? 1 : 0;
         this.isLeader = leader;
         saveSettings();
-        e.notice("[HANG ĐỘNG] Vai trò hang động: " + (leader ? "TRƯỞNG NHÓM (Mở cửa hang)" : "THÀNH VIÊN (Vào theo nhóm)"));
+        e.notice("[HANG ĐỘNG] Vai trò hang động: " + (leader ? "TRƯỞNG NHÓM (Mở cửa hang)" : "TỰ ĐỘNG THEO NST"));
+    }
+
+    public int roleMode() { return roleMode; }
+    public void setRoleMode(int mode) {
+        this.roleMode = Math.max(0, Math.min(2, mode));
+        this.isLeader = (roleMode == 1);
+        saveSettings();
+        String desc = roleMode == 1 ? "TRƯỞNG NHÓM (Mở cửa hang)" : (roleMode == 2 ? "THÀNH VIÊN (Vào theo nhóm)" : "TỰ ĐỘNG THEO NST");
+        e.notice("[HANG ĐỘNG] Đã đặt vai trò hang động: " + desc);
     }
 
     public int maxWaitSeconds() { return maxWaitSeconds; }
@@ -110,6 +123,8 @@ public final class CaveRuntime {
             return;
         }
         running = true;
+        runStartTime = System.currentTimeMillis();
+        startMessageIndex = e.messages().size();
         currentStep = "Khởi động tiến trình hang động";
         executionThread = new Thread(this::runSequence, "pbe-cave-" + System.currentTimeMillis());
         executionThread.setDaemon(true);
@@ -243,7 +258,8 @@ public final class CaveRuntime {
      * If A.b == 0 -> Check if A.a (String) matches me.name(), or party members in A.a (cv) are configured.
      */
     public boolean detectIsLeader() {
-        if (isLeader) return true;
+        if (roleMode == 1) return true; // Cố định Trưởng nhóm
+        if (roleMode == 2) return false; // Cố định Thành viên
         try {
             // Check NST Auto nhóm: A.b (0 = Trưởng nhóm, 1 = Thành viên)
             Object bObj = e.field(null, "A", "b", int.class);
@@ -252,18 +268,33 @@ public final class CaveRuntime {
                     return false; // Chắc chắn là thành viên ("Xin vào nhóm")
                 }
                 if (nstRole == 0) {
-                    String leaderName = (String) e.field(null, "A", "a", String.class);
                     LegacyEngine.LiveStats me = e.liveStats();
-                    if (leaderName != null && !leaderName.isBlank() && me != null) {
-                        if (!leaderName.equalsIgnoreCase(me.name())) {
-                            return false; // Tên cấu hình khác tên mình -> thành viên
+                    String myName = me != null ? me.name() : "";
+
+                    // 1. Kiểm tra danh sách thành viên trong NST Auto nhóm (A.a là Vector/cv):
+                    List<String> party = getPartyMembers();
+                    if (!myName.isEmpty()) {
+                        for (String mem : party) {
+                            if (mem.equalsIgnoreCase(myName)) {
+                                return false; // Tên mình nằm trong danh sách thành viên được mời -> Mình là thành viên!
+                            }
                         }
                     }
-                    List<String> party = getPartyMembers();
-                    if (!party.isEmpty()) {
-                        return true;
-                    }
-                    if (leaderName != null && me != null && leaderName.equalsIgnoreCase(me.name())) {
+
+                    // 2. Kiểm tra trường String cấu hình trưởng nhóm A.a:
+                    try {
+                        String leaderName = (String) e.field(null, "A", "a", String.class);
+                        if (leaderName != null && !leaderName.isBlank() && !myName.isEmpty()) {
+                            if (leaderName.equalsIgnoreCase(myName)) {
+                                return true;
+                            } else {
+                                return false;
+                            }
+                        }
+                    } catch (Throwable ignored) {}
+
+                    // 3. Nếu có danh sách thành viên và tên mình KHÔNG nằm trong đó -> Mình là trưởng nhóm mời họ
+                    if (!party.isEmpty() && !myName.isEmpty()) {
                         return true;
                     }
                 }
@@ -296,6 +327,9 @@ public final class CaveRuntime {
      */
     private void runSequence() {
         try {
+            runStartTime = System.currentTimeMillis();
+            startMessageIndex = e.messages().size();
+
             // 1. Lưu lại map farm, khu farm và lệnh auto ban đầu
             currentStep = "Lưu trạng thái farm ban đầu";
             LegacyEngine.LiveStats cur = e.liveStats();
@@ -446,105 +480,20 @@ public final class CaveRuntime {
                 e.notice("[HANG ĐỘNG] Vai trò: THÀNH VIÊN. Đang chờ trưởng nhóm mở cửa hang động (không gửi packet trước)...");
                 currentStep = "Chờ trưởng nhóm mở cửa hang";
                 // Thành viên chờ server thông báo trưởng nhóm đã mở cửa hang, tuyệt đối không spam packet
-                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
+                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(8);
                 while (running && !e.isClosed() && System.currentTimeMillis() < waitLeaderDeadline) {
                     if (isInCaveMap()) break;
                     if (isCaveDoorOpenedNotice()) {
-                        e.notice("[HANG ĐỘNG] Server/Trưởng nhóm đã mở cửa hang! Bắt đầu vào hang...");
+                        e.notice("[HANG ĐỘNG] Server thông báo trưởng nhóm đã mở cửa hang! Bắt đầu vào hang...");
                         break;
                     }
                     Thread.sleep(1000);
                 }
                 // Delay ngẫu nhiên một chút trước khi vào để tránh tất cả thành viên gửi packet cùng 1 mili-giây
-                Thread.sleep(150 + (long)(Math.random() * 350));
+                Thread.sleep(200 + (long)(Math.random() * 400));
             }
 
-            // 5. Vào hang động tại NPC Kanata (không spam dồn dập)
-            currentStep = "Vào hang động";
-            long enterDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(45);
-            int enterAttempts = 0;
-            while (running && !e.isClosed() && !isInCaveMap() && System.currentTimeMillis() < enterDeadline && enterAttempts < 8) {
-                enterAttempts++;
-                talkKanataEnterCave();
-                for (int t = 0; t < 25 && !isInCaveMap(); t++) {
-                    Thread.sleep(100);
-                }
-            }
-
-            if (!isInCaveMap()) {
-                e.notice("[HANG ĐỘNG] Không thể vào hang động. Kết thúc lượt.");
-                returnToOriginalFarm();
-                return;
-            }
-
-            // 6. Đã vào hang động -> Bật Tàn Sát ('ts')
-            currentStep = "Chiến đấu trong hang động (Tàn sát)";
-            e.notice("[HANG ĐỘNG] Đã vào hang động thành công! Bật Tàn sát.");
-            e.command("ts");
-
-            // 7. Giám sát trận đánh trong hang động
-            // Tự động chuyển phòng qua cG.c, giám sát boss cuối hoặc thời gian còn ~10-15s
-            long caveMaxDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(31);
-            long countdownEndApprox = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(29) + TimeUnit.SECONDS.toMillis(45);
-            boolean bossDefeated = false;
-
-            while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
-                Thread.sleep(1000);
-
-                if (e.isDead()) {
-                    e.reviveIfDead();
-                }
-
-                // Kiểm tra nếu gần hết giờ (còn tầm 10-15s trước khi hết 30 phút)
-                if (System.currentTimeMillis() >= countdownEndApprox) {
-                    e.notice("[HANG ĐỘNG] Sắp hết thời gian đếm ngược (còn ~15s). Tắt tàn sát để chuẩn bị ra ngoài.");
-                    e.legacyCommand("p");
-                    break;
-                }
-
-                // Kiểm tra nếu đang ở phòng cuối và đã diệt xong Boss / Thủ lĩnh
-                if (!bossDefeated && isFinalCaveRoom() && isRoomCleared()) {
-                    bossDefeated = true;
-                    e.notice("[HANG ĐỘNG] Đã tiêu diệt xong Thủ lĩnh / Boss hang động! Tắt tàn sát (p), đứng chờ ra ngoài.");
-                    e.legacyCommand("p");
-                }
-            }
-
-            // Đảm bảo luôn tắt tàn sát trước khi ra ngoài
-            e.legacyCommand("p");
-            Thread.sleep(500);
-
-            // 8. Chờ ra ngoài Trường Haruna (map 27)
-            currentStep = "Chờ ra ngoài Haruna nhận thưởng";
-            while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
-                Thread.sleep(1000);
-            }
-
-            // Khi ra khỏi hang, tắt auto thêm một lần nữa để tránh mở tiếp hoặc đánh quái nhầm
-            e.legacyCommand("p");
-            Thread.sleep(500);
-
-            // Đảm bảo nhân vật đã về lại Haruna (map 27)
-            if (e.liveStats() == null || e.liveStats().mapId() != 27) {
-                travelToHarunaWithRevive();
-            }
-
-            // 9. Gặp NPC Kanata nhận phần thưởng rương hang động
-            pendingReturnToFarm = true;
-            currentStep = "Gặp NPC Kanata nhận rương hang động";
-            e.notice("[HANG ĐỘNG] Đã ra khỏi hang. Đang gặp NPC Kanata để nhận rương hang động...");
-            talkKanataClaimChest();
-            Thread.sleep(2000);
-
-            cavesCompletedToday++;
-            saveSettings();
-            e.notice(String.format("[HANG ĐỘNG] Đã hoàn thành lượt đi hang %d/2 hôm nay!", cavesCompletedToday));
-
-            // 10. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
-            returnToOriginalFarm();
-
-            currentStep = "Hoàn tất lượt hang động";
-            e.notice("[HANG ĐỘNG] Hoàn tất lượt đi hang động!");
+            executeCaveFightAndReturn();
 
         } catch (InterruptedException ignored) {
             e.notice("[HANG ĐỘNG] Tiến trình bị ngắt.");
@@ -553,6 +502,135 @@ public final class CaveRuntime {
         } finally {
             running = false;
         }
+    }
+
+    /**
+     * Tiến trình chiến đấu trong hang động, nhận rương và khôi phục farm ban đầu.
+     */
+    private void executeCaveFightAndReturn() throws Exception {
+        // 5. Vào hang động tại NPC Kanata (chậm rãi, có khoảng chờ 3s giữa các lần, tránh spam packet gây disconnect)
+        currentStep = "Vào hang động";
+        long enterDeadline = System.currentTimeMillis() + TimeUnit.SECONDS.toMillis(45);
+        int enterAttempts = 0;
+        while (running && !e.isClosed() && !isInCaveMap() && System.currentTimeMillis() < enterDeadline && enterAttempts < 6) {
+            enterAttempts++;
+            talkKanataEnterCave();
+            long waitEnd = System.currentTimeMillis() + 3000;
+            while (System.currentTimeMillis() < waitEnd && !isInCaveMap() && running && !e.isClosed()) {
+                Thread.sleep(200);
+            }
+        }
+
+        if (!isInCaveMap()) {
+            e.notice("[HANG ĐỘNG] Không thể vào hang động. Kết thúc lượt.");
+            returnToOriginalFarm();
+            return;
+        }
+
+        // 6. Đã vào hang động -> Bật Tàn Sát ('ts')
+        currentStep = "Chiến đấu trong hang động (Tàn sát)";
+        e.notice("[HANG ĐỘNG] Đã vào hang động thành công! Bật Tàn sát.");
+        e.command("ts");
+
+        // 7. Giám sát trận đánh trong hang động
+        // Tự động chuyển phòng qua cG.c, giám sát boss cuối hoặc thời gian còn ~10-15s
+        long caveMaxDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(31);
+        long countdownEndApprox = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(29) + TimeUnit.SECONDS.toMillis(45);
+        boolean bossDefeated = false;
+
+        while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
+            Thread.sleep(1000);
+
+            if (e.isDead()) {
+                e.reviveIfDead();
+            }
+
+            // Kiểm tra nếu gần hết giờ (còn tầm 10-15s trước khi hết 30 phút)
+            if (System.currentTimeMillis() >= countdownEndApprox) {
+                e.notice("[HANG ĐỘNG] Sắp hết thời gian đếm ngược (còn ~15s). Tắt tàn sát để chuẩn bị ra ngoài.");
+                e.legacyCommand("p");
+                break;
+            }
+
+            // Kiểm tra nếu đang ở phòng cuối và đã diệt xong Boss / Thủ lĩnh
+            if (!bossDefeated && isFinalCaveRoom() && isRoomCleared()) {
+                bossDefeated = true;
+                e.notice("[HANG ĐỘNG] Đã tiêu diệt xong Thủ lĩnh / Boss hang động! Tắt tàn sát (p), đứng chờ ra ngoài.");
+                e.legacyCommand("p");
+            }
+        }
+
+        // Đảm bảo luôn tắt tàn sát trước khi ra ngoài
+        e.legacyCommand("p");
+        Thread.sleep(500);
+
+        // 8. Chờ ra ngoài Trường Haruna (map 27)
+        currentStep = "Chờ ra ngoài Haruna nhận thưởng";
+        while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
+            Thread.sleep(1000);
+        }
+
+        // Khi ra khỏi hang, tắt auto thêm một lần nữa để tránh mở tiếp hoặc đánh quái nhầm
+        e.legacyCommand("p");
+        Thread.sleep(500);
+
+        // Đảm bảo nhân vật đã về lại Haruna (map 27)
+        if (e.liveStats() == null || e.liveStats().mapId() != 27) {
+            travelToHarunaWithRevive();
+        }
+
+        // 9. Gặp NPC Kanata nhận phần thưởng rương hang động
+        pendingReturnToFarm = true;
+        currentStep = "Gặp NPC Kanata nhận rương hang động";
+        e.notice("[HANG ĐỘNG] Đã ra khỏi hang. Đang gặp NPC Kanata để nhận rương hang động...");
+        talkKanataClaimChest();
+        Thread.sleep(2000);
+
+        cavesCompletedToday++;
+        saveSettings();
+        e.notice(String.format("[HANG ĐỘNG] Đã hoàn thành lượt đi hang %d/2 hôm nay!", cavesCompletedToday));
+
+        // 10. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
+        returnToOriginalFarm();
+
+        currentStep = "Hoàn tất lượt hang động";
+        e.notice("[HANG ĐỘNG] Hoàn tất lượt đi hang động!");
+    }
+
+    /**
+     * Quay xe lại Trường Haruna để vào hang động khi phát hiện thông báo trưởng nhóm mở hang.
+     */
+    private synchronized void startTurnaroundThread() {
+        if (isInCaveMap()) return;
+        if (executionThread != null && executionThread.isAlive()) {
+            executionThread.interrupt();
+        }
+        pendingReturnToFarm = false;
+        running = true;
+        currentStep = "Quay xe về Haruna vào hang";
+        executionThread = new Thread(() -> {
+            try {
+                e.legacyCommand("p");
+                Thread.sleep(400);
+
+                currentStep = "Quay xe: Chạy về Trường Haruna (map 27)";
+                e.notice("[HANG ĐỘNG] Đang quay lại Trường Haruna để vào hang...");
+                if (!travelToHarunaWithRevive()) {
+                    e.notice("[HANG ĐỘNG] Không thể quay lại Trường Haruna.");
+                    returnToOriginalFarm();
+                    return;
+                }
+                executeCaveFightAndReturn();
+            } catch (InterruptedException ignored) {
+                e.notice("[HANG ĐỘNG] Tiến trình quay lại hang bị ngắt.");
+            } catch (Throwable t) {
+                e.notice("[HANG ĐỘNG] Lỗi quay lại hang: " + t.getMessage());
+            } finally {
+                running = false;
+            }
+        }, "pbe-cave-turnaround-" + System.currentTimeMillis());
+        executionThread.setDaemon(true);
+        executionThread.start();
     }
 
     /**
@@ -594,30 +672,86 @@ public final class CaveRuntime {
     }
 
     /**
-     * Kiểm tra thông báo máy chủ xem trưởng nhóm đã mở cửa hang động chưa.
+     * Kiểm tra thông báo từ server xác nhận trưởng nhóm đã mở cửa hang động.
+     * Quy tắc bắt buộc: Phải chứa ĐỦ CẢ 2 CỤM TỪ (không dùng phép HOẶC đơn lẻ):
+     * 1. "đã mở cửa hang động sau trường cấp" (hoặc không dấu "da mo cua hang dong sau truong cap")
+     * 2. "vào báo danh tại kanata" (hoặc không dấu "vao bao danh tai kanata")
+     */
+    public static boolean isServerCaveOpenNotice(String text) {
+        if (text == null) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.startsWith("[hang động]") || lower.startsWith("[nvhn]") || lower.startsWith("[đập đồ")) {
+            return false;
+        }
+        boolean phrase1 = lower.contains("đã mở cửa hang động sau trường cấp") || lower.contains("da mo cua hang dong sau truong cap");
+        boolean phrase2 = lower.contains("vào báo danh tại kanata") || lower.contains("vao bao danh tai kanata");
+        return phrase1 && phrase2;
+    }
+
+    /**
+     * Nhận sự kiện thông báo thời gian thực từ máy chủ (LegacyEngine.onServerNotice).
+     */
+    public void onNotice(String text) {
+        if (text == null) return;
+        if (!isServerCaveOpenNotice(text)) return;
+
+        long now = System.currentTimeMillis();
+        caveDoorOpenedTime = now;
+
+        // Parse cấp hang động
+        try {
+            java.util.regex.Matcher mat = java.util.regex.Pattern.compile("cấp\\s*(\\d+)").matcher(text.toLowerCase(Locale.ROOT));
+            if (mat.find()) {
+                int lvl = Integer.parseInt(mat.group(1));
+                activeCaveOption = getCaveOptionIndexForLevel(lvl);
+            }
+        } catch (Throwable ignored) {}
+
+        // Parse tên trưởng nhóm
+        try {
+            java.util.regex.Matcher lmat = java.util.regex.Pattern.compile("(?:server:\\s*)?([^:\\s]+)\\s+(?:đã|da)\\s+mở cửa hang").matcher(text.toLowerCase(Locale.ROOT));
+            if (lmat.find()) {
+                activeLeaderName = lmat.group(1);
+            }
+        } catch (Throwable ignored) {}
+
+        // Nếu nhân vật là thành viên, chưa đi đủ 2 lượt hôm nay, và không ở trong hang
+        if (enabled && cavesCompletedToday < 2 && !isInCaveMap() && !detectIsLeader()) {
+            if (running) {
+                // Nếu đang rút về hoặc đang tự sát về làng
+                if (pendingReturnToFarm || currentStep.contains("Quay lại map treo") || currentStep.contains("Tự sát") || currentStep.contains("Chưa chạy")) {
+                    e.notice("[HANG ĐỘNG] Nhận được thông báo trưởng nhóm mở hang! Hủy việc quay lại map treo -> Quay xe về Haruna vào hang ngay!");
+                    startTurnaroundThread();
+                }
+            } else {
+                // Nếu đang treo ở bãi farm hoặc vừa về map farm
+                e.notice("[HANG ĐỘNG] Nhận được thông báo trưởng nhóm mở hang! Tạm dừng farm -> Di chuyển về Haruna vào hang ngay!");
+                startTurnaroundThread();
+            }
+        }
+    }
+
+    /**
+     * Kiểm tra xem trưởng nhóm đã mở cửa hang động chưa.
      */
     public boolean isCaveDoorOpenedNotice() {
-        if (caveDoorOpenedTime > 0 && (System.currentTimeMillis() - caveDoorOpenedTime) < TimeUnit.MINUTES.toMillis(5)) {
+        if (caveDoorOpenedTime >= runStartTime && (System.currentTimeMillis() - caveDoorOpenedTime) < TimeUnit.MINUTES.toMillis(5)) {
             return true;
         }
         List<String> msgs = e.messages();
-        int from = Math.max(0, msgs.size() - 40);
+        int from = Math.max(startMessageIndex, Math.max(0, msgs.size() - 40));
         for (int i = from; i < msgs.size(); i++) {
-            String m = msgs.get(i).toLowerCase();
-            if (m.contains("đã mở cửa hang") || m.contains("mở cửa hang") || m.contains("đã mở hang")
-                    || m.contains("vào báo danh tại kanata") || m.contains("hang động sau trường")) {
+            String m = msgs.get(i);
+            if (isServerCaveOpenNotice(m)) {
                 if (activeCaveOption <= 0) {
                     try {
-                        java.util.regex.Matcher mat = java.util.regex.Pattern.compile("cấp\\s*(\\d+)").matcher(m);
+                        java.util.regex.Matcher mat = java.util.regex.Pattern.compile("cấp\\s*(\\d+)").matcher(m.toLowerCase(Locale.ROOT));
                         if (mat.find()) {
                             int lvl = Integer.parseInt(mat.group(1));
                             activeCaveOption = getCaveOptionIndexForLevel(lvl);
                         }
                     } catch (Throwable ignored) {}
                 }
-                return true;
-            }
-            if (!activeLeaderName.isEmpty() && m.contains(activeLeaderName.toLowerCase()) && m.contains("mở")) {
                 return true;
             }
         }
@@ -788,6 +922,39 @@ public final class CaveRuntime {
             int level = cur != null ? cur.level() : 40;
             int caveOpt = getCaveOptionIndexForLevel(level);
 
+            // 1. Thử click option UI nếu menu NPC Kanata đang mở trên màn hình
+            var screen = e.screen();
+            if (screen != null && screen.options() != null && !screen.options().isEmpty()) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
+                            e.choose(screen.revision(), i, "");
+                            Thread.sleep(300);
+                            break;
+                        }
+                    }
+                }
+                screen = e.screen();
+                if (screen != null && screen.options() != null && !screen.options().isEmpty()) {
+                    opts = screen.options();
+                    String targetLevelStr = String.valueOf(level / 10 * 10 + 5);
+                    for (int i = 0; i < opts.size(); i++) {
+                        String lbl = opts.get(i).label();
+                        if (lbl != null && (lbl.contains(targetLevelStr) || lbl.contains(String.valueOf(level / 10) + "x"))) {
+                            e.choose(screen.revision(), i, "");
+                            caveDoorOpenedTime = System.currentTimeMillis();
+                            activeCaveOption = caveOpt;
+                            e.notice("[HANG ĐỘNG] Trưởng nhóm đã click mở cửa hang động (Cấp " + level + ", mục " + caveOpt + ").");
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 2. Gửi packet trực tiếp tương tác NPC Kanata
             e.submit(() -> {
                 e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
             }).get(3, TimeUnit.SECONDS);
@@ -817,6 +984,37 @@ public final class CaveRuntime {
             int level = cur != null ? cur.level() : 40;
             int caveOpt = activeCaveOption > 0 ? activeCaveOption : getCaveOptionIndexForLevel(level);
 
+            // 1. Thử click option UI nếu menu NPC Kanata đang mở trên màn hình
+            var screen = e.screen();
+            if (screen != null && screen.options() != null && !screen.options().isEmpty()) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
+                            e.choose(screen.revision(), i, "");
+                            Thread.sleep(300);
+                            break;
+                        }
+                    }
+                }
+                screen = e.screen();
+                if (screen != null && screen.options() != null && !screen.options().isEmpty()) {
+                    opts = screen.options();
+                    String targetLevelStr = String.valueOf(level / 10 * 10 + 5);
+                    for (int i = 0; i < opts.size(); i++) {
+                        String lbl = opts.get(i).label();
+                        if (lbl != null && (lbl.contains(targetLevelStr) || lbl.contains(String.valueOf(level / 10) + "x"))) {
+                            e.choose(screen.revision(), i, "");
+                            Thread.sleep(300);
+                            return;
+                        }
+                    }
+                }
+            }
+
+            // 2. Gửi packet trực tiếp tương tác NPC Kanata
             e.submit(() -> {
                 e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
             }).get(3, TimeUnit.SECONDS);
@@ -860,7 +1058,7 @@ public final class CaveRuntime {
                     for (int i = 0; i < opts.size(); i++) {
                         String txt = opts.get(i).label();
                         if (txt != null) {
-                            String lower = txt.toLowerCase();
+                            String lower = txt.toLowerCase(Locale.ROOT);
                             if (lower.contains("đồng ý") || lower.contains("nhận") || lower.contains("chọn") || lower.contains("ok") || opts.size() == 1) {
                                 final int chosenIdx = i;
                                 e.choose(screen.revision(), chosenIdx, "");
@@ -893,7 +1091,7 @@ public final class CaveRuntime {
         roleGroup.append("Tự động theo NST", null);
         roleGroup.append("Trưởng nhóm (Mở cửa hang)", null);
         roleGroup.append("Thành viên (Vào theo nhóm)", null);
-        roleGroup.setSelectedIndex(isLeader ? 1 : 0, true);
+        roleGroup.setSelectedIndex(roleMode, true);
         form.append(roleGroup);
 
         TextField tfWait = new TextField("Chờ thành viên (giây, tối đa 30s):", String.valueOf(maxWaitSeconds), 5, 2);
@@ -912,13 +1110,13 @@ public final class CaveRuntime {
                     boolean newEnabled = enableGroup.isSelected(0);
                     String newTimes = tfTimes.getString().trim();
                     int roleIdx = roleGroup.getSelectedIndex();
-                    boolean newLeader = roleIdx == 1;
                     int newWait = 30;
                     try { newWait = Integer.parseInt(tfWait.getString().trim()); } catch (Throwable ignored) {}
 
                     this.enabled = newEnabled;
                     this.scheduleTimes = newTimes.isEmpty() ? "12:00,19:00" : newTimes;
-                    this.isLeader = newLeader;
+                    this.roleMode = roleIdx;
+                    this.isLeader = (roleIdx == 1);
                     this.maxWaitSeconds = Math.max(5, Math.min(120, newWait));
                     saveSettings();
                     e.notice("[HANG ĐỘNG] Đã lưu cài đặt Auto Hang động thành công.");
@@ -940,7 +1138,13 @@ public final class CaveRuntime {
             p.load(new ByteArrayInputStream(bytes));
             if (p.containsKey("enabled")) enabled = Boolean.parseBoolean(p.getProperty("enabled"));
             if (p.containsKey("scheduleTimes")) scheduleTimes = p.getProperty("scheduleTimes");
-            if (p.containsKey("isLeader")) isLeader = Boolean.parseBoolean(p.getProperty("isLeader"));
+            if (p.containsKey("roleMode")) {
+                roleMode = Integer.parseInt(p.getProperty("roleMode"));
+                isLeader = (roleMode == 1);
+            } else if (p.containsKey("isLeader")) {
+                isLeader = Boolean.parseBoolean(p.getProperty("isLeader"));
+                roleMode = isLeader ? 1 : 0;
+            }
             if (p.containsKey("maxWaitSeconds")) maxWaitSeconds = Integer.parseInt(p.getProperty("maxWaitSeconds"));
             if (p.containsKey("cavesCompletedToday")) cavesCompletedToday = Integer.parseInt(p.getProperty("cavesCompletedToday"));
             if (p.containsKey("lastDayChecked")) lastDayChecked = Integer.parseInt(p.getProperty("lastDayChecked"));
@@ -952,6 +1156,7 @@ public final class CaveRuntime {
             Properties p = new Properties();
             p.setProperty("enabled", String.valueOf(enabled));
             p.setProperty("scheduleTimes", scheduleTimes != null ? scheduleTimes : "12:00,19:00");
+            p.setProperty("roleMode", String.valueOf(roleMode));
             p.setProperty("isLeader", String.valueOf(isLeader));
             p.setProperty("maxWaitSeconds", String.valueOf(maxWaitSeconds));
             p.setProperty("cavesCompletedToday", String.valueOf(cavesCompletedToday));
