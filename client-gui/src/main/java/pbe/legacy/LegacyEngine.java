@@ -505,6 +505,12 @@ public final class LegacyEngine implements AutoCloseable {
         Screen s=screen;if(s.revision()!=rev)throw new IllegalStateException("Menu đã thay đổi, chọn lại");
         Object previousTask=field(null,"A","a",type("c"));
         if(s.inputOwner()!=null){Object text=field(s.inputOwner(),"ch","a",type("cn"));call(text,"cn","a",void.class,new Class<?>[]{String.class},input);}
+        try {
+            Object menuUi = field(null, "a", "a", type("ci"));
+            if (menuUi != null) {
+                set(menuUi, "ci", "a", int.class, index);
+            }
+        } catch (Throwable ignored) {}
         Object selected=s.options().get(index).handle();
         if(selected instanceof Throwing action){action.run();captureAutoStart(previousTask,-1,null);return;}
         int code=(Integer)field(selected,"bZ","a",int.class);
@@ -512,7 +518,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(code==118||code==119){itemListForm(code==119);return;}
         call(selected,"bZ","a",void.class,new Class<?>[0]);
         captureAutoStart(previousTask,code,selected);
-        if(screen.revision()==rev)rootMenuNow();saveExtras();
+        if(screen.revision()==rev&&code!=88820)rootMenuNow();saveExtras();
     });}
     private static final String[] AUTO_FIELDS={"k","l","m","n","M","K","L","N","O","P","Q","R","J","I","S","F","H","B","C","D","E","G","W","X","A","Y","T","U","V"};
     private static final String[] AUTO_LABELS={"Dùng HP","Dùng MP","Dùng thức ăn","Dùng chiêu hỗ trợ","Nhặt yên","Nhặt HP, MP","Nhặt đá","Luyện đá","Nhặt trang bị","Nhặt VP nhiệm vụ","Nhặt SVC","Remap","Auto mua thức ăn","Tự sát hết MP","Auto reconnect (dùng cài đặt hồ sơ)","Chuyển map hết boss","Săn TATL","Đánh quái thường","Đánh tinh anh","Đánh thủ lĩnh","Né PK","Đánh theo nhóm","Luyện TTTT","Luyện TTTC","Auto cổ lệnh","Auto mua cổ lệnh","Dùng phân thân","Cộng tiềm năng","Cộng kỹ năng"};

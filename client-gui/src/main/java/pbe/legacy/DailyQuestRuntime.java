@@ -676,6 +676,13 @@ public final class DailyQuestRuntime {
         for (int attempt = 1; attempt <= 3; attempt++) {
             if (!ensureAtHarunaAlive()) return false;
 
+            int free = freeBagSlots();
+            if (free <= 0) {
+                e.notice("[NVHN] Cảnh báo: Hành trang đầy (0 ô trống), server có thể từ chối trả thưởng nhiệm vụ!");
+            }
+
+            moveToRikudou();
+
             int oldClientCount = getClientDailyQuestCount();
             Object qBefore = getDailyQuest();
             int oldTarget = -1;
@@ -694,6 +701,8 @@ public final class DailyQuestRuntime {
             long deadline = System.currentTimeMillis() + 4000;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(400); } catch (Throwable ignored) {}
+
+                handleConfirmDialog();
 
                 Object qAfter = getDailyQuest();
                 if (qAfter == null) {
@@ -895,14 +904,17 @@ public final class DailyQuestRuntime {
     public int findDailyQuestMenuIndex() {
         try {
             var screen = e.screen();
-            if (screen != null && "Menu client".equals(screen.title()) && screen.options() != null && !screen.options().isEmpty()) {
+            if (screen != null && screen.options() != null && !screen.options().isEmpty()) {
                 List<LegacyEngine.Option> opts = screen.options();
-                for (int i = 0; i < opts.size(); i++) {
-                    String text = opts.get(i).label();
-                    if (text == null) continue;
-                    String lower = text.toLowerCase();
-                    if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày")) {
-                        return i;
+                boolean isClientRoot = opts.stream().anyMatch(o -> o.label() != null && o.label().startsWith("Tàn sát"));
+                if (!isClientRoot) {
+                    for (int i = 0; i < opts.size(); i++) {
+                        String text = opts.get(i).label();
+                        if (text == null) continue;
+                        String lower = text.toLowerCase();
+                        if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày")) {
+                            return i;
+                        }
                     }
                 }
             }
@@ -912,20 +924,89 @@ public final class DailyQuestRuntime {
 
     public int freeBagSlots() {
         try {
-            if (e.gear() != null) {
-                CompletableFuture<Integer> future = new CompletableFuture<>();
-                e.submit(() -> {
+            CompletableFuture<Integer> future = new CompletableFuture<>();
+            e.submit(() -> {
+                try {
+                    Object free = e.call(null, "A", "a", int.class, new Class<?>[0]);
+                    if (free instanceof Integer count) {
+                        future.complete(count);
+                        return;
+                    }
+                } catch (Throwable ignored) {}
+                if (e.gear() != null) {
                     try {
                         Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
                         future.complete(e.gear().free(me));
-                    } catch (Throwable t) {
-                        future.complete(30);
+                        return;
+                    } catch (Throwable ignored) {}
+                }
+                future.complete(30);
+            });
+            return future.get(2, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+            return 30;
+        }
+    }
+
+    public boolean moveToRikudou() {
+        try {
+            CompletableFuture<Boolean> future = new CompletableFuture<>();
+            e.submit(() -> {
+                try {
+                    Object npc = e.call(null, "bP", "b", e.type("cE"), new Class<?>[]{int.class}, 25);
+                    if (npc == null) {
+                        future.complete(false);
+                        return;
                     }
-                });
-                return future.get(2, TimeUnit.SECONDS);
+                    int nx = (Integer) e.field(npc, "aL", "a", int.class);
+                    int ny = (Integer) e.field(npc, "aL", "b", int.class);
+                    Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+                    if (me != null) {
+                        int px = (Integer) e.field(me, "aL", "a", int.class);
+                        int py = (Integer) e.field(me, "aL", "b", int.class);
+                        if (Math.abs(px - nx) > 30 || Math.abs(py - ny) > 30) {
+                            Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                            if (service != null) {
+                                try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                            }
+                            try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                            e.set(me, "aL", "a", int.class, nx);
+                            e.set(me, "aL", "b", int.class, ny);
+                        }
+                        try { e.set(me, "aL", "a", e.type("cE"), npc); } catch (Throwable ignored) {}
+                        future.complete(true);
+                        return;
+                    }
+                    future.complete(false);
+                } catch (Throwable t) {
+                    future.complete(false);
+                }
+            });
+            boolean res = future.get(3, TimeUnit.SECONDS);
+            Thread.sleep(300);
+            return res;
+        } catch (Throwable ignored) {
+            return false;
+        }
+    }
+
+    public boolean handleConfirmDialog() {
+        try {
+            var s = e.screen();
+            if (s != null && s.options() != null && !s.options().isEmpty()) {
+                for (int i = 0; i < s.options().size(); i++) {
+                    String lbl = s.options().get(i).label();
+                    if (lbl != null) {
+                        String l = lbl.toLowerCase().trim();
+                        if (l.equals("có") || l.equals("đồng ý") || l.equals("ok") || l.equals("xác nhận") || l.equals("hoàn thành")) {
+                            e.choose(s.revision(), i, "");
+                            return true;
+                        }
+                    }
+                }
             }
         } catch (Throwable ignored) {}
-        return 30;
+        return false;
     }
 
     private boolean isMatchingSubOption(String label, String subOptionName) {
@@ -944,10 +1025,11 @@ public final class DailyQuestRuntime {
 
     /**
      * Tương tác với NPC Rikudou tại Haruna:
-     * 1. Bấm vào Rikudou -> hiện ra các option (Tải Avatar Musik, NV mỗi ngày, ...)
-     * 2. Chọn vào option 'NV mỗi ngày' (hoặc 'mỗi ngày' / 'hằng ngày')
-     * 3. Hiện ra submenu: Nhận, Hủy, Hoàn thành, Đi làm nhiệm vụ
-     * 4. Chọn đúng option con cần thiết ('nhận' / 'hoàn thành' / 'đi làm')
+     * 1. Di chuyển sát NPC Rikudou và cập nhật vị trí lên server
+     * 2. Bấm vào Rikudou -> hiện ra các option (Tải Avatar Musik, NV mỗi ngày, ...)
+     * 3. Chọn vào option 'NV mỗi ngày' (hoặc 'mỗi ngày' / 'hằng ngày')
+     * 4. Hiện ra submenu: Nhận, Hủy, Hoàn thành, Đi làm nhiệm vụ
+     * 5. Chọn đúng option con cần thiết ('nhận' / 'hoàn thành' / 'đi làm')
      */
     public boolean chooseRikudouSubOption(String subOptionName) {
         try {
@@ -956,7 +1038,11 @@ public final class DailyQuestRuntime {
             int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
                     : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
 
-            // 1. Kiểm tra xem trên màn hình đã có sẵn submenu hay menu client chưa
+            // 1. Di chuyển sát đến NPC Rikudou trước khi mở menu hoặc gửi packet
+            moveToRikudou();
+            handleConfirmDialog();
+
+            // 2. Kiểm tra xem trên màn hình đã có sẵn submenu hay menu client chưa
             var currentScreen = e.screen();
             boolean clickedSubOption = false;
 
@@ -1045,9 +1131,8 @@ public final class DailyQuestRuntime {
                 }).get(3, TimeUnit.SECONDS);
             } catch (Throwable ignored) {}
 
-            // Đóng menu NPC còn sót lại trên màn hình để tránh kẹt trạng thái hội thoại
             Thread.sleep(300);
-            try { e.rootMenu(); } catch (Throwable ignored) {}
+            handleConfirmDialog();
 
             return true;
         } catch (Throwable t) {
@@ -1057,14 +1142,17 @@ public final class DailyQuestRuntime {
     }
 
     public void talkNpcReceiveQuest() {
+        moveToRikudou();
         chooseRikudouSubOption("nhận");
     }
 
     public void talkNpcGoQuestMap() {
+        moveToRikudou();
         chooseRikudouSubOption("đi làm");
     }
 
     public void talkNpcCompleteQuest() {
+        moveToRikudou();
         chooseRikudouSubOption("hoàn thành");
     }
 
