@@ -33,6 +33,7 @@ public final class DailyQuestRuntime {
     private volatile int questZone = 18;
     private volatile int customHomeVillage = 0; // 0 = auto-detect nearest village
     private volatile boolean running = false;
+    private volatile boolean inProgress = false;
     private volatile String currentStep = "Chưa chạy";
     private volatile int questsCompletedToday = 0;
     private volatile int lastDayChecked = -1;
@@ -79,10 +80,28 @@ public final class DailyQuestRuntime {
     }
 
     public boolean isRunning() { return running; }
+    public boolean isInProgress() { return inProgress; }
     public String currentStep() { return currentStep; }
     public int questsCompletedToday() { return questsCompletedToday; }
     public int savedFarmMap() { return savedFarmMap; }
     public int savedFarmZone() { return savedFarmZone; }
+    public String savedFarmCommand() { return savedFarmCommand; }
+    public int savedHomeMap() { return savedHomeMap; }
+
+    public boolean shouldResumeOnReconnect() {
+        return enabled && inProgress && questsCompletedToday < 20;
+    }
+
+    public synchronized void resumeAfterReconnect() {
+        if (!enabled || running || e.isClosed() || !e.ready()) return;
+        if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
+            inProgress = false;
+            saveSettings();
+            return;
+        }
+        e.notice(String.format("[NVHN] Đăng nhập lại thành công -> Tiếp tục làm nhiệm vụ hằng ngày (%d/20)!", questsCompletedToday));
+        start();
+    }
 
     public synchronized void start() {
         if (running) {
@@ -99,20 +118,25 @@ public final class DailyQuestRuntime {
             if (lastDayChecked != currentDay) {
                 lastDayChecked = currentDay;
                 questsCompletedToday = 0;
+                inProgress = false;
                 triggeredToday.clear();
                 saveSettings();
             }
         } catch (Throwable ignored) {}
         running = true;
+        inProgress = true;
+        saveSettings();
         currentStep = "Khởi động tiến trình";
         executionThread = new Thread(this::runSequence, "pbe-daily-quest-" + System.currentTimeMillis());
         executionThread.setDaemon(true);
         executionThread.start();
     }
 
-    public synchronized void stop() {
-        if (!running) return;
+    public synchronized void stopByUser() {
+        if (!running && !inProgress) return;
         running = false;
+        inProgress = false;
+        saveSettings();
         currentStep = "Đã dừng bởi người dùng";
         if (executionThread != null) {
             executionThread.interrupt();
@@ -124,6 +148,18 @@ public final class DailyQuestRuntime {
         e.notice("[NVHN] Đã dừng tiến trình làm nhiệm vụ hằng ngày.");
     }
 
+    public synchronized void stop() {
+        if (!running) return;
+        running = false;
+        if (executionThread != null) {
+            executionThread.interrupt();
+            executionThread = null;
+        }
+        try {
+            e.command("p");
+        } catch (Throwable ignored) {}
+    }
+
     public void checkSchedule() {
         if (!enabled || running || e.isClosed() || !e.ready()) return;
         try {
@@ -132,14 +168,45 @@ public final class DailyQuestRuntime {
             if (lastDayChecked != currentDay) {
                 lastDayChecked = currentDay;
                 questsCompletedToday = 0;
+                inProgress = false;
                 triggeredToday.clear();
                 saveSettings();
             }
-            String currentTimeStr = String.format("%02d:%02d", now.getHour(), now.getMinute());
+
+            if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
+                if (inProgress) {
+                    inProgress = false;
+                    saveSettings();
+                }
+                return;
+            }
+
+            // Trường hợp 1: Tiến trình đang dở dang (inProgress = true) -> Tiếp tục luôn
+            if (inProgress) {
+                e.notice(String.format("[NVHN] Tiếp tục tiến trình dở dang (%d/20 nhiệm vụ)...", questsCompletedToday));
+                start();
+                return;
+            }
+
+            // Trường hợp 2: Đang không làm nhưng đã đến hoặc đã qua giờ cài đặt làm NVHN
+            int currentMinutes = now.getHour() * 60 + now.getMinute();
             List<String> list = parseTimeList(scheduleTimes);
-            if (list.contains(currentTimeStr) && !triggeredToday.contains(currentTimeStr)) {
-                triggeredToday.add(currentTimeStr);
-                e.notice("[NVHN] Đã đến giờ cài đặt (" + currentTimeStr + ") -> Tự động bắt đầu làm nhiệm vụ hằng ngày!");
+            boolean timeReachedOrPassed = false;
+            String matchedTime = "";
+            for (String t : list) {
+                String[] parts = t.split(":");
+                int h = Integer.parseInt(parts[0]), m = Integer.parseInt(parts[1]);
+                int scheduledMinutes = h * 60 + m;
+                if (currentMinutes >= scheduledMinutes) {
+                    timeReachedOrPassed = true;
+                    matchedTime = t;
+                    break;
+                }
+            }
+
+            if (timeReachedOrPassed) {
+                e.notice(String.format("[NVHN] Đã đến/qua giờ cài đặt (%s) và hôm nay chưa xong 20 NV (hiện tại: %d/20) -> Bắt đầu làm nhiệm vụ!",
+                        matchedTime, questsCompletedToday));
                 start();
             }
         } catch (Throwable ignored) {}
@@ -190,25 +257,30 @@ public final class DailyQuestRuntime {
                 running = false;
                 return;
             }
-            int resumeMap = e.resumeMapId();
-            int resumeZone = e.resumeZone();
-            if (resumeMap >= 0 && resumeMap != 27) {
-                savedFarmMap = resumeMap;
-                savedFarmZone = resumeZone >= 0 ? resumeZone : (cur != null ? cur.zone() : 0);
-            } else if (cur != null && cur.mapId() != 27) {
-                savedFarmMap = cur.mapId();
-                savedFarmZone = cur.zone();
-            } else {
-                if (savedFarmMap < 0) savedFarmMap = (cur != null ? cur.mapId() : 27);
-                if (savedFarmZone < 0) savedFarmZone = (cur != null ? cur.zone() : 0);
-            }
-            savedFarmCommand = e.autoTaskCommand();
-            if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
+            if (!inProgress || savedFarmMap < 0) {
+                int resumeMap = e.resumeMapId();
+                int resumeZone = e.resumeZone();
+                if (resumeMap >= 0 && resumeMap != 27) {
+                    savedFarmMap = resumeMap;
+                    savedFarmZone = resumeZone >= 0 ? resumeZone : (cur != null ? cur.zone() : 0);
+                } else if (cur != null && cur.mapId() != 27) {
+                    savedFarmMap = cur.mapId();
+                    savedFarmZone = cur.zone();
+                } else {
+                    if (savedFarmMap < 0) savedFarmMap = (cur != null ? cur.mapId() : 27);
+                    if (savedFarmZone < 0) savedFarmZone = (cur != null ? cur.zone() : 0);
+                }
+                String cmd = e.autoTaskCommand();
+                if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
+                if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
 
-            if (customHomeVillage > 0) {
-                savedHomeMap = customHomeVillage;
-            } else {
-                savedHomeMap = findNearestVillage(savedFarmMap);
+                if (customHomeVillage > 0) {
+                    savedHomeMap = customHomeVillage;
+                } else if (savedHomeMap <= 0) {
+                    savedHomeMap = findNearestVillage(savedFarmMap);
+                }
+                inProgress = true;
+                saveSettings();
             }
 
             e.notice(String.format("[NVHN] Bắt đầu chuỗi NVHN. Map treo: %d, Khu: %d, Lệnh: '%s', Làng LTD gốc: %d.",
@@ -336,23 +408,80 @@ public final class DailyQuestRuntime {
                         }
                     }
 
-                    // Nếu trong quá trình ts rương <= 5 ô trống thì về Kojin (map 10) làm việc của Menu 17
+                    // Nếu trong quá trình ts hành trang <= 5 ô trống thì về Kojin (map 10) chuyển Khu 20 đập đồ / bán đồ
                     int free = freeBagSlots();
                     if (free <= 5) {
-                        e.notice(String.format("[NVHN] Rương còn %d ô trống (<= 5) -> Tạm dừng tàn sát, về Kojin (map 10) làm việc Menu 17...", free));
+                        e.notice(String.format("[NVHN] Hành trang còn %d ô trống (<= 5) -> Tắt auto 'p', về Làng Kojin (map 10) chuyển Khu 20 để đập đồ / bán đồ...", free));
                         e.legacyCommand("p");
                         Thread.sleep(400);
 
+                        currentStep = "Về Làng Kojin chuyển Khu 20 dọn túi";
                         if (travelToMapWithRevive(10)) {
-                            e.notice("[NVHN] Đã đến Kojin -> Chờ hoàn tất bảo trì / đập đồ Menu 17...");
-                            long gearWaitDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
-                            while (running && !e.isClosed() && System.currentTimeMillis() < gearWaitDeadline) {
-                                Thread.sleep(1000);
-                                if ((e.gear() == null || !e.gear().isPausingAuto()) && freeBagSlots() > 5) {
+                            // Chuyển sang Khu 20 tại Làng Kojin (retry 3 lần, mỗi lần 6s)
+                            boolean switchedK20 = false;
+                            for (int attempt = 1; attempt <= 3; attempt++) {
+                                try {
+                                    e.legacyCommand("k20");
+                                } catch (Throwable ignored) {}
+
+                                long kDeadline = System.currentTimeMillis() + 6000;
+                                while (System.currentTimeMillis() < kDeadline) {
+                                    Thread.sleep(500);
+                                    var zCur = e.liveStats();
+                                    if (zCur != null && zCur.mapId() == 10 && zCur.zone() == 20) {
+                                        switchedK20 = true;
+                                        break;
+                                    }
+                                }
+                                if (switchedK20) {
+                                    e.notice("[NVHN] Đã vào Làng Kojin Khu 20 thành công!");
+                                    break;
+                                } else {
+                                    if (attempt < 3) {
+                                        e.notice(String.format("[NVHN] Chưa chuyển được Khu 20 tại Kojin (lần %d/3). Thử lại sau 6s...", attempt));
+                                    } else {
+                                        e.notice("[NVHN] Đã thử 3 lần chưa vào được Khu 20 tại Kojin.");
+                                    }
+                                }
+                            }
+
+                            // Chờ GearRuntime xử lý đập đồ nhanh / bán đồ (chỉ chạy khi ở Map 10 Khu 20)
+                            if (switchedK20) {
+                                currentStep = "Xử lý đập đồ / dọn túi tại Kojin Khu 20";
+                                e.notice("[NVHN] Đang xử lý đập đồ nhanh / bán đồ tại Kojin Khu 20...");
+                                long gearWaitDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
+                                while (running && !e.isClosed() && System.currentTimeMillis() < gearWaitDeadline) {
+                                    Thread.sleep(1000);
+                                    if ((e.gear() == null || !e.gear().isPausingAuto()) && freeBagSlots() > 5) {
+                                        break;
+                                    }
+                                }
+                            }
+
+                            // Sau khi xong việc: Tự sát (die) để lập tức hồi sinh về Trường Haruna
+                            currentStep = "Tự sát về Haruna sau khi xử lý đồ";
+                            e.notice("[NVHN] Đã xong việc tại Kojin -> Tự sát (die) để hồi sinh về Trường Haruna tiếp tục nhiệm vụ...");
+                            e.legacyCommand("die");
+                            Thread.sleep(800);
+                            e.reviveIfDead();
+                            Thread.sleep(600);
+
+                            var curAfterDie = e.liveStats();
+                            if (curAfterDie == null || curAfterDie.mapId() != 27) {
+                                travelToHarunaWithRevive();
+                            }
+
+                            // Kiểm tra nếu quái nhiệm vụ đã đủ thì dừng để trả NV
+                            Object checkQ = getDailyQuest();
+                            if (checkQ != null) {
+                                int cCount = (Integer) e.field(checkQ, "bm", "b", int.class);
+                                if (cCount >= qTarget) {
+                                    e.notice(String.format("[NVHN] Quái nhiệm vụ đã đủ %d/%d! Tiếp tục trả nhiệm vụ.", cCount, qTarget));
                                     break;
                                 }
                             }
-                            e.notice("[NVHN] Đã xử lý xong đồ tại Kojin. Quay lại map nhiệm vụ " + qMap + "...");
+
+                            e.notice("[NVHN] Quay lại map nhiệm vụ " + qMap + "...");
                             travelToMapWithRevive(qMap);
                             e.legacyCommand("k" + targetZone);
                             Thread.sleep(500);
@@ -410,7 +539,9 @@ public final class DailyQuestRuntime {
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tiến trình: " + t.getMessage());
         } finally {
-            returnToOriginalFarm();
+            if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
+                returnToOriginalFarm();
+            }
             running = false;
         }
     }
@@ -468,6 +599,8 @@ public final class DailyQuestRuntime {
     public void returnToOriginalFarm() {
         if (farmRestored) return;
         farmRestored = true;
+        inProgress = false;
+        saveSettings();
         try {
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
 
@@ -688,11 +821,17 @@ public final class DailyQuestRuntime {
                 }
             }
 
-            // Gửi thêm gói bP.a (Packet 29) để đảm bảo đồng bộ phía client bytecode & server
-            final int fMenuIdx = menuIdx;
-            e.submit(() -> {
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, fMenuIdx, optCode);
-            }).get(3, TimeUnit.SECONDS);
+            // Nếu chưa bấm được qua menu UI thì gửi gói bP.a (Packet 29) trực tiếp làm fallback
+            if (!clickedSubOption) {
+                final int fMenuIdx = menuIdx;
+                e.submit(() -> {
+                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, fMenuIdx, optCode);
+                }).get(3, TimeUnit.SECONDS);
+            }
+
+            // Đóng menu NPC còn sót lại trên màn hình để tránh kẹt trạng thái hội thoại
+            Thread.sleep(300);
+            try { e.rootMenu(); } catch (Throwable ignored) {}
 
             return true;
         } catch (Throwable t) {
@@ -832,6 +971,11 @@ public final class DailyQuestRuntime {
             p.setProperty("customHomeVillage", String.valueOf(customHomeVillage));
             p.setProperty("questsCompletedToday", String.valueOf(questsCompletedToday));
             p.setProperty("lastDayChecked", String.valueOf(lastDayChecked));
+            p.setProperty("inProgress", String.valueOf(inProgress));
+            p.setProperty("savedFarmMap", String.valueOf(savedFarmMap));
+            p.setProperty("savedFarmZone", String.valueOf(savedFarmZone));
+            p.setProperty("savedFarmCommand", savedFarmCommand != null ? savedFarmCommand : "ts");
+            p.setProperty("savedHomeMap", String.valueOf(savedHomeMap));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             p.store(out, "Daily Quest Settings");
             e.record("DailyQuestSettings", out.toByteArray());
@@ -850,6 +994,11 @@ public final class DailyQuestRuntime {
             if (p.containsKey("customHomeVillage")) customHomeVillage = Integer.parseInt(p.getProperty("customHomeVillage"));
             if (p.containsKey("questsCompletedToday")) questsCompletedToday = Integer.parseInt(p.getProperty("questsCompletedToday"));
             if (p.containsKey("lastDayChecked")) lastDayChecked = Integer.parseInt(p.getProperty("lastDayChecked"));
+            if (p.containsKey("inProgress")) inProgress = Boolean.parseBoolean(p.getProperty("inProgress"));
+            if (p.containsKey("savedFarmMap")) savedFarmMap = Integer.parseInt(p.getProperty("savedFarmMap"));
+            if (p.containsKey("savedFarmZone")) savedFarmZone = Integer.parseInt(p.getProperty("savedFarmZone"));
+            if (p.containsKey("savedFarmCommand")) savedFarmCommand = p.getProperty("savedFarmCommand");
+            if (p.containsKey("savedHomeMap")) savedHomeMap = Integer.parseInt(p.getProperty("savedHomeMap"));
         } catch (Throwable ignored) {}
     }
 }

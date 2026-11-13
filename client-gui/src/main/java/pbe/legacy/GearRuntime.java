@@ -1882,6 +1882,10 @@ public final class GearRuntime {
         int map=(Short)get(null,"cG","a",short.class);
         int zone=-1;
         try{zone=(Byte)get(null,"cG","b",byte.class);}catch(Exception ignored){}
+        if(e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress())){
+            if(map!=10||zone!=20)return false;
+        }
+        if(e.cave()!=null&&e.cave().isRunning())return false;
         if(currentMapTracker!=map){
             currentMapTracker=map;
             mapArrivalTime=System.currentTimeMillis();
@@ -1911,7 +1915,10 @@ public final class GearRuntime {
                 chooseBait(me);
             }
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
-            if(!remappingThroughTown&&baitItem!=null&&number(baitItem,"aS","f")>0){openSplit(me);return true;}
+            if(!remappingThroughTown&&baitItem!=null&&number(baitItem,"aS","f")>0){
+                if(map==10&&zone!=20)return false;
+                openSplit(me);return true;
+            }
         }
         boolean atKenshinto=atKenshintoVillage();
         boolean hasSell=hasSellableTrash(me);
@@ -1971,6 +1978,7 @@ public final class GearRuntime {
             }
             // 4. Bán đồ rác tại làng Kenshinto
             if(lootGearEnabled&&!remappingThroughTown&&atKenshinto&&!returningToVillage&&!returningToFarm){
+                if(map==10&&zone!=20)return false;
                 for(Object item:items(me,"a")){
                     if(item==null||isBaitItem(me,item))continue;
                     Verdict decision=classify(item);

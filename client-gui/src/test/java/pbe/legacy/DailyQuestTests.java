@@ -24,6 +24,8 @@ public final class DailyQuestTests {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
             testRikuNpcIdAndExhaustion(tempDir);
+            testReconnectAndResumePersistence(tempDir);
+            testPastScheduleTimeAutoStart(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -187,6 +189,109 @@ public final class DailyQuestTests {
 
             e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");
             check(dq.isDailyQuestsExhausted(), "Detects exhausted message");
+        }
+    }
+
+    private static void testReconnectAndResumePersistence(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        // 1. Giả lập một phiên đang chạy NVHN và lưu trạng thái vào RMS
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            e.command("nvhn on").get(5, TimeUnit.SECONDS);
+
+            // Giả lập trạng thái đã lưu khi đang chạy NVHN tại bãi treo 67 khu 18
+            var inProgField = DailyQuestRuntime.class.getDeclaredField("inProgress");
+            inProgField.setAccessible(true);
+            inProgField.setBoolean(dq, true);
+
+            var sMapField = DailyQuestRuntime.class.getDeclaredField("savedFarmMap");
+            sMapField.setAccessible(true);
+            sMapField.setInt(dq, 67);
+
+            var sZoneField = DailyQuestRuntime.class.getDeclaredField("savedFarmZone");
+            sZoneField.setAccessible(true);
+            sZoneField.setInt(dq, 18);
+
+            var sCmdField = DailyQuestRuntime.class.getDeclaredField("savedFarmCommand");
+            sCmdField.setAccessible(true);
+            sCmdField.set(dq, "ts");
+
+            var sHomeField = DailyQuestRuntime.class.getDeclaredField("savedHomeMap");
+            sHomeField.setAccessible(true);
+            sHomeField.setInt(dq, 72);
+
+            dq.saveSettings();
+
+            check(dq.isInProgress(), "inProgress is true");
+            check(dq.savedFarmMap() == 67, "savedFarmMap is 67");
+            check(dq.savedFarmZone() == 18, "savedFarmZone is 18");
+            check("ts".equals(dq.savedFarmCommand()), "savedFarmCommand is ts");
+            check(dq.savedHomeMap() == 72, "savedHomeMap is 72");
+
+            // Kiểm tra LegacyEngine được bảo vệ không ghi đè lệnh auto và tọa độ bãi treo
+            check(e.resumeMapId() == 67, "LegacyEngine.resumeMapId returns savedFarmMap 67");
+            check(e.resumeZone() == 18, "LegacyEngine.resumeZone returns savedFarmZone 18");
+            check("ts".equals(e.resumeTaskCommand()), "LegacyEngine.resumeTaskCommand returns savedFarmCommand ts");
+            check(e.autoTaskRunning(), "autoTaskRunning is true when inProgress");
+        }
+
+        // 2. Mở lại engine mới (giả lập reconnect sau khi bị ngắt kết nối)
+        try (LegacyEngine e2 = new LegacyEngine(root, packets::add, notices::add)) {
+            e2.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq2 = e2.dailyQuest();
+
+            check(dq2.isInProgress(), "inProgress restored from settings");
+            check(dq2.shouldResumeOnReconnect(), "shouldResumeOnReconnect restored");
+            check(dq2.savedFarmMap() == 67, "savedFarmMap 67 restored");
+            check(dq2.savedFarmZone() == 18, "savedFarmZone 18 restored");
+            check("ts".equals(dq2.savedFarmCommand()), "savedFarmCommand ts restored");
+            check(dq2.savedHomeMap() == 72, "savedHomeMap 72 restored");
+
+            check(e2.resumeMapId() == 67, "e2.resumeMapId is protected as 67");
+            check(e2.resumeZone() == 18, "e2.resumeZone is protected as 18");
+            check("ts".equals(e2.resumeTaskCommand()), "e2.resumeTaskCommand is protected as ts");
+
+            // Ngắt engine / đóng socket (stop) -> inProgress vẫn phải giữ nguyên true để phục vụ reconnect
+            dq2.stop();
+            check(dq2.isInProgress(), "stop() preserves inProgress for reconnect");
+            check(dq2.shouldResumeOnReconnect(), "shouldResumeOnReconnect remains true after stop()");
+
+            // Dừng NVHN bằng lệnh người dùng (stopByUser) -> inProgress mới reset về false
+            dq2.stopByUser();
+            check(!dq2.isInProgress(), "stopByUser() resets inProgress");
+            check(!dq2.shouldResumeOnReconnect(), "shouldResumeOnReconnect false after stopByUser()");
+        }
+    }
+
+    private static void testPastScheduleTimeAutoStart(Path root) throws Exception {
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            dq.setEnabled(true);
+            dq.setScheduleTimes("00:01"); // Giờ sớm trong ngày (chắc chắn đã qua)
+
+            var qCountField = DailyQuestRuntime.class.getDeclaredField("questsCompletedToday");
+            qCountField.setAccessible(true);
+            qCountField.setInt(dq, 10); // Chưa xong 20 NV
+
+            // checkSchedule phát hiện đã qua giờ cài đặt và chưa đủ 20 NV -> tự kích hoạt
+            dq.checkSchedule();
+            check(dq.isInProgress(), "inProgress becomes true when past schedule time and quests < 20");
+            check(dq.isRunning(), "isRunning becomes true when past schedule time and quests < 20");
+
+            dq.stopByUser();
+            check(!dq.isInProgress(), "inProgress false after stopByUser");
+
+            // Khi đã đủ 20/20 NV -> checkSchedule không kích hoạt nữa
+            qCountField.setInt(dq, 20);
+            dq.checkSchedule();
+            check(!dq.isInProgress(), "Does not start when already completed 20 quests");
+            check(!dq.isRunning(), "Does not run when already completed 20 quests");
         }
     }
 }

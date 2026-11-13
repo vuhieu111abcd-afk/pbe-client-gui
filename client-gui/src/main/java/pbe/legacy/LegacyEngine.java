@@ -280,6 +280,10 @@ public final class LegacyEngine implements AutoCloseable {
     public String autoTaskCommand(){
         // Native PK temporarily owns A.a; the farming task is still stored in s.b.
         try {
+            if(dailyQuest!=null&&dailyQuest.isInProgress()){
+                String cmd=dailyQuest.savedFarmCommand();
+                if(cmd!=null&&!cmd.isEmpty()){resumeTaskCommand=cmd;return cmd;}
+            }
             Object task=farmingTask();
             if(task!=null) {
                 if(resumeTaskCommand.isEmpty()) {
@@ -304,7 +308,13 @@ public final class LegacyEngine implements AutoCloseable {
         } catch(Exception ignored) { /* Keep the previously captured command during login/teardown. */ }
         return resumeTaskCommand;
     }
-    public String resumeTaskCommand(){return resumeTaskCommand;}
+    public String resumeTaskCommand(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+            String cmd=dailyQuest.savedFarmCommand();
+            if(cmd!=null&&!cmd.isEmpty())return cmd;
+        }
+        return resumeTaskCommand;
+    }
     private Object farmingTask()throws Exception {
         if(!ready||closed)return null;
         Object task=field(null,"A","a",type("c"));
@@ -398,7 +408,7 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
-        if(dailyQuest!=null&&dailyQuest.isRunning())return true;
+        if(dailyQuest!=null&&(dailyQuest.isRunning()||dailyQuest.isInProgress()))return true;
         if(cave!=null&&cave.isRunning())return true;
         if(trade!=null&&trade.isPausingAuto())return true;
         if(gear!=null&&gear.isPausingAuto())return true;
@@ -455,19 +465,25 @@ public final class LegacyEngine implements AutoCloseable {
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
     public int resumeMapId(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmMap()>0){
+            return dailyQuest.savedFarmMap();
+        }
         if((resumeMapId<0||isVillage(resumeMapId))&&gear!=null&&gear.farmMap()>=0&&!isVillage(gear.farmMap())){
             return gear.farmMap();
         }
         return resumeMapId;
     }
     public int resumeZone(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmZone()>=0){
+            return dailyQuest.savedFarmZone();
+        }
         if(resumeZone<0&&gear!=null&&gear.farmZone()>=0){
             return gear.farmZone();
         }
         return resumeZone;
     }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
-    void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}if(dailyQuest!=null)dailyQuest.checkSchedule();if(cave!=null)cave.checkSchedule();}
+    void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}if(dailyQuest!=null){if(dailyQuest.shouldResumeOnReconnect()&&!dailyQuest.isRunning()){dailyQuest.resumeAfterReconnect();}else{dailyQuest.checkSchedule();}}if(cave!=null)cave.checkSchedule();}
     void sendAuto50(Protocol.Packet packet){if(!closed){
         try{if(gear!=null&&!gear.allowPacket(packet))return;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được bảo vệ đồ mồi",ex);}
         if(auto50!=null)auto50.sending(packet);if(gear!=null)gear.sending(packet);outgoing.accept(packet);
@@ -559,7 +575,7 @@ public final class LegacyEngine implements AutoCloseable {
             }
             String sub=parts[1].strip();
             if(sub.equals("start")||sub.equals("run")){if(dailyQuest!=null)dailyQuest.start();return;}
-            if(sub.equals("stop")){if(dailyQuest!=null)dailyQuest.stop();return;}
+            if(sub.equals("stop")){if(dailyQuest!=null)dailyQuest.stopByUser();return;}
             if(sub.equals("on")){if(dailyQuest!=null)dailyQuest.setEnabled(true);return;}
             if(sub.equals("off")){if(dailyQuest!=null)dailyQuest.setEnabled(false);return;}
             if(sub.startsWith("time ")){if(dailyQuest!=null)dailyQuest.setScheduleTimes(sub.substring(5).strip());return;}
@@ -623,6 +639,7 @@ public final class LegacyEngine implements AutoCloseable {
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
+        if(dailyQuest!=null&&dailyQuest.isInProgress())return;
         Object current=field(null,"A","a",type("c"));
         if(current!=null&&current!=previousTask){
             String command=menuAutoCommand(menuCode,selected);
@@ -643,6 +660,7 @@ public final class LegacyEngine implements AutoCloseable {
         return null;
     }
     private void captureAutoLocation(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress())return;
         if(auto50Running()||resumeAuto50){
             resumeMapId=-1;resumeZone=-1;
             return;
@@ -762,7 +780,7 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
-        if(resumeAuto50||!resumeTaskCommand.isEmpty())resumeAutomation();
+        if(resumeAuto50||!resumeTaskCommand.isEmpty()||(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()))resumeAutomation();
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }
     private void resumeAutomation(){
@@ -771,6 +789,11 @@ public final class LegacyEngine implements AutoCloseable {
         if(gear!=null)gear.resetKojinBlocked();
         Thread thread=new Thread(group,()->{
             try{
+                if(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()){
+                    dailyQuest.resumeAfterReconnect();
+                    resumeComplete=true;
+                    return;
+                }
                 if(resumeAuto50){
                     reviveIfDead();
                     if(gear!=null&&gear.isPausingAuto()){
