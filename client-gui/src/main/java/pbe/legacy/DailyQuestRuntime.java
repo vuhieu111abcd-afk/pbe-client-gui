@@ -80,6 +80,7 @@ public final class DailyQuestRuntime {
     }
 
     public boolean isRunning() { return running; }
+    public boolean running() { return running; }
     public boolean isInProgress() { return inProgress; }
     public String currentStep() { return currentStep; }
     public int questsCompletedToday() { return questsCompletedToday; }
@@ -210,6 +211,34 @@ public final class DailyQuestRuntime {
                 start();
             }
         } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Kiểm tra xem Nhiệm vụ hằng ngày có đang chạy, đang dở dang hoặc đã đến/qua giờ chạy mà chưa xong 20 NV:
+     * - enabled = true
+     * - Chưa hoàn thành 20 NV hôm nay (< 20 và !isDailyQuestsExhausted)
+     * - Đang chạy (running), hoặc dở dang (inProgress), hoặc thời gian hiện tại đã đến / qua giờ hẹn (scheduleTimes)
+     */
+    public boolean shouldYieldToDailyQuest() {
+        if (!enabled) return false;
+        syncQuestCount();
+        if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) return false;
+        if (running || inProgress) return true;
+
+        try {
+            var now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+            int currentMinutes = now.getHour() * 60 + now.getMinute();
+            List<String> list = parseTimeList(scheduleTimes);
+            for (String t : list) {
+                String[] parts = t.split(":");
+                int h = Integer.parseInt(parts[0]), m = Integer.parseInt(parts[1]);
+                int scheduledMinutes = h * 60 + m;
+                if (currentMinutes >= scheduledMinutes) {
+                    return true;
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
     }
 
     private List<String> parseTimeList(String raw) {
@@ -493,10 +522,17 @@ public final class DailyQuestRuntime {
                                 long gearWaitDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(5);
                                 while (running && !e.isClosed() && System.currentTimeMillis() < gearWaitDeadline) {
                                     Thread.sleep(1000);
-                                    if ((e.gear() == null || !e.gear().isPausingAuto()) && freeBagSlots() > 5) {
+                                    if (e.gear() == null || (!e.gear().isPausingAuto() && !e.gear().isInVillageMaintenance())) {
                                         break;
                                     }
                                 }
+                            }
+
+                            // Sau khi xong việc ở Kojin: Kiểm tra xem NVHN có còn làm tiếp hay đã dừng/hoàn thành
+                            if (!shouldYieldToDailyQuest()) {
+                                e.notice("[NVHN] Đã xong việc tại Kojin và không còn trong thời gian làm NVHN (hoặc đã xong) -> Trở về map treo ban đầu.");
+                                returnToOriginalFarm();
+                                return;
                             }
 
                             // Sau khi xong việc: Tự sát (die) để lập tức hồi sinh về Trường Haruna

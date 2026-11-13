@@ -27,6 +27,7 @@ public final class DailyQuestTests {
             testReconnectAndResumePersistence(tempDir);
             testPastScheduleTimeAutoStart(tempDir);
             testClientDailyQuestCountSync(tempDir);
+            testYieldToDailyQuest(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -318,6 +319,43 @@ public final class DailyQuestTests {
             qCountField.setAccessible(true);
             qCountField.setInt(dq, 0);
             check(dq.getClientDailyQuestCount() == 0, "Reads n.f = 0");
+        }
+    }
+
+    private static void testYieldToDailyQuest(Path root) throws Exception {
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            // 1. Khi disabled -> shouldYieldToDailyQuest() = false
+            dq.setEnabled(false);
+            check(!dq.shouldYieldToDailyQuest(), "Disabled NVHN does not yield");
+
+            // 2. Khi enabled + inProgress -> shouldYieldToDailyQuest() = true
+            dq.setEnabled(true);
+            var inProgField = DailyQuestRuntime.class.getDeclaredField("inProgress");
+            inProgField.setAccessible(true);
+            inProgField.setBoolean(dq, true);
+            check(dq.shouldYieldToDailyQuest(), "Enabled + inProgress NVHN yields");
+
+            // 3. Khi đã hoàn thành 20 NV -> shouldYieldToDailyQuest() = false
+            var qCountField = DailyQuestRuntime.class.getDeclaredField("questsCompletedToday");
+            qCountField.setAccessible(true);
+            qCountField.setInt(dq, 20);
+            check(!dq.shouldYieldToDailyQuest(), "20/20 completed NVHN does not yield");
+
+            // 4. Reset count và test schedule time passed
+            qCountField.setInt(dq, 0);
+            inProgField.setBoolean(dq, false);
+            dq.setScheduleTimes("00:00"); // 00:00 always passed during day
+            check(dq.shouldYieldToDailyQuest(), "Scheduled time passed yields to NVHN");
+
+            // 5. Schedule time in future (23:59) -> does not yield (assuming not running at 23:59)
+            dq.setScheduleTimes("23:59");
+            var now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Ho_Chi_Minh"));
+            if (now.getHour() < 23) {
+                check(!dq.shouldYieldToDailyQuest(), "Future schedule time does not yield");
+            }
         }
     }
 }

@@ -2310,6 +2310,9 @@ public final class GearRuntime {
                     }
                 }
                 villageEquipRetryCount=0;
+                if(checkYieldToDailyQuest()){
+                    return false;
+                }
                 int targetFarmMap=farmMap;
                 int targetFarmZone=farmZone;
                 if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
@@ -2361,6 +2364,9 @@ public final class GearRuntime {
                 }
             }
             villageEquipRetryCount=0;
+            if(checkYieldToDailyQuest()){
+                return false;
+            }
             int targetFarmMap=farmMap;
             int targetFarmZone=farmZone;
             if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
@@ -2393,6 +2399,24 @@ public final class GearRuntime {
         }
 
         returning=false;
+        return false;
+    }
+    private boolean checkYieldToDailyQuest(){
+        try{
+            DailyQuestRuntime dq=e.dailyQuest();
+            if(dq!=null&&dq.shouldYieldToDailyQuest()){
+                returningToFarm=false;
+                inVillageMaintenance=false;
+                returning=false;
+                cancelReturn();
+                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Phát hiện Nhiệm vụ hằng ngày đang kích hoạt -> Tự sát (die) để hồi sinh về Trường Haruna tiếp tục làm NVHN!");
+                try{e.legacyCommand("die");}catch(Throwable ignored){}
+                if(!dq.running()){
+                    dq.start();
+                }
+                return true;
+            }
+        }catch(Throwable ignored){}
         return false;
     }
     private Object lowestDisposableStone(Object me)throws Exception{
