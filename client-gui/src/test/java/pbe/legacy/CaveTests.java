@@ -96,6 +96,39 @@ public final class CaveTests {
             GearRuntime gear = e.gear();
             check(gear != null, "GearRuntime exists");
             check(!gear.isBusyWithVillage(), "Initially gear not busy with village");
+
+            // Test cave map identification
+            check(CaveRuntime.isCaveMapId(91), "Map 91 is cave 3x");
+            check(CaveRuntime.isCaveMapId(93), "Map 93 is cave 3x");
+            check(CaveRuntime.isCaveMapId(94), "Map 94 is cave 4x");
+            check(CaveRuntime.isCaveMapId(97), "Map 97 is cave 4x");
+            check(CaveRuntime.isCaveMapId(105), "Map 105 is cave 5x");
+            check(CaveRuntime.isCaveMapId(109), "Map 109 is cave 5x");
+            check(CaveRuntime.isCaveMapId(114), "Map 114 is cave 6x");
+            check(CaveRuntime.isCaveMapId(116), "Map 116 is cave 6x");
+            check(CaveRuntime.isCaveMapId(125), "Map 125 is cave 7x");
+            check(CaveRuntime.isCaveMapId(128), "Map 128 is cave 7x");
+            check(CaveRuntime.isCaveMapId(157), "Map 157 is cave 9x");
+            check(CaveRuntime.isCaveMapId(159), "Map 159 is cave 9x");
+            check(!CaveRuntime.isCaveMapId(27), "Map 27 (Haruna) is not cave map");
+            check(!CaveRuntime.isCaveMapId(22), "Map 22 (Làng Tone) is not cave map");
+            check(!CaveRuntime.isCaveMapId(67), "Map 67 is not cave map");
+
+            // Test getMapId and isInCaveMap
+            e.set(null, "cG", "a", short.class, (short) 94);
+            check(cave.getMapId() == 94, "getMapId returns 94");
+            check(cave.isInCaveMap(), "isInCaveMap returns true for map 94");
+            check(!cave.isFinalCaveRoom(), "Map 94 is not final cave room");
+
+            e.set(null, "cG", "a", short.class, (short) 97);
+            check(cave.getMapId() == 97, "getMapId returns 97");
+            check(cave.isInCaveMap(), "isInCaveMap returns true for map 97");
+            check(cave.isFinalCaveRoom(), "Map 97 is final cave room for 4x");
+
+            e.set(null, "cG", "a", short.class, (short) 27);
+            check(cave.getMapId() == 27, "getMapId returns 27");
+            check(!cave.isInCaveMap(), "isInCaveMap returns false for map 27");
+            check(!cave.isFinalCaveRoom(), "Map 27 is not final cave room");
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {

@@ -533,53 +533,67 @@ public final class CaveRuntime {
         e.command("ts");
 
         // 7. Giám sát trận đánh trong hang động
-        // Tự động chuyển phòng qua cG.c, giám sát boss cuối hoặc thời gian còn ~10-15s
+        // Tự động chuyển phòng qua cG.c, tiêu diệt quái/boss.
+        // Hang động NSO có thời hạn tối đa 30 phút. Khi hoàn thành hang hoặc hết giờ,
+        // máy chủ (server) sẽ TỰ ĐỘNG đưa tất cả nhân vật ra lại Trường Haruna (map 27).
+        // TUYỆT ĐỐI KHÔNG tự ý dùng lệnh 'hr' hoặc thoát hang giữa chừng!
         long caveMaxDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(31);
-        long countdownEndApprox = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(29) + TimeUnit.SECONDS.toMillis(45);
-        boolean bossDefeated = false;
+        int harunaConfirmedSeconds = 0;
+        int unknownOutsideSeconds = 0;
+        long lastStatusNotice = System.currentTimeMillis();
 
-        while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
+        while (running && !e.isClosed() && System.currentTimeMillis() < caveMaxDeadline) {
             Thread.sleep(1000);
 
             if (e.isDead()) {
                 e.reviveIfDead();
             }
 
-            // Kiểm tra nếu gần hết giờ (còn tầm 10-15s trước khi hết 30 phút)
-            if (System.currentTimeMillis() >= countdownEndApprox) {
-                e.notice("[HANG ĐỘNG] Sắp hết thời gian đếm ngược (còn ~15s). Tắt tàn sát để chuẩn bị ra ngoài.");
-                e.legacyCommand("p");
-                break;
-            }
+            int curMap = getMapId();
 
-            // Kiểm tra nếu đang ở phòng cuối và đã diệt xong Boss / Thủ lĩnh
-            if (!bossDefeated && isFinalCaveRoom() && isRoomCleared()) {
-                bossDefeated = true;
-                e.notice("[HANG ĐỘNG] Đã tiêu diệt xong Thủ lĩnh / Boss hang động! Tắt tàn sát (p), đứng chờ ra ngoài.");
-                e.legacyCommand("p");
+            if (isCaveMapId(curMap)) {
+                // Đang trong các phòng của hang động -> Tiếp tục đánh, reset các bộ đếm thoát hang
+                harunaConfirmedSeconds = 0;
+                unknownOutsideSeconds = 0;
+
+                // Định kỳ mỗi 3 phút thông báo tiến trình đánh hang để người dùng theo dõi
+                if (System.currentTimeMillis() - lastStatusNotice >= TimeUnit.MINUTES.toMillis(3)) {
+                    lastStatusNotice = System.currentTimeMillis();
+                    long remainingMin = Math.max(0, (caveMaxDeadline - System.currentTimeMillis()) / 60000);
+                    e.notice(String.format("[HANG ĐỘNG] Đang đánh quái trong hang (Map %d, thời gian còn ~%d phút)...",
+                            curMap, remainingMin));
+                }
+            } else if (curMap == 27) {
+                // Đang ở Trường Haruna. Server tự động đưa ra Haruna khi hoàn thành hang hoặc hết giờ.
+                // Phải xác nhận liên tục ít nhất 5 giây để đảm bảo không phải do lag map
+                harunaConfirmedSeconds++;
+                if (harunaConfirmedSeconds >= 5) {
+                    e.notice("[HANG ĐỘNG] Server đã kết thúc hang động và dịch chuyển nhân vật về Trường Haruna!");
+                    break;
+                }
+            } else if (curMap > 0) {
+                // Nhân vật ở một bản đồ khác (ví dụ bị chết văng về làng lưu tọa độ do server đá ra)
+                unknownOutsideSeconds++;
+                if (unknownOutsideSeconds >= 15) {
+                    e.notice(String.format("[HANG ĐỘNG] Nhân vật đã ở ngoài hang (Map %d) liên tục 15s. Kết thúc lượt.", curMap));
+                    break;
+                }
             }
+            // Nếu curMap == -1 (đang chuyển cửa giữa các phòng hang động), bỏ qua không đếm thoát hang
         }
 
-        // Đảm bảo luôn tắt tàn sát trước khi ra ngoài
+        // Tắt tàn sát khi đã ra khỏi hang
         e.legacyCommand("p");
         Thread.sleep(500);
 
-        // 8. Chờ ra ngoài Trường Haruna (map 27)
-        currentStep = "Chờ ra ngoài Haruna nhận thưởng";
-        while (running && !e.isClosed() && isInCaveMap() && System.currentTimeMillis() < caveMaxDeadline) {
-            Thread.sleep(1000);
-        }
-
-        // Khi ra khỏi hang, tắt auto thêm một lần nữa để tránh mở tiếp hoặc đánh quái nhầm
-        e.legacyCommand("p");
-        Thread.sleep(500);
-
-        // Đảm bảo nhân vật đã về lại Haruna (map 27)
-        if (e.liveStats() == null || e.liveStats().mapId() != 27) {
+        // Đảm bảo nhân vật có mặt tại Trường Haruna (map 27) để nhận rương
+        // Nếu đã ở Haruna (curMap == 27), tuyệt đối không gọi travelToHarunaWithRevive() để tránh spam lệnh 'hr'
+        if (getMapId() != 27) {
+            e.notice("[HANG ĐỘNG] Đang di chuyển về Trường Haruna để nhận rương...");
             travelToHarunaWithRevive();
         }
 
-        // 9. Gặp NPC Kanata nhận phần thưởng rương hang động
+        // 8. Gặp NPC Kanata nhận phần thưởng rương hang động
         pendingReturnToFarm = true;
         currentStep = "Gặp NPC Kanata nhận rương hang động";
         e.notice("[HANG ĐỘNG] Đã ra khỏi hang. Đang gặp NPC Kanata để nhận rương hang động...");
@@ -590,7 +604,7 @@ public final class CaveRuntime {
         saveSettings();
         e.notice(String.format("[HANG ĐỘNG] Đã hoàn thành lượt đi hang %d/2 hôm nay!", cavesCompletedToday));
 
-        // 10. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
+        // 9. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
         returnToOriginalFarm();
 
         currentStep = "Hoàn tất lượt hang động";
@@ -643,8 +657,7 @@ public final class CaveRuntime {
                 e.reviveIfDead();
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
-            var cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) return true;
+            if (getMapId() == 27) return true;
 
             try {
                 e.legacyCommand("hr");
@@ -657,8 +670,7 @@ public final class CaveRuntime {
                 e.reviveIfDead();
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
-            cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) return true;
+            if (getMapId() == 27) return true;
 
             try {
                 e.legacyCommand("gm27");
@@ -667,8 +679,7 @@ public final class CaveRuntime {
                 if (e.waitForLocation(27, -1)) return true;
             } catch (Throwable ignored) {}
         }
-        var cur = e.liveStats();
-        return cur != null && cur.mapId() == 27;
+        return getMapId() == 27;
     }
 
     /**
@@ -772,36 +783,50 @@ public final class CaveRuntime {
 
             // 1. Tự sát (die) để chết và hồi sinh về nơi lưu tọa độ gốc (làng)
             e.legacyCommand("die");
-            Thread.sleep(800);
-            e.reviveIfDead();
-            Thread.sleep(600);
+            long dieDeadline = System.currentTimeMillis() + 8000;
+            while (System.currentTimeMillis() < dieDeadline && !e.isClosed()) {
+                if (e.isDead()) {
+                    e.reviveIfDead();
+                } else if (getMapId() != 27 && getMapId() > 0) {
+                    // Đã hồi sinh về làng thành công
+                    break;
+                }
+                Thread.sleep(500);
+            }
 
-            // Kiểm tra: nếu vẫn còn ở Haruna (do disconnect hoặc lag chưa die), thử lại lệnh die
-            var cur = e.liveStats();
-            if (cur != null && cur.mapId() == 27) {
+            // Kiểm tra: nếu vẫn còn ở Haruna (do lag hoặc chưa die), thử lại lệnh die
+            if (getMapId() == 27) {
                 e.notice("[HANG ĐỘNG] Nhân vật vẫn ở Haruna -> Thử lại lệnh die về làng...");
                 e.legacyCommand("die");
-                Thread.sleep(800);
+                Thread.sleep(1000);
+                if (e.isDead()) {
+                    e.reviveIfDead();
+                    Thread.sleep(600);
+                }
+            }
+
+            // Đảm bảo nhân vật đã sống lại hoàn toàn trước khi gm ra map treo
+            for (int k = 0; k < 10 && e.isDead() && !e.isClosed(); k++) {
                 e.reviveIfDead();
-                Thread.sleep(600);
+                Thread.sleep(500);
             }
 
             // 2. Từ nơi lưu tọa độ gốc, gm ra map treo
             currentStep = String.format("Quay lại map treo ban đầu: Map %d, Khu %d", savedFarmMap, savedFarmZone);
             e.notice(String.format("[HANG ĐỘNG] Đang quay lại map treo %d, khu %d...", savedFarmMap, savedFarmZone));
-            e.legacyCommand("gm" + savedFarmMap);
-            if (!e.waitForLocation(savedFarmMap, -1)) {
+            long gmDeadline = System.currentTimeMillis() + 30000;
+            while (getMapId() != savedFarmMap && System.currentTimeMillis() < gmDeadline && !e.isClosed()) {
                 if (e.isDead()) {
                     e.reviveIfDead();
                     Thread.sleep(500);
                 }
-                e.notice(String.format("[HANG ĐỘNG] Thử lại quay về map treo %d...", savedFarmMap));
                 e.legacyCommand("gm" + savedFarmMap);
                 e.waitForLocation(savedFarmMap, -1);
+                Thread.sleep(1000);
             }
 
             // 3. Đổi khu và bật lại lệnh auto ban đầu
-            if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
+            if (getMapId() == savedFarmMap) {
                 if (savedFarmZone >= 0) {
                     e.legacyCommand("k" + savedFarmZone);
                     e.waitForLocation(savedFarmMap, savedFarmZone);
@@ -820,14 +845,50 @@ public final class CaveRuntime {
     }
 
     /**
+     * Lấy mapId hiện tại một cách trực tiếp từ cG.a, không qua liveStats (tránh lỗi transient null khi nhặt đồ trong combat).
+     */
+    public int getMapId() {
+        try {
+            Object val = e.field(null, "cG", "a", short.class);
+            if (val instanceof Short s) return s.intValue();
+            if (val instanceof Number n) return n.intValue();
+        } catch (Throwable ignored) {}
+        try {
+            LegacyEngine.LiveStats cur = e.liveStats();
+            if (cur != null) return cur.mapId();
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    /**
+     * Kiểm tra mapId có thuộc các map hang động (3x - 9x) trong NSO hay không:
+     * - Hang 3x: 91, 92, 93
+     * - Hang 4x: 94, 95, 96, 97
+     * - Hang 5x: 105, 106, 107, 108, 109
+     * - Hang 6x: 114, 115, 116
+     * - Hang 7x: 125, 126, 127, 128
+     * - Hang 9x: 157, 158, 159
+     */
+    public static boolean isCaveMapId(int mapId) {
+        if (mapId >= 91 && mapId <= 93) return true;
+        if (mapId >= 94 && mapId <= 97) return true;
+        if (mapId >= 105 && mapId <= 109) return true;
+        if (mapId >= 114 && mapId <= 116) return true;
+        if (mapId >= 125 && mapId <= 128) return true;
+        if (mapId >= 157 && mapId <= 159) return true;
+        return false;
+    }
+
+    /**
      * Checks if current character map is inside a cave.
      */
     public boolean isInCaveMap() {
+        int mapId = getMapId();
+        if (mapId < 0) return false;
+        if (isCaveMapId(mapId)) return true;
         try {
-            LegacyEngine.LiveStats cur = e.liveStats();
-            if (cur != null && cur.mapId() >= 0) {
-                return (Boolean) e.call(null, "cG", "d", boolean.class, new Class<?>[]{int.class}, cur.mapId());
-            }
+            Object res = e.call(null, "cG", "d", boolean.class, new Class<?>[]{int.class}, mapId);
+            if (res instanceof Boolean b && b) return true;
         } catch (Throwable ignored) {}
         return false;
     }
@@ -836,13 +897,14 @@ public final class CaveRuntime {
      * Checks if current map is the final boss room of the cave.
      */
     public boolean isFinalCaveRoom() {
+        int curMap = getMapId();
+        if (curMap < 0 || !isCaveMapId(curMap)) return false;
+        if (curMap == 93 || curMap == 97 || curMap == 109 || curMap == 116 || curMap == 128 || curMap == 159) {
+            return true;
+        }
         try {
-            LegacyEngine.LiveStats cur = e.liveStats();
-            if (cur != null && cur.mapId() >= 0) {
-                int next = (Integer) e.call(null, "cG", "c", int.class, new Class<?>[]{int.class}, cur.mapId());
-                // Final room has no next room (returns <= 0 or unchanged/special marker)
-                return next == 306 || next <= 0;
-            }
+            int next = (Integer) e.call(null, "cG", "c", int.class, new Class<?>[]{int.class}, curMap);
+            return next <= 0;
         } catch (Throwable ignored) {}
         return false;
     }
@@ -852,7 +914,7 @@ public final class CaveRuntime {
      */
     public boolean isRoomCleared() {
         try {
-            Object monsters = e.field(null, "bP", "d", e.type("cv"));
+            Object monsters = e.field(null, "bP", "a", e.type("cv"));
             if (monsters instanceof Vector<?> vec) {
                 return vec.isEmpty();
             }
