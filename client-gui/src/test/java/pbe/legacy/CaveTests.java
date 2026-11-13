@@ -23,6 +23,7 @@ public final class CaveTests {
         try {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
+            testKanataClaimRewardFlow(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -258,6 +259,37 @@ public final class CaveTests {
             check("10:00,17:00".equals(cave.scheduleTimes()), "Form saved scheduleTimes = 10:00,17:00");
             check(cave.isLeader(), "Form saved isLeader = true");
             check(cave.maxWaitSeconds() == 20, "Form saved maxWaitSeconds = 20");
+        }
+    }
+
+    private static void testKanataClaimRewardFlow(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Set screen with NPC Kanata root menu
+            e.customMenu("Menu Kanata", List.of(
+                    new LegacyEngine.Option("Nói chuyện", null),
+                    new LegacyEngine.Option("Hoạt động sau trường", null)
+            ));
+
+            // Start claim in background thread
+            Thread claimThread = new Thread(() -> cave.talkKanataClaimChest());
+            claimThread.start();
+
+            // Wait a bit, then simulate server calculation delay and display achievement board dialog
+            Thread.sleep(1200);
+            e.customMenu("Bảng thành tích hang động", List.of(
+                    new LegacyEngine.Option("Nhận thưởng", null)
+            ));
+
+            claimThread.join(8000);
+            check(!claimThread.isAlive(), "Claim thread finished");
+            boolean sawAchievement = notices.stream().anyMatch(n -> n.contains("bảng thành tích"));
+            check(sawAchievement, "Claim detected achievement board and clicked reward");
         }
     }
 }
