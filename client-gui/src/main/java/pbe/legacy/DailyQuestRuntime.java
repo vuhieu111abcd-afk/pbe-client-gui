@@ -47,6 +47,40 @@ public final class DailyQuestRuntime {
     private volatile int savedHomeMap = -1;
     private volatile boolean farmRestored = false;
     private volatile int startMessageIndex = 0;
+    private volatile boolean savedAutoPt = false;
+
+    public void disableAutoParty() {
+        try {
+            Object apt = e.field(null, "A", "c", boolean.class);
+            if (apt instanceof Boolean b && b) {
+                savedAutoPt = true;
+                e.set(null, "A", "c", boolean.class, false);
+                e.notice("[NVHN] Đã tạm tắt Auto Nhóm (autoPt) trong khi làm NVHN.");
+            }
+        } catch (Throwable ignored) {}
+
+        // Rời nhóm hiện tại (Packet 83) để tránh xung đột kéo map/khu giữa các thành viên
+        try {
+            e.submit(() -> {
+                try {
+                    Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                    if (service != null) {
+                        e.call(service, "bK", "s", void.class, new Class<?>[0]);
+                    }
+                } catch (Throwable ignored) {}
+            });
+        } catch (Throwable ignored) {}
+    }
+
+    public void restoreAutoParty() {
+        if (savedAutoPt) {
+            try {
+                e.set(null, "A", "c", boolean.class, true);
+                e.notice("[NVHN] Đã khôi phục cài đặt Auto Nhóm (autoPt).");
+            } catch (Throwable ignored) {}
+            savedAutoPt = false;
+        }
+    }
 
     public DailyQuestRuntime(LegacyEngine engine) {
         this.e = engine;
@@ -316,8 +350,9 @@ public final class DailyQuestRuntime {
             e.notice(String.format("[NVHN] Bắt đầu chuỗi NVHN. Map treo: %d, Khu: %d, Lệnh: '%s', Làng LTD gốc: %d.",
                     savedFarmMap, savedFarmZone, savedFarmCommand, savedHomeMap));
 
-            // Stop farming auto
+            // Stop farming auto and temporarily disable Auto Pt
             e.legacyCommand("p");
+            disableAutoParty();
             Thread.sleep(400);
 
             // 2. Travel to Trường Haruna (map 27) với cơ chế tự hồi sinh nếu chết giữa đường
@@ -338,6 +373,7 @@ public final class DailyQuestRuntime {
 
             // 4. Quest loop (up to 20 quests)
             while (running && !e.isClosed()) {
+                try { e.set(null, "A", "c", boolean.class, false); } catch (Throwable ignored) {}
                 // 4.1 Luôn đảm bảo nhân vật còn sống và đang ở tại Trường Haruna
                 if (!ensureAtHarunaAlive()) {
                     e.notice("[NVHN] Không thể đảm bảo nhân vật còn sống tại Trường Haruna (map 27).");
@@ -427,7 +463,7 @@ public final class DailyQuestRuntime {
                         e.legacyCommand("k" + targetZone);
                     } catch (Throwable ignored) {}
 
-                    long zoneDeadline = System.currentTimeMillis() + 6000;
+                    long zoneDeadline = System.currentTimeMillis() + 10000;
                     while (System.currentTimeMillis() < zoneDeadline) {
                         Thread.sleep(500);
                         var zCur = e.liveStats();
@@ -441,7 +477,7 @@ public final class DailyQuestRuntime {
                         break;
                     } else {
                         if (attempt < 3) {
-                            e.notice(String.format("[NVHN] Chưa chuyển được khu %d (lần %d/3). Thử lại sau 6s...", targetZone, attempt));
+                            e.notice(String.format("[NVHN] Chưa chuyển được khu %d (lần %d/3). Chờ hết cooldown server 10s trước khi thử lại...", targetZone, attempt));
                         } else {
                             e.notice(String.format("[NVHN] Đã thử 3 lần không chuyển được khu %d -> Tiếp tục bật tàn sát tại khu hiện tại.", targetZone));
                         }
@@ -495,7 +531,7 @@ public final class DailyQuestRuntime {
                                     e.legacyCommand("k20");
                                 } catch (Throwable ignored) {}
 
-                                long kDeadline = System.currentTimeMillis() + 6000;
+                                long kDeadline = System.currentTimeMillis() + 10000;
                                 while (System.currentTimeMillis() < kDeadline) {
                                     Thread.sleep(500);
                                     var zCur = e.liveStats();
@@ -509,7 +545,7 @@ public final class DailyQuestRuntime {
                                     break;
                                 } else {
                                     if (attempt < 3) {
-                                        e.notice(String.format("[NVHN] Chưa chuyển được Khu 20 tại Kojin (lần %d/3). Thử lại sau 6s...", attempt));
+                                        e.notice(String.format("[NVHN] Chưa chuyển được Khu 20 tại Kojin (lần %d/3). Chờ hết cooldown server 10s trước khi thử lại...", attempt));
                                     } else {
                                         e.notice("[NVHN] Đã thử 3 lần chưa vào được Khu 20 tại Kojin.");
                                     }
@@ -869,11 +905,16 @@ public final class DailyQuestRuntime {
                     e.command(savedFarmCommand);
                     e.notice(String.format("[NVHN] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                             savedFarmCommand, savedFarmMap, savedFarmZone));
+                    restoreAutoParty();
                 } else {
+                    restoreAutoParty();
                     e.notice(String.format("[NVHN] Không thể quay lại map treo %d.", savedFarmMap));
                 }
+            } else {
+                restoreAutoParty();
             }
         } catch (Throwable t) {
+            restoreAutoParty();
             e.notice("[NVHN] Lỗi khi quay lại map treo: " + t.getMessage());
         }
     }
