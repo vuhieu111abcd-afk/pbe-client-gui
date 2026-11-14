@@ -437,12 +437,12 @@ public final class LegacyEngine implements AutoCloseable {
                 notice("Nhân vật đang kiệt sức; thực hiện hồi sinh trước khi trở lại bản đồ");
                 submit(()->{
                     try {
-                        call(null,"c","a",void.class,new Class<?>[]{boolean.class},true);
+                        call(null,"c","a",void.class,new Class<?>[]{boolean.class},false);
                     } catch(Throwable t){
                         try{Bridge.revive(false);}catch(Throwable ignored){}
                     }
                 }).get(2,TimeUnit.SECONDS);
-                long reviveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(2);
+                long reviveDeadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(4);
                 while(!closed&&isDead()&&System.nanoTime()<reviveDeadline){
                     Thread.sleep(100);
                 }
