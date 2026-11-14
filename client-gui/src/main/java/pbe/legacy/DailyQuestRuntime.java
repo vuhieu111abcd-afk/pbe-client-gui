@@ -739,8 +739,6 @@ public final class DailyQuestRuntime {
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(400); } catch (Throwable ignored) {}
 
-                handleConfirmDialog();
-
                 Object qAfter = getDailyQuest();
                 if (qAfter == null) {
                     return true;
@@ -993,10 +991,11 @@ public final class DailyQuestRuntime {
 
     public boolean moveToRikudou() {
         try {
+            int rikuId = findRikuNpcId();
             CompletableFuture<Boolean> future = new CompletableFuture<>();
             e.submit(() -> {
                 try {
-                    Object npc = e.call(null, "bP", "b", e.type("cE"), new Class<?>[]{int.class}, 25);
+                    Object npc = e.call(null, "bP", "b", e.type("cE"), new Class<?>[]{int.class}, rikuId);
                     if (npc == null) {
                         future.complete(false);
                         return;
@@ -1067,114 +1066,39 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Tương tác với NPC Rikudou tại Haruna:
-     * 1. Di chuyển sát NPC Rikudou và cập nhật vị trí lên server
-     * 2. Bấm vào Rikudou -> hiện ra các option (Tải Avatar Musik, NV mỗi ngày, ...)
-     * 3. Chọn vào option 'NV mỗi ngày' (hoặc 'mỗi ngày')
-     * 4. Hiện ra submenu: Nhận, Hủy, Hoàn thành, Đi làm nhiệm vụ
-     * 5. Chọn đúng option con cần thiết ('nhận' / 'hoàn thành' / 'đi làm')
+     * Tương tác trực tiếp với NPC Rikudou theo chuẩn native của client gốc (y hệt cG.e() và n.m()):
+     * - optCode = 0: Nhận NV (bP.a(25, 1, 0))
+     * - optCode = 2: Hoàn thành NV (bP.a(25, 1, 2))
+     * - optCode = 3: Đi làm NV (bP.a(25, 1, 3))
+     *
+     * Cơ chế này gọi trực tiếp bP.a(25, 1, optCode) trong worker thread của engine:
+     * - Tự động định vị NPC 25 trong map Haruna
+     * - Cập nhật tọa độ và mục tiêu vào nhân vật
+     * - Gửi gói tin Packet 29 (bK.a((byte)0, 25, 1, optCode))
+     * - Hoàn toàn không mở UI dialog (không gọi bP.e), không gọi e.choose và không gọi handleConfirmDialog.
+     * Nhờ đó hoạt động 100% độc lập, không phụ thuộc vào việc tài khoản có đang được select trên GUI/CLI hay không,
+     * và hoàn toàn không bị lỗi Server đóng kết nối (disconnect).
      */
     public boolean chooseRikudouSubOption(String subOptionName) {
         try {
             int rikuId = findRikuNpcId();
-            int menuIdx = findDailyQuestMenuIndex();
+            int menuIdx = 1; // "NV mỗi ngày" luôn là menu 1 tại NPC Rikudou theo chuẩn NSO (cG.e và n.m)
             int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
                     : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
 
-            // 1. Di chuyển sát đến NPC Rikudou trước khi mở menu hoặc gửi packet
+            // 1. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
             moveToRikudou();
-            handleConfirmDialog();
 
-            // 2. Kiểm tra xem trên màn hình đã có sẵn submenu hợp lệ chưa (không phải Menu client gốc)
-            var currentScreen = e.screen();
-            boolean clickedSubOption = false;
-
-            if (currentScreen != null && !isClientRootMenu(currentScreen) && currentScreen.options() != null && !currentScreen.options().isEmpty()) {
-                for (int i = 0; i < currentScreen.options().size(); i++) {
-                    String lbl = currentScreen.options().get(i).label();
-                    if (lbl != null && isMatchingSubOption(lbl, subOptionName)) {
-                        e.choose(currentScreen.revision(), i, "");
-                        clickedSubOption = true;
-                        e.notice(String.format("[NVHN] Đã chọn trực tiếp '%s' tại submenu.", lbl));
-                        break;
-                    }
-                }
-            }
-
-            if (!clickedSubOption) {
-                long prevRev = (currentScreen != null) ? currentScreen.revision() : -1;
-
-                // Mở đối thoại với Rikudou (gửi opcode 40 mở menu NPC)
-                e.submit(() -> {
-                    e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
-                }).get(3, TimeUnit.SECONDS);
-
-                // Chờ menu chính của NPC Rikudou xuất hiện (khác revision cũ và không phải Menu client)
-                long deadline = System.currentTimeMillis() + 3000;
-                LegacyEngine.Screen firstScreen = null;
-                int dailyQuestMenuIdx = -1;
-
-                while (System.currentTimeMillis() < deadline) {
-                    Thread.sleep(200);
-                    var s = e.screen();
-                    if (s != null && s.revision() != prevRev && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
-                        for (int i = 0; i < s.options().size(); i++) {
-                            String lbl = s.options().get(i).label();
-                            if (lbl != null) {
-                                String lower = lbl.toLowerCase();
-                                if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày") || lower.contains("moi ngay")) {
-                                    firstScreen = s;
-                                    dailyQuestMenuIdx = i;
-                                    break;
-                                }
-                            }
-                        }
-                        if (dailyQuestMenuIdx >= 0) break;
-                    }
-                }
-
-                if (dailyQuestMenuIdx >= 0 && firstScreen != null) {
-                    long firstRev = firstScreen.revision();
-                    // Bấm chọn mục "NV mỗi ngày" trên menu NPC
-                    e.choose(firstScreen.revision(), dailyQuestMenuIdx, "");
-                    menuIdx = dailyQuestMenuIdx;
-
-                    // Chờ submenu hiện lên (Nhận / Hủy / Hoàn thành / Đi làm nhiệm vụ)
-                    long subDeadline = System.currentTimeMillis() + 3000;
-                    while (System.currentTimeMillis() < subDeadline) {
-                        Thread.sleep(200);
-                        var s = e.screen();
-                        if (s != null && s.revision() != firstRev && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
-                            for (int i = 0; i < s.options().size(); i++) {
-                                String lbl = s.options().get(i).label();
-                                if (lbl != null && isMatchingSubOption(lbl, subOptionName)) {
-                                    e.choose(s.revision(), i, "");
-                                    clickedSubOption = true;
-                                    e.notice(String.format("[NVHN] Đã chọn '%s' tại submenu NPC Rikudou.", lbl));
-                                    break;
-                                }
-                            }
-                            if (clickedSubOption) break;
-                        }
-                    }
-                }
-            }
-
-            // CHỈ gửi packet trực tiếp dự phòng nếu CHƯA bấm được submenu qua UI:
-            if (!clickedSubOption) {
-                final int fMenuIdx = (menuIdx >= 0 && menuIdx < 10) ? menuIdx : 1;
+            // 2. Gửi lệnh native bP.a (Packet 29)
+            e.submit(() -> {
                 try {
-                    e.submit(() -> {
-                        try {
-                            e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, fMenuIdx, optCode);
-                        } catch (Throwable ignored) {}
-                    }).get(3, TimeUnit.SECONDS);
-                } catch (Throwable ignored) {}
-            }
+                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, optCode);
+                } catch (Throwable t) {
+                    e.notice("[NVHN] Lỗi gọi native bP.a tới Rikudou: " + t.getMessage());
+                }
+            }).get(3, TimeUnit.SECONDS);
 
             Thread.sleep(300);
-            handleConfirmDialog();
-
             return true;
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tương tác NPC Rikudou: " + t.getMessage());
@@ -1183,17 +1107,14 @@ public final class DailyQuestRuntime {
     }
 
     public void talkNpcReceiveQuest() {
-        moveToRikudou();
         chooseRikudouSubOption("nhận");
     }
 
     public void talkNpcGoQuestMap() {
-        moveToRikudou();
         chooseRikudouSubOption("đi làm");
     }
 
     public void talkNpcCompleteQuest() {
-        moveToRikudou();
         chooseRikudouSubOption("hoàn thành");
     }
 

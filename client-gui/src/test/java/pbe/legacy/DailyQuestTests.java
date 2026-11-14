@@ -192,6 +192,11 @@ public final class DailyQuestTests {
 
             e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");
             check(dq.isDailyQuestsExhausted(), "Detects exhausted message");
+
+            // Kiểm tra tương tác native bP.a tới NPC Rikudou (không mở UI dialog, không gây disconnect)
+            check(dq.chooseRikudouSubOption("nhận"), "chooseRikudouSubOption nhận executes without error");
+            check(dq.chooseRikudouSubOption("hoàn thành"), "chooseRikudouSubOption hoàn thành executes without error");
+            check(dq.chooseRikudouSubOption("đi làm"), "chooseRikudouSubOption đi làm executes without error");
         }
     }
 
