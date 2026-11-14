@@ -609,27 +609,6 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Di chuyển đến map chỉ định với cơ chế tự động hồi sinh nếu chết giữa đường.
-     */
-    private long lastInfoRequest = 0;
-
-    public void requestPlayerInfoThrottled() {
-        long now = System.currentTimeMillis();
-        if (now - lastInfoRequest < 8000) return;
-        lastInfoRequest = now;
-        try {
-            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
-            if (me != null) {
-                String name = (String) e.field(me, "aL", "a", String.class);
-                Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
-                if (service != null && name != null && !name.isEmpty()) {
-                    e.call(service, "bK", "a", void.class, new Class<?>[]{String.class, int.class}, name, 0);
-                }
-            }
-        } catch (Throwable ignored) {}
-    }
-
-    /**
      * Lấy số lượng nhiệm vụ hằng ngày đã hoàn thành (x/20) trực tiếp từ bộ nhớ client:
      * 1. aL.J (trường lưu số NV mỗi ngày đã hoàn thành trên nhân vật hiển thị tại thông tin nhân vật)
      * 2. bP.a.J (thông tin nhân vật gần nhất)
@@ -675,7 +654,6 @@ public final class DailyQuestRuntime {
     }
 
     public int syncQuestCount() {
-        requestPlayerInfoThrottled();
         int clientCount = getClientDailyQuestCount();
         if (clientCount >= 0) {
             if (clientCount > questsCompletedToday) {
@@ -1174,12 +1152,47 @@ public final class DailyQuestRuntime {
         return name;
     }
 
+    public int findMonsterLevel(int monsterId) {
+        try {
+            CompletableFuture<Integer> future = new CompletableFuture<>();
+            e.submit(() -> {
+                try {
+                    Object cv = e.field(null, "bP", "m", e.type("cv"));
+                    if (cv instanceof Vector<?> vec) {
+                        for (Object obj : vec) {
+                            if (obj == null) continue;
+                            int k = (Integer) e.field(obj, "cD", "k", int.class);
+                            if (k == monsterId) {
+                                short level = (Short) e.field(obj, "cD", "c", short.class);
+                                if (level > 0) {
+                                    future.complete((int) level);
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                } catch (Throwable ignored) {}
+                future.complete(-1);
+            });
+            return future.get(2, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {
+            return -1;
+        }
+    }
+
     private void startFarmingMonster(int monsterId, int mapId, int zone) {
         try {
-            e.submit(() -> {
-                e.call(null, "A", "a", boolean.class, new Class<?>[]{int.class, int.class, int.class, int.class}, monsterId, mapId, zone, 0);
-            }).get(5, TimeUnit.SECONDS);
-        } catch (Throwable ignored) {}
+            int level = findMonsterLevel(monsterId);
+            if (level > 0) {
+                e.notice(String.format("[NVHN] Bật tàn sát theo cấp quái: 'ts%d'", level));
+                e.legacyCommand("ts" + level);
+            } else {
+                e.notice("[NVHN] Bật tàn sát: 'ts'");
+                e.legacyCommand("ts");
+            }
+        } catch (Throwable t) {
+            e.notice("[NVHN] Lỗi bật tàn sát: " + t.getMessage());
+        }
     }
 
     public void settingsForm() {
