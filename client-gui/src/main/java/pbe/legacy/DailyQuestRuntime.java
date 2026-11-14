@@ -42,11 +42,21 @@ public final class DailyQuestRuntime {
 
     // State preserved during quest sequence
     private volatile int savedFarmMap = -1;
+    // Tầng 1: Gốc (Root Farm Profile)
     private volatile int savedFarmZone = -1;
     private volatile String savedFarmCommand = "";
     private volatile int savedHomeMap = -1;
     private volatile boolean farmRestored = false;
     private volatile int startMessageIndex = 0;
+
+    // Tầng 2: Tạm thời cho từng nhiệm vụ (Current Quest Profile)
+    private volatile int currentQuestMap = -1;
+    private volatile int currentQuestZone = -1;
+    private volatile boolean isFarmingQuest = false;
+
+    public int currentQuestMap() { return currentQuestMap; }
+    public int currentQuestZone() { return currentQuestZone; }
+    public boolean isFarmingQuest() { return isFarmingQuest; }
 
     public DailyQuestRuntime(LegacyEngine engine) {
         this.e = engine;
@@ -138,6 +148,9 @@ public final class DailyQuestRuntime {
         if (!running && !inProgress) return;
         running = false;
         inProgress = false;
+        isFarmingQuest = false;
+        currentQuestMap = -1;
+        currentQuestZone = -1;
         saveSettings();
         currentStep = "Đã dừng bởi người dùng";
         if (executionThread != null) {
@@ -153,6 +166,9 @@ public final class DailyQuestRuntime {
     public synchronized void stop() {
         if (!running) return;
         running = false;
+        isFarmingQuest = false;
+        currentQuestMap = -1;
+        currentQuestZone = -1;
         if (executionThread != null) {
             executionThread.interrupt();
             executionThread = null;
@@ -449,8 +465,16 @@ public final class DailyQuestRuntime {
                 }
                 Thread.sleep(500);
 
-                // 4.7 Bắt đầu Tàn Sát quái nhiệm vụ (ts<n>)
+                // 4.7 Bắt đầu Tàn Sát quái nhiệm vụ (ts<n>) tại Tầng 2
                 currentStep = String.format("Tàn sát %s (%d/%d) tại Map %d", monsterName, qDone, qTarget, qMap);
+                currentQuestMap = qMap;
+                currentQuestZone = targetZone;
+                isFarmingQuest = true;
+
+                // Bật Remap của game để khi chết tự động hồi sinh và quay lại Map & Khu làm nhiệm vụ
+                try { e.set(null, "aL", "R", boolean.class, true); } catch (Throwable ignored) {}
+                e.resumeLocation(qMap, targetZone);
+
                 startFarmingMonster(qMonster, qMap, targetZone);
 
                 // 4.8 Vòng lặp theo dõi tiến độ tiêu diệt quái & kiểm tra hành trang
@@ -467,25 +491,22 @@ public final class DailyQuestRuntime {
                         break;
                     }
 
-                    // Kiểm tra nếu nhân vật chết
+                    // Nếu nhân vật chết: hỗ trợ bấm hồi sinh về làng Haruna (nếu game chưa kịp tự hồi sinh).
+                    // Sau đó native Remap (aL.R = true) của client sẽ tự động điều khiển nhân vật chạy bộ trở lại map và khu làm nhiệm vụ!
+                    // Tuyệt đối không can thiệp lệnh gm, k, hay ts đè lên trong lúc nhân vật đang chết hoặc đang chạy bộ remap!
                     if (e.isDead()) {
                         e.reviveIfDead();
-                        long reviveWait = System.currentTimeMillis() + 5000;
-                        while (running && !e.isClosed() && System.currentTimeMillis() < reviveWait) {
-                            var st = e.liveStats();
-                            if (!e.isDead() && st != null && st.hp() > 0) break;
-                            Thread.sleep(250);
-                        }
                     }
 
-                    // Nếu nhân vật bị đưa về map khác (VD: hồi sinh về Haruna), di chuyển lại map nhiệm vụ và tiếp tục tàn sát
+                    // Watchdog an toàn: Chỉ khi nhân vật ĐÃ ĐẾN ĐÚNG MAP NHIỆM VỤ mà task tàn sát bị tắt (task == null), mới bật lại
                     var live = e.liveStats();
-                    if (live != null && live.mapId() != qMap && !e.isDead() && live.hp() > 0) {
-                        e.notice(String.format("[NVHN] Nhân vật đang ở map %d (không phải map nhiệm vụ %d) -> Di chuyển lại map nhiệm vụ...", live.mapId(), qMap));
-                        travelToMapWithRevive(qMap);
-                        e.legacyCommand("k" + targetZone);
-                        Thread.sleep(500);
-                        startFarmingMonster(qMonster, qMap, targetZone);
+                    if (live != null && live.mapId() == qMap && !e.isDead() && live.hp() > 0) {
+                        try {
+                            Object activeTask = e.field(null, "A", "a", e.type("c"));
+                            if (activeTask == null) {
+                                startFarmingMonster(qMonster, qMap, targetZone);
+                            }
+                        } catch (Throwable ignored) {}
                     }
 
                     // Nếu trong quá trình ts hành trang <= 5 ô trống thì về Kojin (map 10) chuyển Khu 20 đập đồ / bán đồ
@@ -587,7 +608,10 @@ public final class DailyQuestRuntime {
                     }
                 }
 
-                // Dừng auto quái
+                // Dừng auto quái & kết thúc giai đoạn farm quest Tầng 2
+                isFarmingQuest = false;
+                currentQuestMap = -1;
+                currentQuestZone = -1;
                 e.legacyCommand("p");
                 Thread.sleep(300);
 
@@ -876,6 +900,9 @@ public final class DailyQuestRuntime {
         if (e.isClosed()) return;
         farmRestored = true;
         inProgress = false;
+        isFarmingQuest = false;
+        currentQuestMap = -1;
+        currentQuestZone = -1;
         saveSettings();
         try {
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
@@ -912,6 +939,7 @@ public final class DailyQuestRuntime {
                         e.waitForLocation(savedFarmMap, savedFarmZone);
                     }
                     Thread.sleep(500);
+                    e.resumeLocation(savedFarmMap, savedFarmZone);
                     e.command(savedFarmCommand);
                     e.notice(String.format("[NVHN] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                             savedFarmCommand, savedFarmMap, savedFarmZone));

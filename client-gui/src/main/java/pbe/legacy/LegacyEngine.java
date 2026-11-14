@@ -465,6 +465,9 @@ public final class LegacyEngine implements AutoCloseable {
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
     public int resumeMapId(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.isFarmingQuest()&&dailyQuest.currentQuestMap()>0){
+            return dailyQuest.currentQuestMap();
+        }
         if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmMap()>0){
             return dailyQuest.savedFarmMap();
         }
@@ -474,6 +477,9 @@ public final class LegacyEngine implements AutoCloseable {
         return resumeMapId;
     }
     public int resumeZone(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.isFarmingQuest()&&dailyQuest.currentQuestZone()>=0){
+            return dailyQuest.currentQuestZone();
+        }
         if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmZone()>=0){
             return dailyQuest.savedFarmZone();
         }
