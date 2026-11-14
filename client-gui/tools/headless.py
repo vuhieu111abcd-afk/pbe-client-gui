@@ -98,7 +98,17 @@ class ClassFile:
   if name=='a':
    patches[('b','()V')]=b'\xb1'
    patches[('b','(Ljava/lang/String;)V')]=hook('notice','(Ljava/lang/String;)V',b'\x2a')
-  if name=='A':patches[('a','(Ljava/lang/String;)V')]=hook('notice','(Ljava/lang/String;)V',b'\x2a')
+  if name=='A':
+   patches[('a','(Ljava/lang/String;)V')]=hook('notice','(Ljava/lang/String;)V',b'\x2a')
+   patches[('b','(Lc;)V')]=b'\xb1'
+   patches[('a','(II)V')]=b'\xb1'
+   patches[('a','(IIII)V')]=b'\xb1'
+   patches[('c','(Ljava/lang/String;Ljava/lang/String;)V')]=b'\xb1'
+   patches[('a','(Ljava/lang/String;III)V')]=b'\xb1'
+   patches[('a','(Ljava/lang/String;I)V')]=b'\xb1'
+   patches[('o','()Z')]=b'\x03\xac'
+  if name=='bK':
+   patches[('j','(Ljava/lang/String;)V')]=b'\xb1'
   self.i=self.end;out=self.take(6);n=self.u2();out+=U2(n)+self.take(2*n)
   n=self.u2();out+=U2(n)
   for _ in range(n):out+=self.take(6)+self.attrs()

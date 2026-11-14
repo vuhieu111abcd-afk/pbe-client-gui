@@ -47,40 +47,6 @@ public final class DailyQuestRuntime {
     private volatile int savedHomeMap = -1;
     private volatile boolean farmRestored = false;
     private volatile int startMessageIndex = 0;
-    private volatile boolean savedAutoPt = false;
-
-    public void disableAutoParty() {
-        try {
-            Object apt = e.field(null, "A", "c", boolean.class);
-            if (apt instanceof Boolean b && b) {
-                savedAutoPt = true;
-                e.set(null, "A", "c", boolean.class, false);
-                e.notice("[NVHN] Đã tạm tắt Auto Nhóm (autoPt) trong khi làm NVHN.");
-            }
-        } catch (Throwable ignored) {}
-
-        // Rời nhóm hiện tại (Packet 83) để tránh xung đột kéo map/khu giữa các thành viên
-        try {
-            e.submit(() -> {
-                try {
-                    Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
-                    if (service != null) {
-                        e.call(service, "bK", "s", void.class, new Class<?>[0]);
-                    }
-                } catch (Throwable ignored) {}
-            });
-        } catch (Throwable ignored) {}
-    }
-
-    public void restoreAutoParty() {
-        if (savedAutoPt) {
-            try {
-                e.set(null, "A", "c", boolean.class, true);
-                e.notice("[NVHN] Đã khôi phục cài đặt Auto Nhóm (autoPt).");
-            } catch (Throwable ignored) {}
-            savedAutoPt = false;
-        }
-    }
 
     public DailyQuestRuntime(LegacyEngine engine) {
         this.e = engine;
@@ -350,9 +316,8 @@ public final class DailyQuestRuntime {
             e.notice(String.format("[NVHN] Bắt đầu chuỗi NVHN. Map treo: %d, Khu: %d, Lệnh: '%s', Làng LTD gốc: %d.",
                     savedFarmMap, savedFarmZone, savedFarmCommand, savedHomeMap));
 
-            // Stop farming auto and temporarily disable Auto Pt
+            // Stop farming auto
             e.legacyCommand("p");
-            disableAutoParty();
             Thread.sleep(400);
 
             // 2. Travel to Trường Haruna (map 27) với cơ chế tự hồi sinh nếu chết giữa đường
@@ -373,7 +338,6 @@ public final class DailyQuestRuntime {
 
             // 4. Quest loop (up to 20 quests)
             while (running && !e.isClosed()) {
-                try { e.set(null, "A", "c", boolean.class, false); } catch (Throwable ignored) {}
                 // 4.1 Luôn đảm bảo nhân vật còn sống và đang ở tại Trường Haruna
                 if (!ensureAtHarunaAlive()) {
                     e.notice("[NVHN] Không thể đảm bảo nhân vật còn sống tại Trường Haruna (map 27).");
@@ -951,16 +915,11 @@ public final class DailyQuestRuntime {
                     e.command(savedFarmCommand);
                     e.notice(String.format("[NVHN] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                             savedFarmCommand, savedFarmMap, savedFarmZone));
-                    restoreAutoParty();
                 } else {
-                    restoreAutoParty();
                     e.notice(String.format("[NVHN] Không thể quay lại map treo %d.", savedFarmMap));
                 }
-            } else {
-                restoreAutoParty();
             }
         } catch (Throwable t) {
-            restoreAutoParty();
             e.notice("[NVHN] Lỗi khi quay lại map treo: " + t.getMessage());
         }
     }
@@ -1269,7 +1228,19 @@ public final class DailyQuestRuntime {
 
     private void startFarmingMonster(int monsterId, int mapId, int zone) {
         try {
-            e.notice(String.format("[NVHN] Khóa mục tiêu và tàn sát quái nhiệm vụ (ID: %d) tại Map %d...", monsterId, mapId));
+            int level = findMonsterLevel(monsterId);
+            if (level > 0) {
+                e.notice(String.format("[NVHN] Khóa mục tiêu và tàn sát quái nhiệm vụ (ID: %d, Lv: %d) tại Map %d: 'ts%d'...",
+                        monsterId, level, mapId, level));
+                e.legacyCommand("ts" + level);
+            } else {
+                e.notice(String.format("[NVHN] Khóa mục tiêu và tàn sát quái nhiệm vụ (ID: %d) tại Map %d: 'ts'...",
+                        monsterId, mapId));
+                e.legacyCommand("ts");
+            }
+            Thread.sleep(250);
+
+            // Đảm bảo khóa chính xác template ID quái và map trên engine
             CompletableFuture<Boolean> future = new CompletableFuture<>();
             e.submit(() -> {
                 try {
@@ -1279,22 +1250,9 @@ public final class DailyQuestRuntime {
                     future.complete(false);
                 }
             });
-
-            boolean started = false;
             try {
-                started = future.get(2, TimeUnit.SECONDS);
+                future.get(2, TimeUnit.SECONDS);
             } catch (Throwable ignored) {}
-
-            if (!started) {
-                int level = findMonsterLevel(monsterId);
-                if (level > 0) {
-                    e.notice(String.format("[NVHN] Fallback tàn sát theo cấp quái: 'ts%d'", level));
-                    e.legacyCommand("ts" + level);
-                } else {
-                    e.notice("[NVHN] Fallback tàn sát: 'ts'");
-                    e.legacyCommand("ts");
-                }
-            }
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi bật tàn sát: " + t.getMessage());
         }

@@ -946,6 +946,8 @@ public final class LegacyEngine implements AutoCloseable {
             if(bytes==null)bytes=new byte[0];
             // Native session exclusively owns login, templates and character selection.
             if(cmd==-27||cmd==-29)return;
+            // Party chat packet (Opcode -20): drop to guarantee no group orders cross the socket.
+            if(cmd==-20)return;
             if(cmd==-28&&bytes.length>0&&Set.of(-127,-126,-122,-121,-120,-119,-101).contains((int)bytes[0]))return;
             sendAuto50(new Protocol.Packet(cmd,bytes));
         }catch(Exception e){throw new IllegalStateException(e);}
