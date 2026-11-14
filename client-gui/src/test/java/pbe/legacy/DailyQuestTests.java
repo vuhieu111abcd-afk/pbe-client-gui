@@ -28,6 +28,7 @@ public final class DailyQuestTests {
             testPastScheduleTimeAutoStart(tempDir);
             testClientDailyQuestCountSync(tempDir);
             testYieldToDailyQuest(tempDir);
+            testClientRootMenuExclusion(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -356,6 +357,43 @@ public final class DailyQuestTests {
             if (now.getHour() < 23) {
                 check(!dq.shouldYieldToDailyQuest(), "Future schedule time does not yield");
             }
+        }
+    }
+
+    private static void testClientRootMenuExclusion(Path root) throws Exception {
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+
+            // 1. Initial screen is root client menu -> isClientRootMenu must be true
+            LegacyEngine.Screen rootScreen = e.screen();
+            check(DailyQuestRuntime.isClientRootMenu(rootScreen), "Root client menu detected as client root");
+
+            // 2. Form screen -> isClientRootMenu must be true
+            Form form = new Form("Cài đặt");
+            LegacyEngine.Screen formScreen = new LegacyEngine.Screen(100, "Cài đặt", List.of(), form, null, 0, "");
+            check(DailyQuestRuntime.isClientRootMenu(formScreen), "Form screen detected as client root");
+
+            // 3. NPC Rikudou menu -> isClientRootMenu must be false
+            List<LegacyEngine.Option> npcOpts = List.of(
+                    new LegacyEngine.Option("Avatar Musik", (LegacyEngine.Throwing) () -> {}),
+                    new LegacyEngine.Option("NV mỗi ngày", (LegacyEngine.Throwing) () -> {})
+            );
+            LegacyEngine.Screen npcScreen = new LegacyEngine.Screen(101, "Rikudou", npcOpts, null, null, 0, "");
+            check(!DailyQuestRuntime.isClientRootMenu(npcScreen), "NPC Rikudou menu not client root");
+
+            // 4. Submenu -> isClientRootMenu must be false
+            List<LegacyEngine.Option> subOpts = List.of(
+                    new LegacyEngine.Option("Nhận", (LegacyEngine.Throwing) () -> {}),
+                    new LegacyEngine.Option("Hủy", (LegacyEngine.Throwing) () -> {}),
+                    new LegacyEngine.Option("Hoàn thành", (LegacyEngine.Throwing) () -> {}),
+                    new LegacyEngine.Option("Đi làm nhiệm vụ", (LegacyEngine.Throwing) () -> {})
+            );
+            LegacyEngine.Screen subScreen = new LegacyEngine.Screen(102, "Nhiệm vụ", subOpts, null, null, 0, "");
+            check(!DailyQuestRuntime.isClientRootMenu(subScreen), "NPC submenu not client root");
+
+            // 5. Check findDailyQuestMenuIndex with rootScreen -> falls back to 1, doesn't match root menu option 19
+            DailyQuestRuntime dq = e.dailyQuest();
+            check(dq.findDailyQuestMenuIndex() == 1, "findDailyQuestMenuIndex ignores root menu and returns 1");
         }
     }
 }

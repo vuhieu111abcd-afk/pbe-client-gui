@@ -128,6 +128,7 @@ public final class CaveRuntime {
         currentStep = "Khởi động tiến trình hang động";
         executionThread = new Thread(this::runSequence, "pbe-cave-" + System.currentTimeMillis());
         executionThread.setDaemon(true);
+        executionThread.setContextClassLoader(e.loader());
         executionThread.start();
     }
 
@@ -158,6 +159,7 @@ public final class CaveRuntime {
             }
         }, "pbe-cave-return-" + System.currentTimeMillis());
         executionThread.setDaemon(true);
+        executionThread.setContextClassLoader(e.loader());
         executionThread.start();
     }
 
@@ -644,6 +646,7 @@ public final class CaveRuntime {
             }
         }, "pbe-cave-turnaround-" + System.currentTimeMillis());
         executionThread.setDaemon(true);
+        executionThread.setContextClassLoader(e.loader());
         executionThread.start();
     }
 
