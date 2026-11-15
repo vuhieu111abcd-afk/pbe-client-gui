@@ -151,12 +151,15 @@ public final class DailyQuestRuntime {
         isFarmingQuest = false;
         currentQuestMap = -1;
         currentQuestZone = -1;
-        saveSettings();
         currentStep = "Đã dừng bởi người dùng";
         if (executionThread != null) {
             executionThread.interrupt();
+            try {
+                executionThread.join(500);
+            } catch (Throwable ignored) {}
             executionThread = null;
         }
+        saveSettings();
         try {
             e.command("p");
         } catch (Throwable ignored) {}
@@ -171,6 +174,9 @@ public final class DailyQuestRuntime {
         currentQuestZone = -1;
         if (executionThread != null) {
             executionThread.interrupt();
+            try {
+                executionThread.join(500);
+            } catch (Throwable ignored) {}
             executionThread = null;
         }
         try {
@@ -329,9 +335,11 @@ public final class DailyQuestRuntime {
                 } else if (savedHomeMap <= 0) {
                     savedHomeMap = findNearestVillage(savedFarmMap);
                 }
+                if (!running) return;
                 inProgress = true;
                 saveSettings();
             }
+            if (!running) return;
 
             e.notice(String.format("[NVHN] Bắt đầu chuỗi NVHN. Map treo: %d, Khu: %d, Lệnh: '%s', Làng LTD gốc: %d.",
                     savedFarmMap, savedFarmZone, savedFarmCommand, savedHomeMap));
@@ -666,7 +674,7 @@ public final class DailyQuestRuntime {
             }
 
             // 5. Khi xong chuỗi NVHN: Đánh dấu đã hoàn thành hôm nay, tắt vòng lặp NVHN, chạy về map đã lưu trong cài đặt bằng gm<n>, đến nơi ltd lại, và resume map/khu và lệnh ts ban đầu
-            if (running && !e.isClosed()) {
+            if (running && !e.isClosed() && isDailyQuestsExhausted()) {
                 questsCompletedToday = 20;
                 saveSettings();
                 returnToOriginalFarm();
@@ -694,34 +702,37 @@ public final class DailyQuestRuntime {
      */
     public int getClientRemainingQuests() {
         try {
-            // 1. Thử đọc từ thực thể người chơi hiện tại (aL.J)
-            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
-            if (me != null) {
-                Object val = e.field(me, "aL", "J", int.class);
-                if (val instanceof Integer count && count >= 0 && count <= 20) {
-                    return count;
+            var stats = e.liveStats();
+            if (stats != null && stats.level() > 0) {
+                Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+                if (me != null) {
+                    Object val = e.field(me, "aL", "J", int.class);
+                    if (val instanceof Integer count && count >= 0 && count <= 20) {
+                        return count;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
 
         try {
-            // 2. Thử đọc từ bP.a.J
-            Object bpMe = e.field(null, "bP", "a", e.type("aL"));
-            if (bpMe != null) {
-                Object val = e.field(bpMe, "aL", "J", int.class);
-                if (val instanceof Integer count && count >= 0 && count <= 20) {
-                    return count;
+            var stats = e.liveStats();
+            if (stats != null && stats.level() > 0) {
+                Object bpMe = e.field(null, "bP", "a", e.type("aL"));
+                if (bpMe != null) {
+                    Object val = e.field(bpMe, "aL", "J", int.class);
+                    if (val instanceof Integer count && count >= 0 && count <= 20) {
+                        return count;
+                    }
                 }
             }
         } catch (Throwable ignored) {}
 
         try {
-            // 3. Thử đọc từ class n (n.f)
             Object nf = e.field(null, "n", "f", int.class);
             if (nf instanceof Integer count) {
                 if (count >= 21) {
                     return 0;
-                } else if (count >= 0 && count <= 20) {
+                } else if (count > 0 && count <= 20) {
                     return 20 - count;
                 }
             }
@@ -738,6 +749,12 @@ public final class DailyQuestRuntime {
         if (remaining >= 0) {
             return 20 - remaining;
         }
+        try {
+            Object nf = e.field(null, "n", "f", int.class);
+            if (nf instanceof Integer count && count >= 0 && count <= 20) {
+                return count;
+            }
+        } catch (Throwable ignored) {}
         return questsCompletedToday;
     }
 
