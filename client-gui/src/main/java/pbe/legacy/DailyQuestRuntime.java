@@ -191,7 +191,8 @@ public final class DailyQuestRuntime {
                 saveSettings();
             }
 
-            if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
+            int remaining = getClientRemainingQuests();
+            if (remaining == 0 || questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
                 if (inProgress) {
                     inProgress = false;
                     saveSettings();
@@ -201,12 +202,13 @@ public final class DailyQuestRuntime {
 
             // Trường hợp 1: Tiến trình đang dở dang (inProgress = true) -> Tiếp tục luôn
             if (inProgress) {
-                e.notice(String.format("[NVHN] Tiếp tục tiến trình dở dang (%d/20 nhiệm vụ)...", questsCompletedToday));
+                e.notice(String.format("[NVHN] Tiếp tục tiến trình dở dang (còn %d/20 nhiệm vụ)...",
+                        remaining > 0 ? remaining : (20 - questsCompletedToday)));
                 start();
                 return;
             }
 
-            // Trường hợp 2: Đang không làm nhưng đã đến hoặc đã qua giờ cài đặt làm NVHN
+            // Trường hợp 2: Kiểm tra đến giờ hoặc đã qua giờ làm NV chưa (chưa đến bỏ qua)
             int currentMinutes = now.getHour() * 60 + now.getMinute();
             List<String> list = parseTimeList(scheduleTimes);
             boolean timeReachedOrPassed = false;
@@ -223,8 +225,9 @@ public final class DailyQuestRuntime {
             }
 
             if (timeReachedOrPassed) {
-                e.notice(String.format("[NVHN] Đã đến/qua giờ cài đặt (%s) và hôm nay chưa xong 20 NV (hiện tại: %d/20) -> Bắt đầu làm nhiệm vụ!",
-                        matchedTime, questsCompletedToday));
+                int remDisplay = remaining > 0 ? remaining : (20 - questsCompletedToday);
+                e.notice(String.format("[NVHN] Đã đến/qua giờ cài đặt (%s) và hôm nay còn %d/20 nhiệm vụ -> Bắt đầu làm nhiệm vụ!",
+                        matchedTime, remDisplay));
                 start();
             }
         } catch (Throwable ignored) {}
@@ -233,13 +236,14 @@ public final class DailyQuestRuntime {
     /**
      * Kiểm tra xem Nhiệm vụ hằng ngày có đang chạy, đang dở dang hoặc đã đến/qua giờ chạy mà chưa xong 20 NV:
      * - enabled = true
-     * - Chưa hoàn thành 20 NV hôm nay (< 20 và !isDailyQuestsExhausted)
+     * - Chưa hoàn thành 20 NV hôm nay (còn > 0 và !isDailyQuestsExhausted)
      * - Đang chạy (running), hoặc dở dang (inProgress), hoặc thời gian hiện tại đã đến / qua giờ hẹn (scheduleTimes)
      */
     public boolean shouldYieldToDailyQuest() {
         if (!enabled) return false;
         syncQuestCount();
-        if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) return false;
+        int remaining = getClientRemainingQuests();
+        if (remaining == 0 || questsCompletedToday >= 20 || isDailyQuestsExhausted()) return false;
         if (running || inProgress) return true;
 
         try {
@@ -352,7 +356,7 @@ public final class DailyQuestRuntime {
             Thread.sleep(1000);
             e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna.");
 
-            // 4. Quest loop (up to 20 quests)
+            // 4. Quest loop (làm đến khi hết nhiệm vụ theo sơ đồ)
             while (running && !e.isClosed()) {
                 // 4.1 Luôn đảm bảo nhân vật còn sống và đang ở tại Trường Haruna
                 if (!ensureAtHarunaAlive()) {
@@ -362,8 +366,8 @@ public final class DailyQuestRuntime {
 
                 // 4.2 Đồng bộ số lượng nhiệm vụ từ client / server (x/20)
                 syncQuestCount();
-                if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
-                    e.notice(String.format("[NVHN] Đã hoàn thành %d/20 nhiệm vụ hôm nay!", questsCompletedToday));
+                if (isDailyQuestsExhausted()) {
+                    e.notice(String.format("[NVHN] Đã hoàn thành hết nhiệm vụ hôm nay (%d/20)!", questsCompletedToday));
                     break;
                 }
 
@@ -380,8 +384,8 @@ public final class DailyQuestRuntime {
                         if (turnedIn) {
                             syncQuestCount();
                             saveSettings();
-                            e.notice(String.format("[NVHN] Đã trả thành công nhiệm vụ %d/20!", questsCompletedToday));
-                            if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) break;
+                            e.notice(String.format("[NVHN] Đã trả thành công nhiệm vụ (%d/20 đã xong) -> Tiếp tục nhận NV mới!", questsCompletedToday));
+                            if (isDailyQuestsExhausted()) break;
                         } else {
                             e.notice("[NVHN] Chưa trả được nhiệm vụ -> Thử lại...");
                         }
@@ -391,13 +395,15 @@ public final class DailyQuestRuntime {
 
                 // 4.4 NẾU CHƯA CÓ NHIỆM VỤ -> BẤM 'NV MỖI NGÀY' -> 'NHẬN'
                 if (quest == null) {
-                    currentStep = String.format("Nhận nhiệm vụ thứ %d/20", questsCompletedToday + 1);
-                    e.notice(String.format("[NVHN] Bấm 'NV mỗi ngày' -> 'Nhận' nhiệm vụ thứ %d/20...", questsCompletedToday + 1));
+                    currentStep = String.format("Nhận nhiệm vụ mới (%d/20 đã xong)", questsCompletedToday);
+                    e.notice(String.format("[NVHN] Chưa có nhiệm vụ -> Bấm 'NV mỗi ngày' -> 'Nhận' nhiệm vụ mới..."));
                     boolean received = receiveQuestWithRetry();
                     if (!received) {
                         syncQuestCount();
-                        if (isDailyQuestsExhausted() || questsCompletedToday >= 20) {
-                            e.notice("[NVHN] NPC thông báo đã hết 20 nhiệm vụ hằng ngày hôm nay!");
+                        if (isDailyQuestsExhausted()) {
+                            e.notice("[NVHN] NPC thông báo: Con đã hoàn thành hết nhiệm vụ ta giao, quay lại vào ngày mai!");
+                            questsCompletedToday = 20;
+                            saveSettings();
                             break;
                         }
                         e.notice("[NVHN] Chưa nhận được nhiệm vụ mới -> Thử lại...");
@@ -405,7 +411,11 @@ public final class DailyQuestRuntime {
                     }
                     quest = getDailyQuest();
                     if (quest == null) {
-                        if (isDailyQuestsExhausted()) break;
+                        if (isDailyQuestsExhausted()) {
+                            questsCompletedToday = 20;
+                            saveSettings();
+                            break;
+                        }
                         continue;
                     }
                 }
@@ -644,19 +654,21 @@ public final class DailyQuestRuntime {
                 if (turnedIn) {
                     syncQuestCount();
                     saveSettings();
-                    e.notice(String.format("[NVHN] Đã hoàn thành nhiệm vụ %d/20!", questsCompletedToday));
+                    e.notice(String.format("[NVHN] Đã hoàn thành nhiệm vụ (%d/20 đã xong) -> Tiếp tục nhận NV mới!", questsCompletedToday));
                 } else {
                     e.notice("[NVHN] Chưa xác nhận được hoàn thành nhiệm vụ -> Sẽ kiểm tra và trả lại ở vòng lặp tiếp theo.");
                 }
 
-                if (questsCompletedToday >= 20 || isDailyQuestsExhausted()) {
-                    e.notice("[NVHN] Đã đủ 20/20 nhiệm vụ hôm nay!");
+                if (isDailyQuestsExhausted()) {
+                    e.notice("[NVHN] Đã hết nhiệm vụ hôm nay!");
                     break;
                 }
             }
 
-            // 5. Khi xong chuỗi NVHN: Quay lại làng lưu tọa độ gốc để LTD lại, sau đó gm ra map và khu đang treo để tiếp tục auto
+            // 5. Khi xong chuỗi NVHN: Đánh dấu đã hoàn thành hôm nay, tắt vòng lặp NVHN, chạy về map đã lưu trong cài đặt bằng gm<n>, đến nơi ltd lại, và resume map/khu và lệnh ts ban đầu
             if (running && !e.isClosed()) {
+                questsCompletedToday = 20;
+                saveSettings();
                 returnToOriginalFarm();
                 currentStep = "Hoàn tất chuỗi nhiệm vụ hôm nay";
                 e.notice("[NVHN] Hoàn tất chuỗi nhiệm vụ hằng ngày!");
@@ -675,20 +687,19 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Lấy số lượng nhiệm vụ hằng ngày đã hoàn thành (x/20) trực tiếp từ bộ nhớ client:
-     * 1. aL.J (trường lưu số NV mỗi ngày đã hoàn thành trên nhân vật hiển thị tại thông tin nhân vật)
-     * 2. bP.a.J (thông tin nhân vật gần nhất)
-     * 3. n.f (biến static f trong auto NVHN gốc của client)
+     * Lấy số lượng nhiệm vụ hằng ngày CÒN LẠI (.../20) trực tiếp từ thông tin nhân vật:
+     * - 20/20: còn 20 NV chưa làm
+     * - 10/20: còn 10 NV chưa làm
+     * - 0/20: hết nhiệm vụ hôm nay -> dừng trigger
      */
-    public int getClientDailyQuestCount() {
-        int maxCount = -1;
+    public int getClientRemainingQuests() {
         try {
             // 1. Thử đọc từ thực thể người chơi hiện tại (aL.J)
             Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
             if (me != null) {
                 Object val = e.field(me, "aL", "J", int.class);
                 if (val instanceof Integer count && count >= 0 && count <= 20) {
-                    maxCount = Math.max(maxCount, count);
+                    return count;
                 }
             }
         } catch (Throwable ignored) {}
@@ -699,7 +710,7 @@ public final class DailyQuestRuntime {
             if (bpMe != null) {
                 Object val = e.field(bpMe, "aL", "J", int.class);
                 if (val instanceof Integer count && count >= 0 && count <= 20) {
-                    maxCount = Math.max(maxCount, count);
+                    return count;
                 }
             }
         } catch (Throwable ignored) {}
@@ -709,14 +720,25 @@ public final class DailyQuestRuntime {
             Object nf = e.field(null, "n", "f", int.class);
             if (nf instanceof Integer count) {
                 if (count >= 21) {
-                    maxCount = Math.max(maxCount, 20);
+                    return 0;
                 } else if (count >= 0 && count <= 20) {
-                    maxCount = Math.max(maxCount, count);
+                    return 20 - count;
                 }
             }
         } catch (Throwable ignored) {}
 
-        return maxCount;
+        return -1;
+    }
+
+    /**
+     * Lấy số lượng nhiệm vụ hằng ngày đã hoàn thành (x/20):
+     */
+    public int getClientDailyQuestCount() {
+        int remaining = getClientRemainingQuests();
+        if (remaining >= 0) {
+            return 20 - remaining;
+        }
+        return questsCompletedToday;
     }
 
     public int syncQuestCount() {
@@ -1172,8 +1194,8 @@ public final class DailyQuestRuntime {
 
     public boolean isDailyQuestsExhausted() {
         if (questsCompletedToday >= 20) return true;
-        int clientCount = getClientDailyQuestCount();
-        if (clientCount >= 20) return true;
+        int remaining = getClientRemainingQuests();
+        if (remaining == 0) return true;
 
         try {
             Object nf = e.field(null, "n", "f", int.class);
@@ -1183,14 +1205,17 @@ public final class DailyQuestRuntime {
         } catch (Throwable ignored) {}
 
         List<String> all = e.messages();
-        int from = Math.min(startMessageIndex, all.size());
+        int from = Math.max(startMessageIndex, all.size() > 50 ? all.size() - 50 : 0);
         for (int i = from; i < all.size(); i++) {
-            String msg = all.get(i);
-            if (msg.contains("Hôm nay con đã làm hết nhiệm vụ")
-                    || msg.contains("làm hết nhiệm vụ ta giao")
+            String msg = all.get(i).toLowerCase();
+            if (msg.contains("làm hết nhiệm vụ")
                     || msg.contains("hoàn thành hết nhiệm vụ")
-                    || msg.contains("đã làm hết nhiệm vụ")
+                    || msg.contains("hết nhiệm vụ ta giao")
                     || msg.contains("hết nhiệm vụ hôm nay")
+                    || msg.contains("quay lại vào ngày mai")
+                    || msg.contains("quay lại ngày mai")
+                    || msg.contains("mai hãy quay lại")
+                    || msg.contains("ngày mai hãy quay lại")
                     || msg.contains("hết nhiệm vụ")) {
                 return true;
             }
@@ -1198,12 +1223,15 @@ public final class DailyQuestRuntime {
         try {
             var screen = e.screen();
             if (screen != null && screen.title() != null) {
-                String text = screen.title();
-                if (text.contains("Hôm nay con đã làm hết nhiệm vụ")
-                        || text.contains("làm hết nhiệm vụ ta giao")
+                String text = screen.title().toLowerCase();
+                if (text.contains("làm hết nhiệm vụ")
                         || text.contains("hoàn thành hết nhiệm vụ")
-                        || text.contains("đã làm hết nhiệm vụ")
+                        || text.contains("hết nhiệm vụ ta giao")
                         || text.contains("hết nhiệm vụ hôm nay")
+                        || text.contains("quay lại vào ngày mai")
+                        || text.contains("quay lại ngày mai")
+                        || text.contains("mai hãy quay lại")
+                        || text.contains("ngày mai hãy quay lại")
                         || text.contains("hết nhiệm vụ")) {
                     return true;
                 }
@@ -1262,9 +1290,9 @@ public final class DailyQuestRuntime {
                         monsterId, level, mapId, level));
                 e.legacyCommand("ts" + level);
             } else {
-                e.notice(String.format("[NVHN] Khóa mục tiêu và tàn sát quái nhiệm vụ (ID: %d) tại Map %d: 'ts'...",
-                        monsterId, mapId));
-                e.legacyCommand("ts");
+                e.notice(String.format("[NVHN] Khóa mục tiêu và tàn sát quái nhiệm vụ theo ID (ID: %d) tại Map %d: 'tsx %d'...",
+                        monsterId, mapId, monsterId));
+                e.legacyCommand("tsx " + monsterId);
             }
             Thread.sleep(250);
 
