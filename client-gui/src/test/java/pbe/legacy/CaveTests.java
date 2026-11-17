@@ -214,6 +214,12 @@ public final class CaveTests {
             check("11:00,18:30".equals(cave2.scheduleTimes()), "Persisted schedule times");
             check(cave2.isLeader(), "Persisted leader role");
             check(cave2.maxWaitSeconds() == 25, "Persisted max wait seconds");
+
+            // Test inCaveProgress persistence
+            check(!cave2.inCaveProgress(), "inCaveProgress initially false");
+            cave2.setInCaveProgress(true);
+            check(cave2.inCaveProgress(), "inCaveProgress updated to true");
+            cave2.setInCaveProgress(false);
         }
     }
 

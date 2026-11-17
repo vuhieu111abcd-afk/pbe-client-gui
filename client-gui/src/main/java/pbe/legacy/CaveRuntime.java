@@ -60,6 +60,7 @@ public final class CaveRuntime {
     private volatile int savedFarmZone = -1;
     private volatile String savedFarmCommand = "";
     private volatile boolean pendingReturnToFarm = false;
+    private volatile boolean inCaveProgress = false;
 
     // Shared coordination state across sessions in the same VM
     private static final Map<String, CaveRuntime> ACTIVE_RUNTIMES = new ConcurrentHashMap<>();
@@ -110,6 +111,8 @@ public final class CaveRuntime {
     }
 
     public boolean isRunning() { return running; }
+    public boolean inCaveProgress() { return inCaveProgress; }
+    public void setInCaveProgress(boolean p) { this.inCaveProgress = p; saveSettings(); }
     public String currentStep() { return currentStep; }
     public int cavesCompletedToday() { return cavesCompletedToday; }
 
@@ -163,6 +166,25 @@ public final class CaveRuntime {
         executionThread.start();
     }
 
+    private synchronized void startReenterThread() {
+        if (running) return;
+        running = true;
+        currentStep = "Vào lại hang động sau khi mất mạng";
+        executionThread = new Thread(() -> {
+            try {
+                executeCaveFightAndReturn();
+            } catch (Throwable t) {
+                e.notice("[HANG ĐỘNG] Lỗi vào lại hang: " + t.getMessage());
+                returnToOriginalFarm();
+            } finally {
+                running = false;
+            }
+        }, "pbe-cave-reenter-" + System.currentTimeMillis());
+        executionThread.setDaemon(true);
+        executionThread.setContextClassLoader(e.loader());
+        executionThread.start();
+    }
+
     /**
      * Checks schedule and busy conditions. Called on every gearTick / checkAuto50 tick.
      */
@@ -176,10 +198,25 @@ public final class CaveRuntime {
             }
 
             // Nếu tài khoản kết nối lại và bị kẹt tại Haruna (map 27) sau khi đi hang:
-            if (pendingReturnToFarm && me != null && me.mapId() == 27 && savedFarmMap > 0 && savedFarmMap != 27) {
+            if (pendingReturnToFarm && me != null && me.mapId() == 27) {
                 e.notice(String.format("[HANG ĐỘNG] Kết nối lại phát hiện nhân vật đang ở Haruna -> Thực hiện die về nơi lưu tọa độ để quay lại map treo %d khu %d!", savedFarmMap, savedFarmZone));
                 startReturnThread();
                 return;
+            }
+
+            // Đang trong hang mà mất mạng (theo workflow.svg: "lúc đăng nhập vào thì đứng ở trường hr không phải hang -> Di chuyển đến NPC Hang động theo cấp độ")
+            if (inCaveProgress && me != null && me.mapId() == 27) {
+                long elapsed = runStartTime > 0 ? (System.currentTimeMillis() - runStartTime) : 0;
+                if (elapsed < TimeUnit.MINUTES.toMillis(30)) {
+                    e.notice("[HANG ĐỘNG] Mất mạng khi đang trong hang -> Đăng nhập lại tại Trường Haruna. Di chuyển đến NPC Hang động theo cấp độ để vào lại hang tiếp tục chiến đấu!");
+                    startReenterThread();
+                    return;
+                } else {
+                    e.notice("[HANG ĐỘNG] Thời gian hang động đã quá 30 phút -> Kết thúc lượt trong hang.");
+                    inCaveProgress = false;
+                    pendingReturnToFarm = true;
+                    saveSettings();
+                }
             }
 
             ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Bangkok"));
@@ -530,6 +567,8 @@ public final class CaveRuntime {
         }
 
         // 6. Đã vào hang động -> Bật Tàn Sát ('ts')
+        inCaveProgress = true;
+        saveSettings();
         currentStep = "Chiến đấu trong hang động (Tàn sát)";
         e.notice("[HANG ĐỘNG] Đã vào hang động thành công! Bật Tàn sát.");
         e.command("ts");
@@ -596,6 +635,7 @@ public final class CaveRuntime {
         }
 
         // 8. Gặp NPC Kanata nhận phần thưởng rương hang động
+        inCaveProgress = false;
         pendingReturnToFarm = true;
         currentStep = "Gặp NPC Kanata nhận rương hang động";
         e.notice("[HANG ĐỘNG] Đã ra khỏi hang. Đang gặp NPC Kanata để nhận rương hang động...");
@@ -777,9 +817,26 @@ public final class CaveRuntime {
      */
     private void returnToOriginalFarm() {
         try {
-            if (savedFarmMap <= 0 || savedFarmMap == 27) {
-                e.notice(String.format("[HANG ĐỘNG] Không có map treo hợp lệ để quay lại (Map %d).", savedFarmMap));
-                return;
+            int targetMap = savedFarmMap;
+            int targetZone = savedFarmZone;
+            if (targetMap <= 0 || targetMap == 27) {
+                int rMap = e.resumeMapId();
+                if (rMap > 0 && rMap != 27) {
+                    targetMap = rMap;
+                    targetZone = e.resumeZone() >= 0 ? e.resumeZone() : 20;
+                } else if (e.gear() != null && e.gear().farmMap() > 0 && e.gear().farmMap() != 27) {
+                    targetMap = e.gear().farmMap();
+                    targetZone = e.gear().farmZone() >= 0 ? e.gear().farmZone() : 20;
+                } else {
+                    targetMap = 67; // Mặc định bãi cày 67 Khu 20
+                    targetZone = 20;
+                }
+                savedFarmMap = targetMap;
+                savedFarmZone = targetZone;
+                e.notice(String.format("[HANG ĐỘNG] Cảnh báo: savedFarmMap không hợp lệ -> Tự động khôi phục bãi cày dự phòng: Map %d, Khu %d (tránh đứng im tại Haruna)!", targetMap, targetZone));
+            }
+            if (savedFarmCommand == null || savedFarmCommand.isEmpty()) {
+                savedFarmCommand = "ts";
             }
             currentStep = String.format("Tự sát về nơi lưu tọa độ để quay lại map treo %d", savedFarmMap);
             e.notice(String.format("[HANG ĐỘNG] Tự sát về nơi lưu tọa độ trước khi gm ra map treo %d khu %d...", savedFarmMap, savedFarmZone));
@@ -1348,6 +1405,12 @@ public final class CaveRuntime {
             if (p.containsKey("maxWaitSeconds")) maxWaitSeconds = Integer.parseInt(p.getProperty("maxWaitSeconds"));
             if (p.containsKey("cavesCompletedToday")) cavesCompletedToday = Integer.parseInt(p.getProperty("cavesCompletedToday"));
             if (p.containsKey("lastDayChecked")) lastDayChecked = Integer.parseInt(p.getProperty("lastDayChecked"));
+            if (p.containsKey("inCaveProgress")) inCaveProgress = Boolean.parseBoolean(p.getProperty("inCaveProgress"));
+            if (p.containsKey("savedFarmMap")) savedFarmMap = Integer.parseInt(p.getProperty("savedFarmMap"));
+            if (p.containsKey("savedFarmZone")) savedFarmZone = Integer.parseInt(p.getProperty("savedFarmZone"));
+            if (p.containsKey("savedFarmCommand")) savedFarmCommand = p.getProperty("savedFarmCommand");
+            if (p.containsKey("pendingReturnToFarm")) pendingReturnToFarm = Boolean.parseBoolean(p.getProperty("pendingReturnToFarm"));
+            if (p.containsKey("runStartTime")) runStartTime = Long.parseLong(p.getProperty("runStartTime"));
         } catch (Throwable ignored) {}
     }
 
@@ -1361,6 +1424,12 @@ public final class CaveRuntime {
             p.setProperty("maxWaitSeconds", String.valueOf(maxWaitSeconds));
             p.setProperty("cavesCompletedToday", String.valueOf(cavesCompletedToday));
             p.setProperty("lastDayChecked", String.valueOf(lastDayChecked));
+            p.setProperty("inCaveProgress", String.valueOf(inCaveProgress));
+            p.setProperty("savedFarmMap", String.valueOf(savedFarmMap));
+            p.setProperty("savedFarmZone", String.valueOf(savedFarmZone));
+            p.setProperty("savedFarmCommand", savedFarmCommand != null ? savedFarmCommand : "ts");
+            p.setProperty("pendingReturnToFarm", String.valueOf(pendingReturnToFarm));
+            p.setProperty("runStartTime", String.valueOf(runStartTime));
             ByteArrayOutputStream out = new ByteArrayOutputStream();
             p.store(out, "Cave Settings");
             e.record("CaveSettings", out.toByteArray());

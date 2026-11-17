@@ -281,6 +281,10 @@ public final class LegacyEngine implements AutoCloseable {
         // Native PK temporarily owns A.a; the farming task is still stored in s.b.
         try {
             if(dailyQuest!=null&&dailyQuest.isInProgress()){
+                if(dailyQuest.isFarmingQuest()){
+                    String qCmd=dailyQuest.savedNvhnCommand();
+                    if(qCmd!=null&&!qCmd.isEmpty()){resumeTaskCommand=qCmd;return qCmd;}
+                }
                 String cmd=dailyQuest.savedFarmCommand();
                 if(cmd!=null&&!cmd.isEmpty()){resumeTaskCommand=cmd;return cmd;}
             }
@@ -310,6 +314,10 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public String resumeTaskCommand(){
         if(dailyQuest!=null&&dailyQuest.isInProgress()){
+            if(dailyQuest.isFarmingQuest()){
+                String qCmd=dailyQuest.savedNvhnCommand();
+                if(qCmd!=null&&!qCmd.isEmpty())return qCmd;
+            }
             String cmd=dailyQuest.savedFarmCommand();
             if(cmd!=null&&!cmd.isEmpty())return cmd;
         }
@@ -487,6 +495,24 @@ public final class LegacyEngine implements AutoCloseable {
             return gear.farmZone();
         }
         return resumeZone;
+    }
+    public int savedActiveMap(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+            return dailyQuest.savedActiveMap();
+        }
+        return resumeMapId();
+    }
+    public int savedActiveZone(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+            return dailyQuest.savedActiveZone();
+        }
+        return resumeZone();
+    }
+    public String savedActiveCommand(){
+        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+            return dailyQuest.savedActiveCommand();
+        }
+        return resumeTaskCommand();
     }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}if(dailyQuest!=null){if(dailyQuest.shouldResumeOnReconnect()&&!dailyQuest.isRunning()){dailyQuest.resumeAfterReconnect();}else{dailyQuest.checkSchedule();}}if(cave!=null)cave.checkSchedule();}

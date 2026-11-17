@@ -268,6 +268,13 @@ public final class DailyQuestTests {
             check(dq2.isInProgress(), "stop() preserves inProgress for reconnect");
             check(dq2.shouldResumeOnReconnect(), "shouldResumeOnReconnect remains true after stop()");
 
+            // Test doneToday flag
+            check(!dq2.doneToday(), "doneToday initially false");
+            dq2.setDoneToday(true);
+            check(dq2.doneToday(), "doneToday updated to true");
+            check(!dq2.shouldResumeOnReconnect(), "shouldResumeOnReconnect false when doneToday is true");
+            dq2.setDoneToday(false);
+
             // Dừng NVHN bằng lệnh người dùng (stopByUser) -> inProgress mới reset về false
             dq2.stopByUser();
             check(!dq2.isInProgress(), "stopByUser() resets inProgress");
