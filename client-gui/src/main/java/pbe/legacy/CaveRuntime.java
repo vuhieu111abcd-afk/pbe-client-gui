@@ -133,11 +133,11 @@ public final class CaveRuntime {
         }
         if (inCaveProgress) {
             long elapsed = runStartTime > 0 ? (System.currentTimeMillis() - runStartTime) : 0;
-            if (elapsed < TimeUnit.MINUTES.toMillis(30)) {
+            if (elapsed < TimeUnit.MINUTES.toMillis(70)) {
                 e.notice("[HANG ĐỘNG] Mất mạng khi đang trong hang -> Đăng nhập lại. Di chuyển đến NPC Hang động theo cấp độ để vào lại hang tiếp tục chiến đấu!");
                 startReenterThread();
             } else {
-                e.notice("[HANG ĐỘNG] Thời gian hang động đã quá 30 phút -> Kết thúc lượt trong hang, nhận rương và về bãi cày.");
+                e.notice("[HANG ĐỘNG] Thời gian phiên hang động đã quá hạn -> Kết thúc lượt trong hang, nhận rương và về bãi cày.");
                 inCaveProgress = false;
                 pendingReturnToFarm = true;
                 saveSettings();
@@ -311,12 +311,12 @@ public final class CaveRuntime {
             // Đang trong hang mà mất mạng (theo workflow.svg: "lúc đăng nhập vào thì đứng ở trường hr không phải hang -> Di chuyển đến NPC Hang động theo cấp độ")
             if (inCaveProgress && me != null && me.mapId() >= 0) {
                 long elapsed = runStartTime > 0 ? (System.currentTimeMillis() - runStartTime) : 0;
-                if (elapsed < TimeUnit.MINUTES.toMillis(30)) {
+                if (elapsed < TimeUnit.MINUTES.toMillis(70)) {
                     e.notice("[HANG ĐỘNG] Mất mạng khi đang trong hang -> Đăng nhập lại tại Trường Haruna. Di chuyển đến NPC Hang động theo cấp độ để vào lại hang tiếp tục chiến đấu!");
                     startReenterThread();
                     return;
                 } else {
-                    e.notice("[HANG ĐỘNG] Thời gian hang động đã quá 30 phút -> Nhận rương và quay về bãi cày.");
+                    e.notice("[HANG ĐỘNG] Thời gian phiên hang động đã quá hạn -> Nhận rương và quay về bãi cày.");
                     inCaveProgress = false;
                     pendingReturnToFarm = true;
                     saveSettings();
@@ -552,7 +552,7 @@ public final class CaveRuntime {
                 List<String> partyMembers = getPartyMembers();
 
                 long disconnectDeadline = -1; // Chỉ đếm ngược khi có thành viên bị disconnect
-                long maxWaitTotalDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(15);
+                long maxWaitTotalDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(7);
 
                 while (running && !e.isClosed() && System.currentTimeMillis() < maxWaitTotalDeadline) {
                     boolean allReady = true;
@@ -639,7 +639,7 @@ public final class CaveRuntime {
                 e.notice("[HANG ĐỘNG] Vai trò: THÀNH VIÊN. Đang chờ trưởng nhóm mở cửa hang động (không gửi packet trước)...");
                 currentStep = "Chờ trưởng nhóm mở cửa hang";
                 // Thành viên chờ server thông báo trưởng nhóm đã mở cửa hang, tuyệt đối không spam packet
-                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(8);
+                long waitLeaderDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(7);
                 while (running && !e.isClosed() && System.currentTimeMillis() < waitLeaderDeadline) {
                     if (isInCaveMap()) break;
                     if (isCaveDoorOpenedNotice()) {
@@ -712,12 +712,10 @@ public final class CaveRuntime {
 
         // 7. Giám sát trận đánh trong hang động
         // Tự động chuyển phòng qua cG.c, tiêu diệt quái/boss.
-        // Hang động NSO có thời hạn tối đa 30 phút. Khi hoàn thành hang hoặc hết giờ,
+        // Hang động NSO có thời hạn tối đa 60 phút. Khi hoàn thành hang hoặc hết giờ,
         // máy chủ (server) sẽ TỰ ĐỘNG đưa tất cả nhân vật ra lại Trường Haruna (map 27).
         // TUYỆT ĐỐI KHÔNG tự ý dùng lệnh 'hr' hoặc thoát hang giữa chừng!
-        long remainingMs = Math.max(TimeUnit.MINUTES.toMillis(5),
-                TimeUnit.MINUTES.toMillis(31) - Math.max(0L, System.currentTimeMillis() - runStartTime));
-        long caveMaxDeadline = System.currentTimeMillis() + remainingMs;
+        long caveMaxDeadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(65);
         int harunaConfirmedSeconds = 0;
         int unknownOutsideSeconds = 0;
         long lastStatusNotice = System.currentTimeMillis();
@@ -749,9 +747,7 @@ public final class CaveRuntime {
                 // Định kỳ mỗi 3 phút thông báo tiến trình đánh hang để người dùng theo dõi
                 if (System.currentTimeMillis() - lastStatusNotice >= TimeUnit.MINUTES.toMillis(3)) {
                     lastStatusNotice = System.currentTimeMillis();
-                    long remainingMin = Math.max(0, (caveMaxDeadline - System.currentTimeMillis()) / 60000);
-                    e.notice(String.format("[HANG ĐỘNG] Đang đánh quái trong hang (Map %d, thời gian còn ~%d phút)...",
-                            curMap, remainingMin));
+                    e.notice(String.format("[HANG ĐỘNG] Đang đánh quái trong hang (Map %d)...", curMap));
                 }
             } else if (curMap == 27) {
                 // Đang ở Trường Haruna. Server tự động đưa ra Haruna khi hoàn thành hang hoặc hết giờ.
@@ -785,14 +781,28 @@ public final class CaveRuntime {
         // Đảm bảo nhân vật có mặt tại Trường Haruna (map 27) để nhận rương
         // Nếu đã ở Haruna (curMap == 27), tuyệt đối không gọi travelToHarunaWithRevive() để tránh spam lệnh 'hr'
         if (getMapId() != 27) {
-            e.notice("[HANG ĐỘNG] Đang di chuyển về Trường Haruna để nhận rương...");
+            e.notice("[HANG ĐỘNG] Đang di chuyển về Trường Haruna để kiểm tra và nhận rương...");
             travelToHarunaWithRevive();
         }
         if (!running || e.isClosed()) {
             return;
         }
 
-        // 8. Gặp NPC Kanata nhận phần thưởng rương hang động
+        // 8. Thử vào lại hang 1 lần tại NPC Kanata để chắc chắn hang đã kết thúc / server từ chối / hết lượt
+        currentStep = "Xác nhận kết thúc hang tại NPC Kanata";
+        boolean ended = verifyCaveEndedAtKanata();
+        if (!running || e.isClosed()) {
+            return;
+        }
+        if (!ended && isInCaveMap()) {
+            e.notice("[HANG ĐỘNG] Nhân vật vẫn vào lại được hang động -> Tiếp tục chiến đấu trong hang!");
+            inCaveProgress = true;
+            e.legacyCommand("ts");
+            executeCaveFightAndReturn();
+            return;
+        }
+
+        // 9. Gặp NPC Kanata nhận phần thưởng rương hang động
         inCaveProgress = false;
         pendingReturnToFarm = true;
         saveSettings();
@@ -805,11 +815,63 @@ public final class CaveRuntime {
         saveSettings();
         e.notice(String.format("[HANG ĐỘNG] Đã hoàn thành lượt đi hang %d/2 hôm nay!", cavesCompletedToday));
 
-        // 9. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
+        // 10. Khôi phục trạng thái up ban đầu (die về làng rồi gm ra bãi)
         returnToOriginalFarm();
 
         currentStep = "Hoàn tất lượt hang động";
         e.notice("[HANG ĐỘNG] Hoàn tất lượt đi hang động!");
+    }
+
+    /**
+     * Thử vào lại hang 1 lần tại NPC Kanata sau khi ra Haruna để kiểm tra chắc chắn
+     * hang đã kết thúc / hết lượt trước khi nhận rương phần thưởng.
+     */
+    public boolean verifyCaveEndedAtKanata() {
+        try {
+            int beforeMsgCount = e.messages().size();
+            e.notice("[HANG ĐỘNG] Thử vào lại hang tại NPC Kanata để xác nhận trạng thái hang động...");
+            talkKanataEnterCave();
+
+            // Chờ phản hồi từ server trong 2.5 giây
+            long waitEnd = System.currentTimeMillis() + 2500;
+            String serverFeedback = null;
+            while (System.currentTimeMillis() < waitEnd && !e.isClosed()) {
+                Thread.sleep(250);
+                if (isInCaveMap()) {
+                    return false;
+                }
+                var screen = e.screen();
+                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen)) {
+                    String title = screen.title();
+                    if (title != null && !title.isEmpty()) {
+                        serverFeedback = title.replace("\n", " ").trim();
+                        if (screen.options() != null && !screen.options().isEmpty()) {
+                            e.choose(screen.revision(), 0, "");
+                        }
+                        break;
+                    }
+                }
+                List<String> msgs = e.messages();
+                for (int i = beforeMsgCount; i < msgs.size(); i++) {
+                    String m = msgs.get(i);
+                    if (m != null && !m.startsWith("[HANG ĐỘNG]") && !m.startsWith("[PBE")) {
+                        serverFeedback = m;
+                        break;
+                    }
+                }
+                if (serverFeedback != null) break;
+            }
+
+            if (serverFeedback != null) {
+                e.notice(String.format("[HANG ĐỘNG] Server phản hồi: '%s' -> Xác nhận hang đã kết thúc!", serverFeedback));
+            } else {
+                e.notice("[HANG ĐỘNG] Không thể vào lại hang -> Xác nhận hang đã kết thúc.");
+            }
+            return true;
+        } catch (Throwable t) {
+            e.notice("[HANG ĐỘNG] Lỗi kiểm tra xác nhận hang: " + t.getMessage());
+            return true;
+        }
     }
 
     /**

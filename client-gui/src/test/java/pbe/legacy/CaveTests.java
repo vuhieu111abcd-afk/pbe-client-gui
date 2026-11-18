@@ -24,6 +24,7 @@ public final class CaveTests {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
             testKanataClaimRewardFlow(tempDir);
+            testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
@@ -297,6 +298,31 @@ public final class CaveTests {
             check(!claimThread.isAlive(), "Claim thread finished");
             boolean sawAchievement = notices.stream().anyMatch(n -> n.contains("bảng thành tích"));
             check(sawAchievement, "Claim detected achievement board and clicked reward");
+        }
+    }
+
+    private static void testVerifyCaveEndedFlow(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Set player at Haruna (Map 27)
+            e.resumeLocation(27, 0);
+
+            // Giả lập server gửi tin nhắn thông báo hết lượt khi thử vào lại hang
+            CompletableFuture<Boolean> verifyFuture = CompletableFuture.supplyAsync(() -> cave.verifyCaveEndedAtKanata());
+            Thread.sleep(500);
+
+            // Giả lập server gửi tin nhắn
+            e.onServerNotice("Kanata: Hôm nay bạn đã hết lượt đi hang động!");
+
+            boolean ended = verifyFuture.get(5, TimeUnit.SECONDS);
+            check(ended, "verifyCaveEndedAtKanata returns true when cave ended");
+            boolean noticed = notices.stream().anyMatch(n -> n.contains("Hôm nay bạn đã hết lượt đi hang động") || n.contains("Xác nhận hang đã kết thúc"));
+            check(noticed, "verifyCaveEndedAtKanata captured server feedback notice");
         }
     }
 
