@@ -532,8 +532,62 @@ public final class LegacyEngine implements AutoCloseable {
         }
         return resumeTaskCommand();
     }
+    private volatile boolean partyConfigSanitized=false;
+    @SuppressWarnings("unchecked")
+    public void sanitizeAutoPartyConfig(){
+        try{
+            Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+            String myName=me!=null?Objects.toString(field(me,"aL","a",String.class),"").trim():"";
+            int role=(Integer)field(null,"A","b",int.class);
+            String leaderField=(String)field(null,"A","a",String.class);
+            Vector<Object> vec=(Vector<Object>)field(null,"A","a",type("cv"));
+            boolean changed=false;
+            if(role==0){
+                if(!myName.isEmpty()&&!myName.equals(leaderField)){
+                    set(null,"A","a",String.class,myName);
+                    changed=true;
+                }
+                if(vec!=null){
+                    List<String> cleaned=new ArrayList<>(5);
+                    for(Object item:vec.toArray()){
+                        if(!(item instanceof String s)){changed=true;continue;}
+                        String trimmed=s.trim();
+                        if(trimmed.isEmpty()){changed=true;continue;}
+                        if(!trimmed.equals(s))changed=true;
+                        if(!myName.isEmpty()&&trimmed.equalsIgnoreCase(myName)){changed=true;continue;}
+                        boolean duplicate=false;
+                        for(String ex:cleaned){if(ex.equalsIgnoreCase(trimmed)){duplicate=true;break;}}
+                        if(duplicate||cleaned.size()>=5){changed=true;continue;}
+                        cleaned.add(trimmed);
+                    }
+                    if(changed){
+                        vec.removeAllElements();
+                        for(String m:cleaned)vec.addElement(m);
+                    }
+                }
+            } else if(role==1){
+                if(leaderField!=null){
+                    String trimmed=leaderField.trim();
+                    String normalized=trimmed.isEmpty()?null:trimmed;
+                    if(!Objects.equals(leaderField,normalized)){
+                        set(null,"A","a",String.class,normalized);
+                        changed=true;
+                    }
+                }
+                if(vec!=null&&!vec.isEmpty()){
+                    vec.removeAllElements();
+                    changed=true;
+                }
+            }
+            if(changed){
+                try{call(null,"A","C",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+            }
+            if(!myName.isEmpty())partyConfigSanitized=true;
+        }catch(Throwable ignored){}
+    }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){
+        if(!partyConfigSanitized)sanitizeAutoPartyConfig();
         if(auto50!=null)auto50.checkActive();
         if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}
         if(cave!=null){
@@ -705,6 +759,7 @@ public final class LegacyEngine implements AutoCloseable {
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
         }
+        if(command.equals("t")||command.startsWith("t ")||command.equals("sn"))sanitizeAutoPartyConfig();
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
@@ -773,6 +828,8 @@ public final class LegacyEngine implements AutoCloseable {
             form.listener.commandAction(command,form);
             if(form instanceof Form f&&"Menu pk âm kinh nghiệm".equals(f.title)){
                 postSavePkNegativeForm();
+            } else if(form instanceof Form f&&"Auto nhóm".equals(f.title)){
+                sanitizeAutoPartyConfig();
             }
             if(screen.revision()==rev)display(form);
         });
@@ -847,6 +904,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(closed)return;
         try{receiver.execute(()->submit(()->{
         if(ticking)return;ticking=true;
+        sanitizeAutoPartyConfig();
         call(null,"A","n",void.class,new Class<?>[0]);
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));

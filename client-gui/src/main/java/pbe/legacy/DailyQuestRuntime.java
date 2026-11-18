@@ -151,14 +151,6 @@ public final class DailyQuestRuntime {
                 try {
                     e.submit(() -> {
                         try { e.set(null, "n", "f", int.class, 0); } catch (Throwable ignored) {}
-                        try {
-                            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
-                            if (me != null) e.set(me, "aL", "J", int.class, 20);
-                        } catch (Throwable ignored) {}
-                        try {
-                            Object bpMe = e.field(null, "bP", "a", e.type("aL"));
-                            if (bpMe != null) e.set(bpMe, "aL", "J", int.class, 20);
-                        } catch (Throwable ignored) {}
                     });
                 } catch (Throwable ignored) {}
                 e.notice("[NVHN] Đã qua 00:00 ngày mới -> Tự động reset doneToday = false!");
@@ -497,10 +489,27 @@ public final class DailyQuestRuntime {
         }
     }
 
+    private long computeAccountStaggerMs() {
+        try {
+            var st = e.liveStats();
+            if (st == null || st.level() <= 0) return 0L; // Không làm chậm môi trường unit test offline
+            String name = st.name();
+            if (name == null || name.isEmpty()) name = e.characterName();
+            if (name == null || name.isEmpty()) return 0L;
+            return (Math.abs(name.hashCode()) % 6) * 900L;
+        } catch (Throwable ignored) {
+            return 0L;
+        }
+    }
+
     private void runSequence() {
         farmRestored = false;
         startMessageIndex = e.messages().size();
         try {
+            long initStagger = computeAccountStaggerMs();
+            if (initStagger > 0 && !resumingFromReconnect) {
+                Thread.sleep(initStagger);
+            }
             // 1. Capture current farming state (Tầng 1 Bất Biến)
             currentStep = "Lưu trạng thái farm ban đầu";
             LegacyEngine.LiveStats cur = e.liveStats();
@@ -854,7 +863,7 @@ public final class DailyQuestRuntime {
             // -> inProgress = false, Done today = true (reset 00:00)
             // -> gm savedHomeMap hoặc setting trong cài đặt, về đến nơi chat ltd để lưu lại toạ độ ban đầu
             // -> Quay lại savedFarm, gõ lại lệnh farmCommand
-            if (running && !e.isClosed() && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
+            if (running && !e.isClosed() && !farmRestored && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
                 inProgress = false;
                 doneToday = true;
                 pendingReturnToFarm = true;
@@ -869,7 +878,7 @@ public final class DailyQuestRuntime {
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tiến trình: " + t.getMessage());
         } finally {
-            if (!e.isClosed() && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
+            if (!farmRestored && !e.isClosed() && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
                 inProgress = false;
                 doneToday = true;
                 pendingReturnToFarm = true;
@@ -881,38 +890,10 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Lấy số lượng nhiệm vụ hằng ngày CÒN LẠI (.../20) trực tiếp từ thông tin nhân vật:
-     * - 20/20: còn 20 NV chưa làm
-     * - 10/20: còn 10 NV chưa làm
-     * - 0/20: hết nhiệm vụ hôm nay -> dừng trigger
+     * Lấy số lượng nhiệm vụ hằng ngày CÒN LẠI (.../20) từ biến đếm chuẩn n.f khi tương tác Rikudou:
+     * (Tuyệt đối KHÔNG đọc aL.J vì gói ME_LOAD_ALL lúc login không gửi aL.J khiến aL.J mặc định = 0!)
      */
     public int getClientRemainingQuests() {
-        try {
-            var stats = e.liveStats();
-            if (stats != null && stats.level() > 0) {
-                Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
-                if (me != null) {
-                    Object val = e.field(me, "aL", "J", int.class);
-                    if (val instanceof Integer count && count >= 0 && count <= 20) {
-                        return count;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        try {
-            var stats = e.liveStats();
-            if (stats != null && stats.level() > 0) {
-                Object bpMe = e.field(null, "bP", "a", e.type("aL"));
-                if (bpMe != null) {
-                    Object val = e.field(bpMe, "aL", "J", int.class);
-                    if (val instanceof Integer count && count >= 0 && count <= 20) {
-                        return count;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
         try {
             Object nf = e.field(null, "n", "f", int.class);
             if (nf instanceof Integer count) {
@@ -1121,7 +1102,13 @@ public final class DailyQuestRuntime {
      * Khi xong chuỗi NVHN: Quay lại làng lưu tọa độ gốc để LTD lại, sau đó gm ra map và khu đang treo để tiếp tục auto.
      */
     public void returnToOriginalFarm() {
-        if (farmRestored) return;
+        if (farmRestored) {
+            if (!e.isClosed() && pendingReturnToFarm) {
+                pendingReturnToFarm = false;
+                saveSettings();
+            }
+            return;
+        }
         if (e.isClosed()) return;
         farmRestored = true;
         inProgress = false;
@@ -1131,6 +1118,10 @@ public final class DailyQuestRuntime {
         savedNvhnCommand = "";
         saveSettings();
         try {
+            long stagger = computeAccountStaggerMs();
+            if (stagger > 0) {
+                Thread.sleep(stagger / 2);
+            }
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
 
             // 1. Khôi phục lại nơi lưu tọa độ tại làng gốc (homeMap):
@@ -1162,9 +1153,10 @@ public final class DailyQuestRuntime {
                 }
                 if (e.isClosed()) return;
                 if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
-                    if (savedFarmZone >= 0) {
+                    if (savedFarmZone >= 0 && e.liveStats().zone() != savedFarmZone) {
                         e.legacyCommand("k" + savedFarmZone);
                         e.waitForLocation(savedFarmMap, savedFarmZone);
+                        Thread.sleep(1000);
                     }
                     Thread.sleep(500);
                     String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";

@@ -511,6 +511,47 @@ public final class DailyQuestTests {
             check(!Boolean.TRUE.equals(e.field(null, "cG", "c", boolean.class)), "forceStopAllAutoTasks cancels active gm cG.c");
             check(!e.pkNegativeResumePending(), "forceStopAllAutoTasks clears resumePkNegative");
             dq.stopByUser();
+
+            // Kiểm tra 3 lỗi thực tế từ log:
+            // (A) aL.J mặc định = 0 lúc login không được làm getClientRemainingQuests() báo sai = 0!
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            if (me != null) {
+                e.set(me, "aL", "n", int.class, 65);
+                e.set(me, "aL", "a", String.class, "hjeuvu1");
+                e.set(me, "aL", "J", int.class, 0); // Mặc định lúc login gói ME_LOAD_ALL chưa có aL.J
+            }
+            e.set(null, "n", "f", int.class, 0);
+            check(dq.getClientRemainingQuests() == -1, "Default aL.J=0 on login does NOT falsely report 0 remaining quests");
+            check(!dq.isDailyQuestsExhausted(), "Default aL.J=0 on login does NOT falsely trigger exhausted");
+
+            // (B) returnToOriginalFarm() khi farmRestored=true tuyệt đối không để pendingReturnToFarm=true gây chạy 2 vòng về làng 38!
+            var farmRestoredField = DailyQuestRuntime.class.getDeclaredField("farmRestored");
+            farmRestoredField.setAccessible(true);
+            var pendingReturnField = DailyQuestRuntime.class.getDeclaredField("pendingReturnToFarm");
+            pendingReturnField.setAccessible(true);
+            farmRestoredField.setBoolean(dq, true);
+            pendingReturnField.setBoolean(dq, true);
+            dq.returnToOriginalFarm();
+            check(!dq.pendingReturnToFarm(), "returnToOriginalFarm clears pendingReturnToFarm even if farmRestored is already true");
+
+            // (C) sanitizeAutoPartyConfig: khi A.b = 0 (Trưởng nhóm), đồng bộ A.a(String)=myName và cắt gọn tối đa 5 thành viên (nhóm 6 người tính cả trưởng nhóm)
+            e.set(null, "A", "b", int.class, 0);
+            e.set(null, "A", "a", String.class, "accCloneCuOffline");
+            @SuppressWarnings("unchecked")
+            Vector<Object> partyVec = (Vector<Object>) e.field(null, "A", "a", e.type("cv"));
+            partyVec.removeAllElements();
+            partyVec.addElement("hjeuvu1"); // Trùng tên trưởng nhóm -> loại
+            partyVec.addElement(" hjeuvu2 ");
+            partyVec.addElement("hjeuvu3");
+            partyVec.addElement("lv20full4");
+            partyVec.addElement("quatbuff51");
+            partyVec.addElement("duuccivg");
+            partyVec.addElement("accOfflineThu6"); // Thành viên thứ 6 thừa -> phải cắt bỏ vì nhóm chỉ có 6 người tính cả trưởng nhóm (5 thành viên)!
+            e.sanitizeAutoPartyConfig();
+            check("hjeuvu1".equals(e.field(null, "A", "a", String.class)), "sanitizeAutoPartyConfig syncs hidden leader name A.a(String) to hjeuvu1");
+            check(partyVec.size() == 5, "sanitizeAutoPartyConfig caps party member list to max 5 members (6 including leader)");
+            check("hjeuvu2".equals(partyVec.get(0)) && "duuccivg".equals(partyVec.get(4)), "sanitizeAutoPartyConfig keeps exact 5 trimmed valid members");
+            check(!partyVec.contains("accOfflineThu6") && !partyVec.contains("hjeuvu1"), "sanitizeAutoPartyConfig removes 6th hidden member and self");
         }
     }
 }
