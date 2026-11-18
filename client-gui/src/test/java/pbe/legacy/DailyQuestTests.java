@@ -493,6 +493,24 @@ public final class DailyQuestTests {
 
             check(!dq.doneToday(), "doneToday automatically resets to false at 00:00");
             check(!dq.isDailyQuestsExhausted(), "Stale n.f=21 and yesterday's chat messages are cleared at 00:00");
+
+            // Kiểm tra Reconnect khi inProgress = true:
+            // 1) Kể cả khi enabled = false (bấm Chạy ngay / nvhn start bằng tay), shouldResumeOnReconnect vẫn phải = true (không rơi về ts thường!)
+            dq.setEnabled(false);
+            inProgField.setBoolean(dq, true);
+            check(dq.shouldResumeOnReconnect(), "shouldResumeOnReconnect is true when inProgress=true even if schedule enabled=false");
+
+            // 2) forceStopAllAutoTasks() phải xóa sạch luồng ts (A.a), s.b, cG.c và cờ PK âm để không kéo nhân vật rời khỏi Haruna sau khi die
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            e.resumePkNegative(true);
+            e.set(null, "cG", "c", boolean.class, true);
+            check(e.field(null, "A", "a", e.type("c")) != null, "Precondition: A.a has ts task before forceStop");
+            dq.forceStopAllAutoTasks();
+            check(e.field(null, "A", "a", e.type("c")) == null, "forceStopAllAutoTasks clears A.a (ts task)");
+            check(e.field(null, "s", "b", e.type("c")) == null, "forceStopAllAutoTasks clears s.b");
+            check(!Boolean.TRUE.equals(e.field(null, "cG", "c", boolean.class)), "forceStopAllAutoTasks cancels active gm cG.c");
+            check(!e.pkNegativeResumePending(), "forceStopAllAutoTasks clears resumePkNegative");
+            dq.stopByUser();
         }
     }
 }

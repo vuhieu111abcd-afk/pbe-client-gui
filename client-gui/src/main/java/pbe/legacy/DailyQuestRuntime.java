@@ -175,14 +175,31 @@ public final class DailyQuestRuntime {
     public int savedHomeMap() { return savedHomeMap; }
 
     public boolean shouldResumeOnReconnect() {
-        return enabled && ((inProgress && !doneToday) || pendingReturnToFarm);
+        return (inProgress && !doneToday) || pendingReturnToFarm;
+    }
+
+    /**
+     * Tạm dừng triệt để mọi tác vụ auto ('p', xóa A.a, s.b, hủy luồng chạy map cG.c và cờ PK âm)
+     * để nhân vật tuyệt đối không tự chạy đi map treo sau khi hồi sinh ở Haruna.
+     */
+    public void forceStopAllAutoTasks() {
+        try {
+            e.resumePkNegative(false);
+            e.submit(() -> {
+                try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "p"); } catch (Throwable ignored) {}
+                try { e.set(null, "A", "a", e.type("c"), null); } catch (Throwable ignored) {}
+                try { e.set(null, "s", "b", e.type("c"), null); } catch (Throwable ignored) {}
+                try { e.set(null, "cG", "c", boolean.class, false); } catch (Throwable ignored) {}
+            }).get(3, TimeUnit.SECONDS);
+        } catch (Throwable ignored) {}
     }
 
     public synchronized void resumeAfterReconnect() {
-        if (!enabled || running || e.isClosed() || !e.ready()) return;
-        if (isBusyWithOtherActivity()) return;
+        if (running || e.isClosed() || !e.ready()) return;
+        if (e.cave() != null && (e.cave().isRunning() || e.cave().shouldResumeOnReconnect())) return;
+        forceStopAllAutoTasks();
         if (pendingReturnToFarm && !inProgress) {
-            e.notice("[NVHN] Kết nối lại khi đang dở bước khôi phục bãi gốc -> Tiếp tục về làng gốc ltd và ra bãi cày!");
+            e.notice("[NVHN] Kết nối lại khi đang dở bước khôi phục bãi gốc -> Tạm dừng auto 'p', tiếp tục về làng gốc ltd và ra bãi cày!");
             running = true;
             farmRestored = false;
             executionThread = new Thread(() -> {
@@ -191,6 +208,7 @@ public final class DailyQuestRuntime {
                     while (!e.isClosed() && (e.liveStats() == null || e.liveStats().mapId() < 0) && System.currentTimeMillis() < waitMap) {
                         Thread.sleep(200);
                     }
+                    forceStopAllAutoTasks();
                     returnToOriginalFarm();
                 } catch (Throwable ignored) {
                 } finally {
@@ -202,9 +220,8 @@ public final class DailyQuestRuntime {
             executionThread.start();
             return;
         }
-        if (doneToday || isDailyQuestsExhausted() || getClientRemainingQuests() == 0) {
+        if (doneToday) {
             inProgress = false;
-            doneToday = true;
             if (harunaLtdSaved && savedFarmMap > 0) {
                 pendingReturnToFarm = true;
                 saveSettings();
@@ -215,7 +232,7 @@ public final class DailyQuestRuntime {
             }
             return;
         }
-        e.notice("[NVHN] Đăng nhập lại khi inProgress=true -> Tự sát (die) về Haruna tiếp tục làm nhiệm vụ!");
+        e.notice("[NVHN] Kết nối lại khi inProgress=true -> Tạm dừng auto ('p'), tự sát ('die') hồi sinh về Haruna rồi kiểm tra trạng thái NPC Rikudou!");
         startInternal(true);
     }
 
@@ -424,8 +441,9 @@ public final class DailyQuestRuntime {
 
     public void dieToHaruna() {
         try {
-            currentStep = "Tự sát về Haruna";
-            e.notice("[NVHN] Gửi lệnh 'die' tự sát để hồi sinh về Trường Haruna...");
+            currentStep = "Tạm dừng auto & tự sát về Haruna";
+            forceStopAllAutoTasks();
+            e.notice("[NVHN] Đã tắt auto ('p') -> Gửi lệnh 'die' tự sát để hồi sinh về Trường Haruna...");
             e.legacyCommand("die");
             long dieWait = System.currentTimeMillis() + 5000;
             while (running && !e.isClosed() && System.currentTimeMillis() < dieWait) {
@@ -443,8 +461,10 @@ public final class DailyQuestRuntime {
                     Thread.sleep(250);
                 }
             }
+            forceStopAllAutoTasks();
             Thread.sleep(500);
             ensureAtHarunaAlive();
+            forceStopAllAutoTasks();
         } catch (Throwable ignored) {}
     }
 
@@ -555,15 +575,16 @@ public final class DailyQuestRuntime {
                 saveSettings();
                 e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
             } else if (!harunaLtdSaved) {
-                // Rớt mạng trên đường về Haruna khi chưa kịp lưu ltd -> Chạy về Haruna và lưu ltd trước!
-                e.notice("[NVHN] Kết nối lại khi chưa kịp lưu ltd tại Haruna -> Di chuyển về Haruna và chat 'ltd'...");
-                e.legacyCommand("p");
+                // Rớt mạng trên đường về Haruna khi chưa kịp lưu ltd -> Tạm dừng auto 'p', chạy về Haruna và lưu ltd trước!
+                e.notice("[NVHN] Kết nối lại khi chưa kịp lưu ltd tại Haruna -> Tạm dừng auto ('p'), di chuyển về Haruna và chat 'ltd'...");
+                forceStopAllAutoTasks();
                 Thread.sleep(300);
                 if (!travelToHarunaWithRevive()) {
                     e.notice("[NVHN] Không thể di chuyển đến Trường Haruna (map 27).");
                     running = false;
                     return;
                 }
+                forceStopAllAutoTasks();
                 currentStep = "Lưu tọa độ tạm thời tại Haruna (ltd)";
                 e.legacyCommand("ltd");
                 Thread.sleep(1000);
@@ -571,8 +592,13 @@ public final class DailyQuestRuntime {
                 saveSettings();
                 e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
             } else {
-                // Nhánh Reconnect theo workflow.svg: "tránh lỗi thì ở đây cứ thực hiện lệnh die để hồi sinh tại haruna"
-                e.legacyCommand("p");
+                // Nhánh Reconnect chuẩn: Tạm dừng toàn bộ auto ('p') -> die hồi sinh đứng ở Haruna -> mới kiểm tra trạng thái NPC Rikudou!
+                isFarmingQuest = false;
+                currentQuestMap = -1;
+                currentQuestZone = -1;
+                savedNvhnCommand = "";
+                saveSettings();
+                forceStopAllAutoTasks();
                 Thread.sleep(300);
                 // Nếu rớt mạng ngay trong lò đập đồ Kojin mà túi vẫn <= 5 ô thì dọn nốt tại Kojin K20 trước khi die về Haruna
                 if (cur.mapId() == 10 && freeBagSlots() <= 5 && e.gear() != null && e.gear().canClearBagAtVillage()) {
@@ -580,7 +606,7 @@ public final class DailyQuestRuntime {
                     clearBagAtKojin();
                 }
                 if (!running || e.isClosed()) return;
-                e.notice("[NVHN] Kết nối lại khi đang dở NVHN (inProgress=true) -> Thực hiện lệnh 'die' để hồi sinh tại Haruna...");
+                e.notice("[NVHN] Kết nối lại khi inProgress=true -> Đã tạm dừng auto ('p'), thực hiện 'die' hồi sinh về Haruna để gặp Rikudou!");
                 dieToHaruna();
             }
 

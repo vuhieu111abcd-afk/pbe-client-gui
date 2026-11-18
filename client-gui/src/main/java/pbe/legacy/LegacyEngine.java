@@ -851,6 +851,12 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+        if((dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect())||(cave!=null&&cave.shouldResumeOnReconnect())){
+            resumePkNegative=false;
+            try{set(null,"A","a",type("c"),null);}catch(Throwable ignored){}
+            try{set(null,"s","b",type("c"),null);}catch(Throwable ignored){}
+            try{set(null,"cG","c",boolean.class,false);}catch(Throwable ignored){}
+        }
         if(resumeAuto50||!resumeTaskCommand.isEmpty()||(cave!=null&&cave.shouldResumeOnReconnect())||(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()))resumeAutomation();
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }
@@ -873,44 +879,16 @@ public final class LegacyEngine implements AutoCloseable {
                     return;
                 }
                 if(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()){
+                    resumePkNegative=false;
+                    dailyQuest.forceStopAllAutoTasks();
                     long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
                     while(!closed&&System.nanoTime()<deadline){
                         LiveStats cur=liveStats();
                         if(cur!=null&&cur.mapId()>=0)break;
                         Thread.sleep(250);
                     }
+                    dailyQuest.forceStopAllAutoTasks();
                     reviveIfDead();
-                    if(resumePkNegative){
-                        if(isPkNegativeCompleted()){
-                            resumePkNegative=false;
-                            notice("PK âm đã đạt mức yêu cầu (>15% kinh nghiệm âm); tiếp tục NVHN");
-                        } else {
-                            int actMap=dailyQuest.savedActiveMap();
-                            int actZone=dailyQuest.savedActiveZone();
-                            String actCmd=dailyQuest.savedActiveCommand();
-                            if(actCmd==null||actCmd.isEmpty())actCmd="ts";
-                            final String pkRestoreCmd=actCmd;
-                            submit(()->{
-                                boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},pkRestoreCmd);
-                                if(handled){
-                                    Object curTask=field(null,"A","a",type("c"));
-                                    if(curTask!=null&&!type("s").isInstance(curTask)){
-                                        if(actMap>=0&&actZone>=0){
-                                            set(curTask,"c","a",int.class,actMap);
-                                            set(curTask,"c","b",int.class,actZone);
-                                        }
-                                        Object pk=type("s").getConstructor().newInstance();
-                                        set(null,"s","b",type("c"),curTask);
-                                        call(pk,"s","n",void.class,new Class<?>[0]);
-                                        call(null,"A","a",void.class,new Class<?>[]{type("c")},pk);
-                                    }
-                                }
-                                resumePkNegative=false;
-                                resumeComplete=true;
-                            }).get(10,TimeUnit.SECONDS);
-                            return;
-                        }
-                    }
                     dailyQuest.resumeAfterReconnect();
                     resumeComplete=true;
                     return;
