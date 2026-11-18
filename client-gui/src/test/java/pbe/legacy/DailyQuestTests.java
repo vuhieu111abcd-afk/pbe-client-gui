@@ -29,6 +29,7 @@ public final class DailyQuestTests {
             testClientDailyQuestCountSync(tempDir);
             testYieldToDailyQuest(tempDir);
             testClientRootMenuExclusion(tempDir);
+            testTwoLayerSavedActiveAndFreshStart(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -288,25 +289,28 @@ public final class DailyQuestTests {
             DailyQuestRuntime dq = e.dailyQuest();
 
             dq.setEnabled(true);
+            dq.setDoneToday(false);
             dq.setScheduleTimes("00:01"); // Giờ sớm trong ngày (chắc chắn đã qua)
 
-            var qCountField = DailyQuestRuntime.class.getDeclaredField("questsCompletedToday");
-            qCountField.setAccessible(true);
-            qCountField.setInt(dq, 10); // Chưa xong 20 NV
-
-            // checkSchedule phát hiện đã qua giờ cài đặt và chưa đủ 20 NV -> tự kích hoạt
+            // checkSchedule phát hiện đã qua giờ cài đặt và chưa doneToday -> tự kích hoạt
             dq.checkSchedule();
-            check(dq.isInProgress(), "inProgress becomes true when past schedule time and quests < 20");
-            check(dq.isRunning(), "isRunning becomes true when past schedule time and quests < 20");
+            check(dq.isInProgress(), "inProgress becomes true when past schedule time and not doneToday");
 
             dq.stopByUser();
             check(!dq.isInProgress(), "inProgress false after stopByUser");
 
-            // Khi đã đủ 20/20 NV -> checkSchedule không kích hoạt nữa
-            qCountField.setInt(dq, 20);
+            // Khi doneToday = true (Rikudou báo hết NV hôm nay) -> checkSchedule không kích hoạt nữa
+            dq.setDoneToday(true);
             dq.checkSchedule();
-            check(!dq.isInProgress(), "Does not start when already completed 20 quests");
-            check(!dq.isRunning(), "Does not run when already completed 20 quests");
+            check(!dq.isInProgress(), "Does not start when doneToday is true");
+            check(!dq.isRunning(), "Does not run when doneToday is true");
+
+            // Khi n.f = 21 (client báo hết NV hôm nay) -> checkSchedule cũng không kích hoạt
+            dq.setDoneToday(false);
+            e.set(null, "n", "f", int.class, 21);
+            dq.checkSchedule();
+            check(!dq.isInProgress(), "Does not start when n.f >= 21 (exhausted)");
+            e.set(null, "n", "f", int.class, 0);
         }
     }
 
@@ -351,14 +355,12 @@ public final class DailyQuestTests {
             inProgField.setBoolean(dq, true);
             check(dq.shouldYieldToDailyQuest(), "Enabled + inProgress NVHN yields");
 
-            // 3. Khi đã hoàn thành 20 NV -> shouldYieldToDailyQuest() = false
-            var qCountField = DailyQuestRuntime.class.getDeclaredField("questsCompletedToday");
-            qCountField.setAccessible(true);
-            qCountField.setInt(dq, 20);
-            check(!dq.shouldYieldToDailyQuest(), "20/20 completed NVHN does not yield");
+            // 3. Khi doneToday = true hoặc n.f = 21 -> shouldYieldToDailyQuest() = false
+            dq.setDoneToday(true);
+            check(!dq.shouldYieldToDailyQuest(), "doneToday NVHN does not yield");
 
-            // 4. Reset count và test schedule time passed
-            qCountField.setInt(dq, 0);
+            // 4. Reset doneToday và test schedule time passed
+            dq.setDoneToday(false);
             inProgField.setBoolean(dq, false);
             dq.setScheduleTimes("00:00"); // 00:00 always passed during day
             check(dq.shouldYieldToDailyQuest(), "Scheduled time passed yields to NVHN");
@@ -406,6 +408,91 @@ public final class DailyQuestTests {
             // 5. Check findDailyQuestMenuIndex with rootScreen -> falls back to 1, doesn't match root menu option 19
             DailyQuestRuntime dq = e.dailyQuest();
             check(dq.findDailyQuestMenuIndex() == 1, "findDailyQuestMenuIndex ignores root menu and returns 1");
+        }
+    }
+
+    private static void testTwoLayerSavedActiveAndFreshStart(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "two-layer-");
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+            dq.setEnabled(true);
+
+            var inProgField = DailyQuestRuntime.class.getDeclaredField("inProgress");
+            inProgField.setAccessible(true);
+            var sMapField = DailyQuestRuntime.class.getDeclaredField("savedFarmMap");
+            sMapField.setAccessible(true);
+            var sZoneField = DailyQuestRuntime.class.getDeclaredField("savedFarmZone");
+            sZoneField.setAccessible(true);
+            var sCmdField = DailyQuestRuntime.class.getDeclaredField("savedFarmCommand");
+            sCmdField.setAccessible(true);
+            var qMapField = DailyQuestRuntime.class.getDeclaredField("currentQuestMap");
+            qMapField.setAccessible(true);
+            var qZoneField = DailyQuestRuntime.class.getDeclaredField("currentQuestZone");
+            qZoneField.setAccessible(true);
+            var qCmdField = DailyQuestRuntime.class.getDeclaredField("savedNvhnCommand");
+            qCmdField.setAccessible(true);
+            var farmingField = DailyQuestRuntime.class.getDeclaredField("isFarmingQuest");
+            farmingField.setAccessible(true);
+
+            // Tầng 1: Bãi gốc 67 K20 ts
+            e.resumeLocation(67, 20);
+            e.resumeAutoTask("ts");
+            inProgField.setBoolean(dq, true);
+            sMapField.setInt(dq, 67);
+            sZoneField.setInt(dq, 20);
+            sCmdField.set(dq, "ts");
+
+            check(e.savedActiveMap() == 67, "Layer 1 active map is 67 when currentQuestMap == -1");
+            check(e.savedActiveZone() == 20, "Layer 1 active zone is 20 when currentQuestMap == -1");
+            check("ts".equals(e.savedActiveCommand()), "Layer 1 active command is ts");
+
+            // Tầng 2: Đang đánh quái NV tại Map 45 K18 tsx 12
+            qMapField.setInt(dq, 45);
+            qZoneField.setInt(dq, 18);
+            qCmdField.set(dq, "tsx 12");
+            farmingField.setBoolean(dq, true);
+            dq.saveSettings();
+
+            check(e.savedActiveMap() == 45, "Layer 2 active map switches to quest map 45");
+            check(e.savedActiveZone() == 18, "Layer 2 active zone switches to quest zone 18");
+            check("tsx 12".equals(e.savedActiveCommand()), "Layer 2 active command switches to tsx 12");
+            check(e.resumeMapId() == 45, "resumeMapId reflects Layer 2 quest map 45 while farming quest");
+            check("tsx 12".equals(e.resumeTaskCommand()), "resumeTaskCommand reflects tsx 12 while farming quest");
+
+            // Khi xong quest hiện tại (reset Tầng 2) -> tự lùi về Tầng 1
+            qMapField.setInt(dq, -1);
+            qZoneField.setInt(dq, -1);
+            qCmdField.set(dq, "");
+            farmingField.setBoolean(dq, false);
+            check(e.savedActiveMap() == 67, "Reverts to Layer 1 savedFarmMap 67 after quest mob done");
+            check("ts".equals(e.savedActiveCommand()), "Reverts to Layer 1 savedFarmCommand ts");
+
+            // Khi sang ngày mới / bắt đầu mới (inProgress = false nhưng savedFarmMap cũ = 67 vẫn còn trong RMS):
+            // resumingFromReconnect phải = false để cập nhật lại bãi mới thay vì nhảy nhầm vào nhánh die Reconnect!
+            inProgField.setBoolean(dq, false);
+            var resumeFlag = DailyQuestRuntime.class.getDeclaredField("resumingFromReconnect");
+            resumeFlag.setAccessible(true);
+            dq.start();
+            check(!resumeFlag.getBoolean(dq), "Fresh start with savedFarmMap > 0 does NOT set resumingFromReconnect");
+            dq.stopByUser();
+
+            // Kiểm tra tự động reset qua 00:00 ngày mới (kể cả khi treo xuyên đêm không reconnect, RAM còn lưu n.f = 21 & chat cũ)
+            dq.setDoneToday(true);
+            e.set(null, "n", "f", int.class, 21);
+            e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");
+            check(dq.doneToday(), "doneToday is true before midnight");
+            check(dq.isDailyQuestsExhausted(), "Exhausted before midnight");
+
+            // Giả lập lastDayChecked là của ngày hôm qua -> bước qua 00:00
+            var dayField = DailyQuestRuntime.class.getDeclaredField("lastDayChecked");
+            dayField.setAccessible(true);
+            dayField.setInt(dq, 2025001);
+            dq.checkMidnightReset();
+            e.awaitIdle();
+
+            check(!dq.doneToday(), "doneToday automatically resets to false at 00:00");
+            check(!dq.isDailyQuestsExhausted(), "Stale n.f=21 and yesterday's chat messages are cleared at 00:00");
         }
     }
 }

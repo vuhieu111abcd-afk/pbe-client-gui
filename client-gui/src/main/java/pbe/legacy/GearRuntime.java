@@ -101,11 +101,33 @@ public final class GearRuntime {
     public boolean isReturningToFarm(){return returningToFarm;}
     public boolean isInVillageMaintenance(){return inVillageMaintenance;}
     public boolean isBusyWithVillage(){return enabled&&(returningToVillage||returningToFarm||inVillageMaintenance);}
+    public boolean canClearBagAtVillage(){
+        if(!enabled)return false;
+        if(lootGearEnabled)return true;
+        try{
+            java.util.concurrent.CompletableFuture<Boolean> f=new java.util.concurrent.CompletableFuture<>();
+            e.submit(()->{try{Object me=player();f.complete(me!=null&&hasVillageWork(me));}catch(Throwable t){f.complete(false);}});
+            return Boolean.TRUE.equals(f.get(2,java.util.concurrent.TimeUnit.SECONDS));
+        }catch(Throwable ignored){
+            return upgradeGearEnabled;
+        }
+    }
+    public void triggerKojinMaintenance(){
+        if(!enabled)return;
+        inVillageMaintenance=true;
+        ensurePauseTicker();
+    }
+    public boolean hasPendingKojinWork(){
+        if(!enabled)return false;
+        if(pending!=null||toWear!=null)return true;
+        return inVillageMaintenance||returningToVillage;
+    }
     public int farmMap(){return farmMap;}
     public int farmZone(){return farmZone;}
     public String farmCommand(){return farmCommand;}
     public boolean hasFarmDestination(){
-        return (farmMap>=0&&!e.isVillage(farmMap))||(e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId()));
+        return (farmMap>=0&&!e.isVillage(farmMap)&&!CaveRuntime.isCaveMapId(farmMap))
+            ||(e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())&&!CaveRuntime.isCaveMapId(e.resumeMapId()));
     }
     void onNativeRevive(){
         if(!returningToVillage&&!returningToFarm&&!inVillageMaintenance){
@@ -131,7 +153,14 @@ public final class GearRuntime {
     }
     public boolean isPausingAuto(){
         if(!enabled)return false;
-        if(e.cave()!=null&&e.cave().isRunning())return false;
+        if(e.cave()!=null&&(e.cave().isRunning()||e.cave().shouldResumeOnReconnect()))return false;
+        if(e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress()||e.dailyQuest().pendingReturnToFarm())){
+            if(returningToVillage||inVillageMaintenance){
+                if(!e.closed)ensurePauseTicker();
+                return true;
+            }
+            return false;
+        }
         boolean inVillage=false;
         try{inVillage=village();}catch(Throwable ignored){}
         if(returningToVillage||returningToFarm||(inVillage&&inVillageMaintenance)){
@@ -1882,10 +1911,8 @@ public final class GearRuntime {
         int map=(Short)get(null,"cG","a",short.class);
         int zone=-1;
         try{zone=(Byte)get(null,"cG","b",byte.class);}catch(Exception ignored){}
-        if(e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress())){
-            if(map!=10||zone!=20)return false;
-        }
-        if(e.cave()!=null&&e.cave().isRunning())return false;
+        boolean dqActive=e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress()||e.dailyQuest().pendingReturnToFarm());
+        if(e.cave()!=null&&(e.cave().isRunning()||e.cave().shouldResumeOnReconnect())||CaveRuntime.isCaveMapId(map))return false;
         if(currentMapTracker!=map){
             currentMapTracker=map;
             mapArrivalTime=System.currentTimeMillis();
@@ -1903,6 +1930,8 @@ public final class GearRuntime {
         syncUnequippedBodyItems(me);
         if(recoverUnequippedBodyGear(me,false))return true;
         boolean isTown=village();
+        if(dqActive&&isTown&&map!=10)return false;
+        if(dqActive&&map==10&&!inVillageMaintenance&&!returningToVillage)return false;
         boolean remappingThroughTown=isTown&&isTaskRemappingToMonsterMap(task);
         if(remappingThroughTown&&free(me)>5){
             return false;
@@ -1916,8 +1945,16 @@ public final class GearRuntime {
             }
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
             if(!remappingThroughTown&&baitItem!=null&&number(baitItem,"aS","f")>0){
-                if(map==10&&zone!=20)return false;
-                openSplit(me);return true;
+                if(map==10&&zone!=20&&!zoneGivenUp){
+                    if(hasFarmDestination()&&!returningToVillage&&!returningToFarm){
+                        returningToVillage=true;
+                        inVillageMaintenance=true;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    openSplit(me);return true;
+                }
             }
         }
         boolean atKenshinto=atKenshintoVillage();
@@ -1977,20 +2014,28 @@ public final class GearRuntime {
                 }
             }
             // 4. Bán đồ rác tại làng Kenshinto
-            if(lootGearEnabled&&!remappingThroughTown&&atKenshinto&&!returningToVillage&&!returningToFarm){
-                if(map==10&&zone!=20)return false;
-                for(Object item:items(me,"a")){
-                    if(item==null||isBaitItem(me,item))continue;
-                    Verdict decision=classify(item);
-                    if(decision==Verdict.DROP)decision=Verdict.SELL;
-                    if(decision==Verdict.SELL){
-                        int slot=exactBagSlot(me,item);
-                        if(slot<0)slot=bagSlot(me,item);
-                        if(slot<0)continue;
-                        final int sellSlot=slot;
-                        try{e.set(item,"aS","c",int.class,sellSlot);}catch(Throwable ignored){}
-                        request(Action.SELL,item,sellSlot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},sellSlot,Math.max(1,number(item,"aS","d"))));
-                        return true;
+            if(lootGearEnabled&&hasSell&&!remappingThroughTown&&atKenshinto&&!returningToVillage&&!returningToFarm){
+                if(map==10&&zone!=20&&!zoneGivenUp){
+                    if(hasFarmDestination()){
+                        returningToVillage=true;
+                        inVillageMaintenance=true;
+                    } else {
+                        return false;
+                    }
+                } else {
+                    for(Object item:items(me,"a")){
+                        if(item==null||isBaitItem(me,item))continue;
+                        Verdict decision=classify(item);
+                        if(decision==Verdict.DROP)decision=Verdict.SELL;
+                        if(decision==Verdict.SELL){
+                            int slot=exactBagSlot(me,item);
+                            if(slot<0)slot=bagSlot(me,item);
+                            if(slot<0)continue;
+                            final int sellSlot=slot;
+                            try{e.set(item,"aS","c",int.class,sellSlot);}catch(Throwable ignored){}
+                            request(Action.SELL,item,sellSlot,()->e.call(service(),"bK","h",void.class,new Class<?>[]{int.class,int.class},sellSlot,Math.max(1,number(item,"aS","d"))));
+                            return true;
+                        }
                     }
                 }
             }
@@ -2017,7 +2062,15 @@ public final class GearRuntime {
         int targetMap=targetVillageMap();
         int targetZone=targetVillageZone();
 
+        // Khi đăng nhập lại tại Kojin (Map 10) ở khu != 20 mà túi còn đầy hoặc còn việc ở lò Kenshinto -> chuyển vào Khu 20 trước
+        if(map==10&&zone>=0&&zone!=20&&!zoneGivenUp&&!remappingThroughTown&&!returningToVillage&&!returningToFarm
+                &&hasFarmDestination()&&(needVillage||(lootGearEnabled&&free(me)<=5))){
+            returningToVillage=true;
+            inVillageMaintenance=true;
+        }
+
         if(remappingThroughTown){
+            if(dqActive)return false;
             boolean shouldReturnToVillage=free(me)<=5&&(lootGearEnabled||needVillage);
             if(!shouldReturnToVillage)return false;
             int taskMap=-1,taskZone=-1;
@@ -2058,6 +2111,30 @@ public final class GearRuntime {
 
         if(!isTown&&!returningToVillage&&!returningToFarm){
             if(isPkNegative(task))return false;
+            if(dqActive){
+                if(free(me)>2){
+                    for(Object drop:ground){
+                        if(flag(drop,"cB","a"))continue;
+                        Object tpl=get(drop,"cB","a",e.type("aV"));int id=(Short)get(tpl,"aV","a",short.class);
+                        byte kind=(Byte)get(tpl,"aV","a",byte.class);
+                        if(kind==26){
+                            boolean needBaitStone=useBait&&canUpgradeTarget&&(id>=0&&id<=3);
+                            if(!upgradeGearEnabled||((id+1)<minStoneLevel&&!needBaitStone)){
+                                skipDropped(drop);
+                                continue;
+                            }
+                            if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
+                        }else if(kind>=0&&kind<=9){
+                            if(!lootGearEnabled){
+                                if(!listedId(id))skipDropped(drop);
+                                continue;
+                            }
+                            if(task!=null){e.call(task,"c","d",void.class,new Class<?>[]{int.class},id);return true;}
+                        }
+                    }
+                }
+                return false;
+            }
             if(task!=null&&map>=0){
                 int taskMap=-1,taskZone=-1;
                 try{taskMap=number(task,"c","a");taskZone=number(task,"c","b");}catch(Throwable ignored){}
@@ -2315,18 +2392,20 @@ public final class GearRuntime {
                 }
                 int targetFarmMap=farmMap;
                 int targetFarmZone=farmZone;
-                if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
-                    targetFarmMap=e.resumeMapId();
-                    targetFarmZone=e.resumeZone();
+                if((targetFarmMap<0||e.isVillage(targetFarmMap)||CaveRuntime.isCaveMapId(targetFarmMap))
+                        &&e.savedActiveMap()>=0&&!e.isVillage(e.savedActiveMap())&&!CaveRuntime.isCaveMapId(e.savedActiveMap())){
+                    targetFarmMap=e.savedActiveMap();
+                    targetFarmZone=e.savedActiveZone();
                 }
                 String cmd=farmCommand;
-                if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
+                if(cmd==null||cmd.isEmpty())cmd=e.savedActiveCommand();
                 if(cmd==null||cmd.isEmpty())cmd="ts";
-                if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)){
+                if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)&&!CaveRuntime.isCaveMapId(targetFarmMap)){
                     returningToFarm=true;
                     inVillageMaintenance=false;
                     farmMap=targetFarmMap;
-                    farmZone=targetFarmZone>=0?targetFarmZone:(e.resumeZone()>=0?e.resumeZone():20);
+                    farmZone=targetFarmZone>=0?targetFarmZone:(e.savedActiveZone()>=0?e.savedActiveZone():20);
+                    farmCommand=cmd;
                     resetZoneSwitch();
                     try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map "+farmMap+" Khu "+farmZone+" (Lệnh auto: "+cmd+")");
@@ -2369,21 +2448,23 @@ public final class GearRuntime {
             }
             int targetFarmMap=farmMap;
             int targetFarmZone=farmZone;
-            if((targetFarmMap<0||e.isVillage(targetFarmMap))&&e.resumeMapId()>=0&&!e.isVillage(e.resumeMapId())){
-                targetFarmMap=e.resumeMapId();
-                targetFarmZone=e.resumeZone();
+            if((targetFarmMap<0||e.isVillage(targetFarmMap)||CaveRuntime.isCaveMapId(targetFarmMap))
+                    &&e.savedActiveMap()>=0&&!e.isVillage(e.savedActiveMap())&&!CaveRuntime.isCaveMapId(e.savedActiveMap())){
+                targetFarmMap=e.savedActiveMap();
+                targetFarmZone=e.savedActiveZone();
             }
             String cmd=farmCommand;
-            if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
+            if(cmd==null||cmd.isEmpty())cmd=e.savedActiveCommand();
             if(cmd==null||cmd.isEmpty())cmd="ts";
-            if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)){
+            if(targetFarmMap>=0&&!e.isVillage(targetFarmMap)&&!CaveRuntime.isCaveMapId(targetFarmMap)){
                 returningToFarm=true;
                 inVillageMaintenance=false;
                 farmMap=targetFarmMap;
-                farmZone=targetFarmZone>=0?targetFarmZone:(e.resumeZone()>=0?e.resumeZone():20);
+                farmZone=targetFarmZone>=0?targetFarmZone:(e.savedActiveZone()>=0?e.savedActiveZone():20);
+                farmCommand=cmd;
                 resetZoneSwitch();
                 try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
-                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về map cũ: Map "+farmMap+" Khu "+farmZone+" (Lệnh auto: "+cmd+")");
+                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Bắt đầu chạy về savedActive: Map "+farmMap+" Khu "+farmZone+" (Lệnh auto: "+cmd+")");
                 return true;
             } else {
                 returningToVillage=false;
@@ -2404,13 +2485,26 @@ public final class GearRuntime {
     private boolean checkYieldToDailyQuest(){
         try{
             DailyQuestRuntime dq=e.dailyQuest();
-            if(dq!=null&&dq.shouldYieldToDailyQuest()){
+            if(dq==null)return false;
+            // Trường hợp 1: DailyQuestRuntime đang trực tiếp điều phối (đứng đợi Kojin K20 xong việc) -> chỉ giải phóng cờ, KHÔNG bắn die!
+            if(dq.isRunning()||dq.isInProgress()||dq.pendingReturnToFarm()){
+                returningToVillage=false;
                 returningToFarm=false;
                 inVillageMaintenance=false;
                 returning=false;
+                try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                return true;
+            }
+            // Trường hợp 2: Đang farm thường, vừa dọn túi xong ở Kojin thì tới giờ NVHN -> bảo toàn bãi gốc trước khi nhường quyền cho NVHN
+            if(dq.shouldYieldToDailyQuest()){
+                int origMap=farmMap>=0&&!e.isVillage(farmMap)?farmMap:e.resumeMapId();
+                int origZone=farmZone>=0?farmZone:e.resumeZone();
+                String origCmd=!farmCommand.isEmpty()?farmCommand:e.resumeTaskCommand();
                 cancelReturn();
-                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Phát hiện Nhiệm vụ hằng ngày đang kích hoạt -> Tự sát (die) để hồi sinh về Trường Haruna tiếp tục làm NVHN!");
-                try{e.legacyCommand("die");}catch(Throwable ignored){}
+                if(origMap>=0&&!e.isVillage(origMap))e.resumeLocation(origMap,origZone>=0?origZone:20);
+                if(origCmd!=null&&!origCmd.isEmpty())e.resumeAutoTask(origCmd);
+                try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
+                e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng. Đã đến giờ Nhiệm vụ hằng ngày -> Bắt đầu chuỗi NVHN!");
                 if(!dq.running()){
                     dq.start();
                 }

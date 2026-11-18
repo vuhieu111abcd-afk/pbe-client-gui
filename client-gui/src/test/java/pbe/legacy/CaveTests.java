@@ -24,6 +24,7 @@ public final class CaveTests {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
             testKanataClaimRewardFlow(tempDir);
+            testCaveReconnectAndResumeProtection(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -296,6 +297,59 @@ public final class CaveTests {
             check(!claimThread.isAlive(), "Claim thread finished");
             boolean sawAchievement = notices.stream().anyMatch(n -> n.contains("bảng thành tích"));
             check(sawAchievement, "Claim detected achievement board and clicked reward");
+        }
+    }
+
+    private static void testCaveReconnectAndResumeProtection(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "cave-reconnect-");
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Giả lập đang treo ở Map 67 K20 lệnh ts rồi vào hang (Map 91)
+            e.resumeLocation(67, 20);
+            e.resumeAutoTask("ts");
+            cave.setEnabled(true);
+
+            var sMapField = CaveRuntime.class.getDeclaredField("savedFarmMap");
+            sMapField.setAccessible(true);
+            sMapField.setInt(cave, 67);
+            var sZoneField = CaveRuntime.class.getDeclaredField("savedFarmZone");
+            sZoneField.setAccessible(true);
+            sZoneField.setInt(cave, 20);
+            var sCmdField = CaveRuntime.class.getDeclaredField("savedFarmCommand");
+            sCmdField.setAccessible(true);
+            sCmdField.set(cave, "ts");
+
+            cave.setInCaveProgress(true);
+            check(cave.shouldResumeOnReconnect(), "shouldResumeOnReconnect is true when enabled + inCaveProgress");
+            check(e.autoTaskRunning(), "autoTaskRunning is true while cave shouldResumeOnReconnect");
+            check(e.resumeMapId() == 67, "resumeMapId protected as 67 during cave");
+            check(e.savedActiveMap() == 67, "savedActiveMap protected as 67 during cave");
+
+            // Giả lập resumeLocation bị gán nhầm ID phòng hang 91 -> resumeMapId vẫn phải chặn CaveMapId
+            e.resumeLocation(91, 0);
+            check(e.resumeMapId() == 67, "Cave room 91 never leaks through resumeMapId while inCaveProgress");
+
+            // Khi ngắt kết nối (stop) -> inCaveProgress VẪN giữ nguyên true để vào lại hang sau reconnect
+            cave.stop();
+            check(cave.inCaveProgress(), "cave.stop() preserves inCaveProgress for reconnect");
+            check(cave.shouldResumeOnReconnect(), "shouldResumeOnReconnect survives cave.stop()");
+        }
+
+        // Mở lại engine mới (giả lập sau khi reconnect)
+        try (LegacyEngine e2 = new LegacyEngine(subRoot, p -> {}, m -> {})) {
+            e2.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave2 = e2.cave();
+            check(cave2.inCaveProgress(), "inCaveProgress reloaded true on reconnect");
+            check(cave2.shouldResumeOnReconnect(), "shouldResumeOnReconnect true on reconnect");
+            check(cave2.savedFarmMap() == 67, "savedFarmMap 67 reloaded on reconnect");
+            check(e2.resumeMapId() == 67, "e2.resumeMapId returns savedFarmMap 67 on reconnect");
+
+            // Khi người dùng gõ 'cave stop' -> stopByUser() mới xóa inCaveProgress
+            e2.command("cave stop").get(5, TimeUnit.SECONDS);
+            check(!cave2.inCaveProgress(), "cave stop (stopByUser) clears inCaveProgress");
+            check(!cave2.shouldResumeOnReconnect(), "shouldResumeOnReconnect false after cave stop");
         }
     }
 }

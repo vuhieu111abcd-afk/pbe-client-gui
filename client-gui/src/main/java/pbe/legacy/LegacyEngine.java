@@ -280,13 +280,17 @@ public final class LegacyEngine implements AutoCloseable {
     public String autoTaskCommand(){
         // Native PK temporarily owns A.a; the farming task is still stored in s.b.
         try {
-            if(dailyQuest!=null&&dailyQuest.isInProgress()){
-                if(dailyQuest.isFarmingQuest()){
-                    String qCmd=dailyQuest.savedNvhnCommand();
-                    if(qCmd!=null&&!qCmd.isEmpty()){resumeTaskCommand=qCmd;return qCmd;}
-                }
-                String cmd=dailyQuest.savedFarmCommand();
-                if(cmd!=null&&!cmd.isEmpty()){resumeTaskCommand=cmd;return cmd;}
+            if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())){
+                String cCmd=cave.savedFarmCommand();
+                if(cCmd!=null&&!cCmd.isEmpty()){resumeTaskCommand=cCmd;return cCmd;}
+                if(resumeTaskCommand.isEmpty())resumeTaskCommand="ts";
+                return resumeTaskCommand;
+            }
+            if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
+                String actCmd=dailyQuest.savedActiveCommand();
+                if(actCmd!=null&&!actCmd.isEmpty()){resumeTaskCommand=actCmd;return actCmd;}
+                if(resumeTaskCommand.isEmpty())resumeTaskCommand="ts";
+                return resumeTaskCommand;
             }
             Object task=farmingTask();
             if(task!=null) {
@@ -301,7 +305,7 @@ public final class LegacyEngine implements AutoCloseable {
                 }
                 captureFarmingLocation(task);
             } else if(gear!=null&&gear.isPausingAuto()){
-                if(gear.farmMap()>=0&&!isVillage(gear.farmMap())){
+                if(gear.farmMap()>=0&&!isVillage(gear.farmMap())&&!CaveRuntime.isCaveMapId(gear.farmMap())){
                     resumeMapId=gear.farmMap();
                     resumeZone=gear.farmZone()>=0?gear.farmZone():20;
                 }
@@ -313,13 +317,13 @@ public final class LegacyEngine implements AutoCloseable {
         return resumeTaskCommand;
     }
     public String resumeTaskCommand(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()){
-            if(dailyQuest.isFarmingQuest()){
-                String qCmd=dailyQuest.savedNvhnCommand();
-                if(qCmd!=null&&!qCmd.isEmpty())return qCmd;
-            }
-            String cmd=dailyQuest.savedFarmCommand();
-            if(cmd!=null&&!cmd.isEmpty())return cmd;
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())){
+            String cCmd=cave.savedFarmCommand();
+            if(cCmd!=null&&!cCmd.isEmpty())return cCmd;
+        }
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
+            String actCmd=dailyQuest.savedActiveCommand();
+            if(actCmd!=null&&!actCmd.isEmpty())return actCmd;
         }
         return resumeTaskCommand;
     }
@@ -330,13 +334,15 @@ public final class LegacyEngine implements AutoCloseable {
         return (type("v").isInstance(task)||type("w").isInstance(task))?task:null;
     }
     private void captureFarmingLocation(Object task)throws Exception {
+        if((cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect()))
+            ||(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())))return;
         int map=(Integer)field(task,"c","a",int.class),zone=(Integer)field(task,"c","b",int.class);
-        if(map>=0&&zone>=0&&!isVillage(map)){
+        if(map>=0&&zone>=0&&!isVillage(map)&&!CaveRuntime.isCaveMapId(map)){
             resumeMapId=map;resumeZone=zone;
-        } else if(resumeMapId>=0&&resumeZone>=0&&!isVillage(resumeMapId)){
+        } else if(resumeMapId>=0&&resumeZone>=0&&!isVillage(resumeMapId)&&!CaveRuntime.isCaveMapId(resumeMapId)){
             set(task,"c","a",int.class,resumeMapId);
             set(task,"c","b",int.class,resumeZone);
-        } else if(map>=0&&zone>=0){
+        } else if(map>=0&&zone>=0&&!CaveRuntime.isCaveMapId(map)){
             if(resumeMapId<0||resumeZone<0){resumeMapId=map;resumeZone=zone;}
         }
     }
@@ -416,8 +422,8 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public boolean autoTaskRunning(){
         if(closed||!ready)return false;
-        if(dailyQuest!=null&&(dailyQuest.isRunning()||dailyQuest.isInProgress()))return true;
-        if(cave!=null&&cave.isRunning())return true;
+        if(dailyQuest!=null&&(dailyQuest.isRunning()||dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))return true;
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect()))return true;
         if(trade!=null&&trade.isPausingAuto())return true;
         if(gear!=null&&gear.isPausingAuto())return true;
         try{return field(null,"A","a",type("c"))!=null;}catch(Exception ignored){return !resumeTaskCommand.isEmpty();}
@@ -473,23 +479,25 @@ public final class LegacyEngine implements AutoCloseable {
     public void resumeAutoTask(String command){resumeTaskCommand=command==null?"":command.strip();}
     public void resumeLocation(int mapId,int zone){resumeMapId=mapId;resumeZone=zone;}
     public int resumeMapId(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.isFarmingQuest()&&dailyQuest.currentQuestMap()>0){
-            return dailyQuest.currentQuestMap();
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())&&cave.savedFarmMap()>0){
+            return cave.savedFarmMap();
         }
-        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmMap()>0){
-            return dailyQuest.savedFarmMap();
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())&&dailyQuest.savedActiveMap()>0){
+            return dailyQuest.savedActiveMap();
         }
-        if((resumeMapId<0||isVillage(resumeMapId))&&gear!=null&&gear.farmMap()>=0&&!isVillage(gear.farmMap())){
+        if((resumeMapId<0||isVillage(resumeMapId)||CaveRuntime.isCaveMapId(resumeMapId))
+                &&gear!=null&&gear.farmMap()>=0&&!isVillage(gear.farmMap())&&!CaveRuntime.isCaveMapId(gear.farmMap())){
             return gear.farmMap();
         }
+        if(CaveRuntime.isCaveMapId(resumeMapId))return -1;
         return resumeMapId;
     }
     public int resumeZone(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.isFarmingQuest()&&dailyQuest.currentQuestZone()>=0){
-            return dailyQuest.currentQuestZone();
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())&&cave.savedFarmZone()>=0){
+            return cave.savedFarmZone();
         }
-        if(dailyQuest!=null&&dailyQuest.isInProgress()&&dailyQuest.savedFarmZone()>=0){
-            return dailyQuest.savedFarmZone();
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())&&dailyQuest.savedActiveZone()>=0){
+            return dailyQuest.savedActiveZone();
         }
         if(resumeZone<0&&gear!=null&&gear.farmZone()>=0){
             return gear.farmZone();
@@ -497,25 +505,46 @@ public final class LegacyEngine implements AutoCloseable {
         return resumeZone;
     }
     public int savedActiveMap(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())&&cave.savedFarmMap()>0){
+            return cave.savedFarmMap();
+        }
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
             return dailyQuest.savedActiveMap();
         }
         return resumeMapId();
     }
     public int savedActiveZone(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())&&cave.savedFarmZone()>=0){
+            return cave.savedFarmZone();
+        }
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
             return dailyQuest.savedActiveZone();
         }
         return resumeZone();
     }
     public String savedActiveCommand(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress()){
+        if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())){
+            String cCmd=cave.savedFarmCommand();
+            if(cCmd!=null&&!cCmd.isEmpty())return cCmd;
+        }
+        if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
             return dailyQuest.savedActiveCommand();
         }
         return resumeTaskCommand();
     }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
-    void checkAuto50(){if(auto50!=null)auto50.checkActive();if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}if(dailyQuest!=null){if(dailyQuest.shouldResumeOnReconnect()&&!dailyQuest.isRunning()){dailyQuest.resumeAfterReconnect();}else{dailyQuest.checkSchedule();}}if(cave!=null)cave.checkSchedule();}
+    void checkAuto50(){
+        if(auto50!=null)auto50.checkActive();
+        if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}
+        if(cave!=null){
+            if(cave.shouldResumeOnReconnect()&&!cave.isRunning()){cave.resumeAfterReconnect();}
+            else{cave.checkSchedule();}
+        }
+        if(dailyQuest!=null&&(cave==null||(!cave.isRunning()&&!cave.shouldResumeOnReconnect()))){
+            if(dailyQuest.shouldResumeOnReconnect()&&!dailyQuest.isRunning()){dailyQuest.resumeAfterReconnect();}
+            else{dailyQuest.checkSchedule();}
+        }
+    }
     void sendAuto50(Protocol.Packet packet){if(!closed){
         try{if(gear!=null&&!gear.allowPacket(packet))return;}catch(Exception ex){throw new IllegalStateException("Không kiểm tra được bảo vệ đồ mồi",ex);}
         if(auto50!=null)auto50.sending(packet);if(gear!=null)gear.sending(packet);outgoing.accept(packet);
@@ -627,7 +656,7 @@ public final class LegacyEngine implements AutoCloseable {
             }
             String sub=parts[1].strip();
             if(sub.equals("start")||sub.equals("run")){if(cave!=null)cave.start();return;}
-            if(sub.equals("stop")){if(cave!=null)cave.stop();return;}
+            if(sub.equals("stop")){if(cave!=null)cave.stopByUser();return;}
             if(sub.equals("on")){if(cave!=null)cave.setEnabled(true);return;}
             if(sub.equals("off")){if(cave!=null)cave.setEnabled(false);return;}
             if(sub.startsWith("time ")){if(cave!=null)cave.setScheduleTimes(sub.substring(5).strip());return;}
@@ -664,12 +693,14 @@ public final class LegacyEngine implements AutoCloseable {
         boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},commandText);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
         Object current=field(null,"A","a",type("c"));
+        boolean specialActive=(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))
+            ||(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect()));
         if(current==null){
-            if(gear==null||!gear.isPausingAuto()){
+            if(!specialActive&&(gear==null||!gear.isPausingAuto())){
                 resumeTaskCommand="";resumePkNegative=false;
                 if(!auto50Running()){resumeMapId=-1;resumeZone=-1;}
             }
-        } else if(current!=previous||resumeTaskCommand.isEmpty()){
+        } else if(!specialActive&&(current!=previous||resumeTaskCommand.isEmpty())){
             resumeTaskCommand=commandText;
             resumeMapId=-1;resumeZone=-1;
             captureAutoLocation();
@@ -677,7 +708,8 @@ public final class LegacyEngine implements AutoCloseable {
         notice("Đã xử lý lệnh: "+text);saveExtras();
     });}
     private void captureAutoStart(Object previousTask,int menuCode,Object selected)throws Exception{
-        if(dailyQuest!=null&&dailyQuest.isInProgress())return;
+        if((dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))
+            ||(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())))return;
         Object current=field(null,"A","a",type("c"));
         if(current!=null&&current!=previousTask){
             String command=menuAutoCommand(menuCode,selected);
@@ -698,7 +730,8 @@ public final class LegacyEngine implements AutoCloseable {
         return null;
     }
     private void captureAutoLocation(){
-        if(dailyQuest!=null&&dailyQuest.isInProgress())return;
+        if((dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))
+            ||(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())))return;
         if(auto50Running()||resumeAuto50){
             resumeMapId=-1;resumeZone=-1;
             return;
@@ -706,29 +739,29 @@ public final class LegacyEngine implements AutoCloseable {
         LiveStats current=liveStats();
         int curMap=current!=null?current.mapId():-1;
         int curZone=current!=null?current.zone():-1;
-        boolean curIsVillage=isVillage(curMap);
+        boolean curIsNonFarm=isVillage(curMap)||CaveRuntime.isCaveMapId(curMap);
         try{
             Object task=farmingTask();
             if(task!=null){
                 int map=(Integer)field(task,"c","a",int.class),zone=(Integer)field(task,"c","b",int.class);
-                if(map>=0&&zone>=0&&!isVillage(map)){
+                if(map>=0&&zone>=0&&!isVillage(map)&&!CaveRuntime.isCaveMapId(map)){
                     resumeMapId=map;resumeZone=zone;
-                } else if(resumeMapId>=0&&!isVillage(resumeMapId)){
+                } else if(resumeMapId>=0&&!isVillage(resumeMapId)&&!CaveRuntime.isCaveMapId(resumeMapId)){
                     set(task,"c","a",int.class,resumeMapId);
                     if(resumeZone>=0)set(task,"c","b",int.class,resumeZone);
-                } else if(map>=0&&zone>=0){
+                } else if(map>=0&&zone>=0&&!CaveRuntime.isCaveMapId(map)){
                     resumeMapId=map;resumeZone=zone;
-                } else if(curMap>=0&&curZone>=0&&!curIsVillage){
+                } else if(curMap>=0&&curZone>=0&&!curIsNonFarm){
                     resumeMapId=curMap;resumeZone=curZone;
                     set(task,"c","a",int.class,curMap);
                     set(task,"c","b",int.class,curZone);
-                } else if(curMap>=0&&curZone>=0){
+                } else if(curMap>=0&&curZone>=0&&!CaveRuntime.isCaveMapId(curMap)){
                     resumeMapId=curMap;resumeZone=curZone;
                 }
                 return;
             }
         }catch(Exception ignored){}
-        if(curMap>=0&&curZone>=0&&(!curIsVillage||resumeMapId<0)){resumeMapId=curMap;resumeZone=curZone;}
+        if(curMap>=0&&curZone>=0&&!CaveRuntime.isCaveMapId(curMap)&&(!curIsNonFarm||resumeMapId<0)){resumeMapId=curMap;resumeZone=curZone;}
     }
     public CompletableFuture<Void> formAction(long rev, Displayable form, Command command, Runnable edit) {
         return submit(()->{
@@ -818,7 +851,7 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
-        if(resumeAuto50||!resumeTaskCommand.isEmpty()||(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()))resumeAutomation();
+        if(resumeAuto50||!resumeTaskCommand.isEmpty()||(cave!=null&&cave.shouldResumeOnReconnect())||(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()))resumeAutomation();
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }
     private void resumeAutomation(){
@@ -827,7 +860,57 @@ public final class LegacyEngine implements AutoCloseable {
         if(gear!=null)gear.resetKojinBlocked();
         Thread thread=new Thread(group,()->{
             try{
+                if(cave!=null&&cave.shouldResumeOnReconnect()){
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                    while(!closed&&System.nanoTime()<deadline){
+                        LiveStats cur=liveStats();
+                        if(cur!=null&&cur.mapId()>=0)break;
+                        Thread.sleep(250);
+                    }
+                    reviveIfDead();
+                    cave.resumeAfterReconnect();
+                    resumeComplete=true;
+                    return;
+                }
                 if(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()){
+                    long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
+                    while(!closed&&System.nanoTime()<deadline){
+                        LiveStats cur=liveStats();
+                        if(cur!=null&&cur.mapId()>=0)break;
+                        Thread.sleep(250);
+                    }
+                    reviveIfDead();
+                    if(resumePkNegative){
+                        if(isPkNegativeCompleted()){
+                            resumePkNegative=false;
+                            notice("PK âm đã đạt mức yêu cầu (>15% kinh nghiệm âm); tiếp tục NVHN");
+                        } else {
+                            int actMap=dailyQuest.savedActiveMap();
+                            int actZone=dailyQuest.savedActiveZone();
+                            String actCmd=dailyQuest.savedActiveCommand();
+                            if(actCmd==null||actCmd.isEmpty())actCmd="ts";
+                            final String pkRestoreCmd=actCmd;
+                            submit(()->{
+                                boolean handled=(Boolean)call(null,"A","f",boolean.class,new Class<?>[]{String.class},pkRestoreCmd);
+                                if(handled){
+                                    Object curTask=field(null,"A","a",type("c"));
+                                    if(curTask!=null&&!type("s").isInstance(curTask)){
+                                        if(actMap>=0&&actZone>=0){
+                                            set(curTask,"c","a",int.class,actMap);
+                                            set(curTask,"c","b",int.class,actZone);
+                                        }
+                                        Object pk=type("s").getConstructor().newInstance();
+                                        set(null,"s","b",type("c"),curTask);
+                                        call(pk,"s","n",void.class,new Class<?>[0]);
+                                        call(null,"A","a",void.class,new Class<?>[]{type("c")},pk);
+                                    }
+                                }
+                                resumePkNegative=false;
+                                resumeComplete=true;
+                            }).get(10,TimeUnit.SECONDS);
+                            return;
+                        }
+                    }
                     dailyQuest.resumeAfterReconnect();
                     resumeComplete=true;
                     return;

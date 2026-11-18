@@ -2458,6 +2458,49 @@ public final class GearTests {
                     "Receiver now replies 'reject' once worn[2] already has a valid 4+2 shirt");
             }
 
+            // Test Kojin Reconnect at Zone != 20 (workflow.svg Nodes 198 -> 200 -> 204 / 207):
+            // 1) Bag already free (> 5 slots, no village work) -> immediately sets returningToFarm to savedActive without deadlocking!
+            try (LegacyEngine rec = new LegacyEngine(root.resolve("kojin-reconnect"), p -> {}, s -> {})) {
+                rec.initialize().get();
+                run(rec, () -> {
+                    Object rMe = me(rec), rSchool = make(rec, "bd");
+                    rec.set(rSchool, "bd", "a", int.class, 1);
+                    rec.set(rMe, "aL", "a", rec.type("bd"), rSchool);
+                    rec.set(null, "bP", "a", rec.type("aL"), rMe);
+                    rec.set(rMe, "aL", "i", int.class, 1);
+                    rec.set(rMe, "aL", "n", int.class, 50);
+                    rec.set(rMe, "aL", "q", int.class, 100);
+                    Object[] rBag = array(rec, 24), rWorn = array(rec, 16);
+                    rec.set(rMe, "aL", "a", rBag.getClass(), rBag);
+                    rec.set(rMe, "aL", "c", rWorn.getClass(), rWorn);
+                    // Reconnected at Kojin Map 10 Zone 5 (not Zone 20!), with savedActive = Map 67 Zone 20 'ts'
+                    rec.set(null, "cG", "a", short.class, (short) 10);
+                    rec.set(null, "cG", "b", byte.class, (byte) 5);
+                    rec.set(null, "A", "a", rec.type("c"), null);
+                    rec.resumeLocation(67, 20);
+                    rec.resumeAutoTask("ts");
+                    rec.gear().configure(true, 10000);
+                });
+                tick(rec);
+                check(rec.gear().isReturningToFarm(), "Reconnect at Kojin Map 10 Zone 5 with free bag sets returningToFarm immediately");
+                check(rec.gear().farmMap() == 67 && rec.gear().farmZone() == 20, "Reconnect at Kojin Zone 5 targets savedActive Map 67 Zone 20");
+
+                // 2) Bag still full (<= 5 free slots) at Kojin Map 10 Zone 5 -> enters returningToVillage to switch to Zone 20 first!
+                run(rec, () -> {
+                    rec.gear().cancelReturn();
+                    rec.resumeLocation(67, 20);
+                    rec.resumeAutoTask("ts");
+                    Object[] rBag = (Object[]) rec.field(me(rec), "aL", "a", rec.type("[LaS;"));
+                    for (int i = 0; i < 20; i++) {
+                        rBag[i] = item(rec, 128, 0, i, 100);
+                        rec.set(rBag[i], "aS", "c", boolean.class, true);
+                    }
+                });
+                tick(rec);
+                boolean retVill = (Boolean) field(rec.gear(), "returningToVillage");
+                check(retVill, "Reconnect at Kojin Map 10 Zone 5 with full bag (<= 5 free) enters returningToVillage to switch to Zone 20");
+            }
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }

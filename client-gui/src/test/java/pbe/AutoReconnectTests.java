@@ -173,6 +173,87 @@ public final class AutoReconnectTests {
             check((Integer) legacyGet(third, s_b, "c", "b", int.class) == 23, "Underlying task zone is 23");
         }
     }
+    private static void fiveMinuteMaintenanceRetryScenario(Path root) throws Exception {
+        try (SessionManager manager = new SessionManager(root)) {
+            Profile profile = new Profile(UUID.randomUUID(), "MaintAcc", "maintuser", "localhost", 14444, "HeroMaint", true, 4, 0);
+            AccountSession session = manager.add(profile);
+            var failMethod = AccountSession.class.getDeclaredMethod("fail", session.getClass().getDeclaredClasses()[2].getName().endsWith("Run")
+                ? session.getClass().getDeclaredClasses()[2]
+                : Arrays.stream(AccountSession.class.getDeclaredClasses()).filter(c -> c.getSimpleName().equals("Run")).findFirst().orElseThrow(),
+                String.class, boolean.class);
+            failMethod.setAccessible(true);
+
+            LegacyEngine first = new LegacyEngine(root.resolve("m0"), p -> {}, s -> {});
+            first.initialize().get(10, TimeUnit.SECONDS);
+            location(first, 67, 20);
+            first.command("ts").get(10, TimeUnit.SECONDS);
+            Object run = attach(session, first, 1);
+            GameState g0 = (GameState) get(run, "game");
+            g0.name = "HeroMaint";
+            g0.characterReady = true;
+            g0.mapReady = true;
+            set(first, "ticking", true);
+            var online = AccountSession.class.getDeclaredMethod("onlineIfReady", run.getClass());
+            online.setAccessible(true);
+            online.invoke(session, run);
+
+            // 3 lượt đầu thử nhanh: 7s, 9s, 13s
+            String[] expectedFast = {"7s", "9s", "13s"};
+            for (int i = 0; i < 3; i++) {
+                LegacyEngine eng = (i == 0) ? first : new LegacyEngine(root.resolve("fast" + i), p -> {}, s -> {});
+                if (i > 0) {
+                    eng.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+                    eng.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+                    eng.initialize().get(10, TimeUnit.SECONDS);
+                    run = attach(session, eng, i + 1);
+                }
+                failMethod.invoke(session, run, "Máy chủ đang bảo trì", false);
+                ScheduledFuture<?> r = (ScheduledFuture<?>) get(session, "retry");
+                if (r != null) r.cancel(false);
+                check(session.state() == AccountSession.State.RETRY_WAIT, "Fast retry #" + (i + 1) + " stays in RETRY_WAIT");
+                check(session.snapshot().status().contains(expectedFast[i]), "Fast retry #" + (i + 1) + " uses " + expectedFast[i]);
+            }
+
+            // Từ lượt 4 trở đi (ví dụ lượt 4 và lượt 5 khi mất mạng dài / bảo trì): chuyển sang mỗi 5 phút / lần, KHÔNG dừng ở ATTENTION
+            for (int attempt = 4; attempt <= 5; attempt++) {
+                LegacyEngine eng = new LegacyEngine(root.resolve("slow" + attempt), p -> {}, s -> {});
+                eng.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+                eng.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+                eng.initialize().get(10, TimeUnit.SECONDS);
+                run = attach(session, eng, attempt);
+                failMethod.invoke(session, run, "Máy chủ đang bảo trì", false);
+                ScheduledFuture<?> r = (ScheduledFuture<?>) get(session, "retry");
+                long delaySec = r != null ? r.getDelay(TimeUnit.SECONDS) : -1;
+                if (r != null) r.cancel(false);
+                check(session.state() == AccountSession.State.RETRY_WAIT, "Attempt #" + attempt + " keeps retrying in RETRY_WAIT");
+                check(session.snapshot().status().contains("5 phút"), "Attempt #" + attempt + " reports 5-minute retry interval");
+                check(delaySec >= 295 && delaySec <= 300, "Attempt #" + attempt + " schedules ~300s (5 minutes) delay, got " + delaySec);
+                check("ts".equals(get(session, "resumeTaskCommand")) && (Integer) get(session, "resumeMapId") == 67,
+                    "Attempt #" + attempt + " preserves saved farm Map 67 and ts command");
+            }
+
+            // Khi login lại thành công -> attempts reset về 0, và lần mất mạng kế tiếp lại bắt đầu từ 3 lượt nhanh (7s)!
+            LegacyEngine backOnline = new LegacyEngine(root.resolve("back-online"), p -> {}, s -> {});
+            backOnline.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+            backOnline.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+            backOnline.initialize().get(10, TimeUnit.SECONDS);
+            location(backOnline, 67, 20);
+            run = attach(session, backOnline, 10);
+            GameState gBack = (GameState) get(run, "game");
+            gBack.name = "HeroMaint";
+            gBack.characterReady = true;
+            gBack.mapReady = true;
+            set(backOnline, "ticking", true);
+            online.invoke(session, run);
+            backOnline.awaitIdle();
+            check((Integer) get(session, "attempts") == 0, "Login success resets attempts back to 0");
+
+            fail(session, run);
+            check(session.state() == AccountSession.State.RETRY_WAIT && session.snapshot().status().contains("lần 1/3 sau 7s"),
+                "Next disconnect after recovery restarts from fast retry 1/3 (7s)");
+            session.disconnect();
+        }
+    }
     public static void main(String[] args)throws Exception {
         Path root=Files.createTempDirectory("pbe-auto-reconnect");
         try(LegacyEngine e=new LegacyEngine(root.resolve("pk"),p->{},s->{})) {
@@ -192,6 +273,7 @@ public final class AutoReconnectTests {
             check(e.autoTaskCommand().equals("ts"),"Replaying auto retains the command for subsequent disconnects");
             lifecycle(root.resolve("lifecycle"));
             multiDisconnectPkScenario(root.resolve("multi-disconnect"));
+            fiveMinuteMaintenanceRetryScenario(root.resolve("five-min-retry"));
         } finally {
             try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}
         }

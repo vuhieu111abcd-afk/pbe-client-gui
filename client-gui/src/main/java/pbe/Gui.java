@@ -284,7 +284,7 @@ final class Gui extends JPanel {
             + "\n\nTHÔNG BÁO SERVER\n\n" + value(g.notice()));
         setTextIfChanged(settingsSummary, "CÀI ĐẶT RIÊNG CỦA " + p.label() + "\n\nServer: " + p.host() + ":" + p.port()
             + "\nUsername: " + p.username() + "\nNhân vật ưu tiên: " + value(p.character())
-            + "\nTự kết nối lại: " + (p.reconnect() ? "Bật · tối đa " + p.retries() + " lần" : "Tắt")
+            + "\nTự kết nối lại: " + (p.reconnect() && p.retries() > 0 ? "Bật · " + Math.min(3, p.retries()) + " lượt đầu nhanh, sau đó 5 phút/lần" : "Tắt")
             + "\nServer ID: " + p.serverId() + "\nProtocol: 2.5.1\n\nCấu hình kết nối mới áp dụng ở lần đăng nhập tiếp theo."
             + "\nCấu hình các tài khoản khác không bị thay đổi.\n\nMật khẩu chỉ giữ trong bộ nhớ, không lưu trên ổ đĩa."
             + "\nThư mục dữ liệu:\n" + dataRoot);
