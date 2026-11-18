@@ -294,7 +294,7 @@ public final class CaveTests {
                     new LegacyEngine.Option("Nhận thưởng", null)
             ));
 
-            claimThread.join(8000);
+            claimThread.join(10000);
             check(!claimThread.isAlive(), "Claim thread finished");
             boolean sawAchievement = notices.stream().anyMatch(n -> n.contains("bảng thành tích"));
             check(sawAchievement, "Claim detected achievement board and clicked reward");
