@@ -987,12 +987,14 @@ public final class DailyQuestRuntime {
             } catch (Throwable ignored) {}
             int msgIndexBefore = e.messages().size();
 
+            dismissStuckDialogs();
             e.notice(String.format("[NVHN] Đang trả nhiệm vụ tại Rikudou (lần %d/3)...", attempt));
             talkNpcCompleteQuest();
 
             long deadline = System.currentTimeMillis() + 4000;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(400); } catch (Throwable ignored) {}
+                handleConfirmDialog();
 
                 Object qAfter = getDailyQuest();
                 if (qAfter == null) {
@@ -1036,12 +1038,14 @@ public final class DailyQuestRuntime {
             if (!ensureAtHarunaAlive()) return false;
             if (isDailyQuestsExhausted()) return false;
 
+            dismissStuckDialogs();
             e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
             long deadline = System.currentTimeMillis() + 1000;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(200); } catch (Throwable ignored) {}
+                handleConfirmDialog();
                 if (getDailyQuest() != null) {
                     return true;
                 }
@@ -1205,15 +1209,37 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Quét chuỗi tìm index của menu "NV hằng ngày" / "Nhiệm vụ hằng ngày" tại NPC Rikudou:
-     * - Quét mảng be.a (String[][] menu) trong bộ nhớ client.
-     * - Quét e.screen().options() nếu menu UI đang mở.
-     * Fallback mặc định là 1 nếu không tìm thấy.
+     * Quét chuỗi tìm index của menu "NV hằng ngày" / "NV mỗi ngày" tại NPC Rikudou:
+     * - Ưu tiên 1: Quét từ e.screen().options() nếu menu UI đang mở trực tiếp từ server.
+     * - Ưu tiên 2: Quét mảng be.a (String[][] menu) trong bộ nhớ RAM client.
+     *   Lưu ý: Trong JAR gốc của client, Rikudou có "NV mỗi ngày" ở index 0,
+     *   nhưng trên server thực tế, server chèn thêm mục [0] "Tải Avatar Musik:",
+     *   nên index trên server bị dời đi 1 vị trí (offset +1). Do đó nếu match mục i trong JAR thì server là Math.max(1, i + 1).
+     * Fallback mặc định là 1 nếu không tìm thấy (Mục 0 luôn là "Tải Avatar Musik:").
      */
     public int findRikuQuestMenuIndex() {
+        // 1. Quét từ UI screen nếu menu đang mở trực tiếp từ server
+        try {
+            var screen = e.screen();
+            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                                || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                                || lower.contains("mỗi ngày") || lower.contains("hằng ngày")) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Quét từ bộ nhớ RAM của NPC Rikudou (cE.a hoặc npc.be.a)
         try {
             int rikuId = findRikuNpcId();
-            // 1. Quét từ bộ nhớ RAM của NPC Rikudou (cE.a hoặc npc.be.a)
             Object cv = e.field(null, "bP", "n", e.type("cv"));
             if (cv instanceof Vector<?> vec) {
                 for (Object obj : vec) {
@@ -1230,11 +1256,12 @@ public final class DailyQuestRuntime {
                                             String s = menus[i][j];
                                             if (s != null) {
                                                 String lower = s.toLowerCase(Locale.ROOT);
-                                                if (lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
-                                                        || lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
-                                                        || lower.contains("hằng ngày") || lower.contains("mỗi ngày")
+                                                if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                                                        || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                                                        || lower.contains("mỗi ngày") || lower.contains("hằng ngày")
                                                         || lower.contains("nhiệm vụ")) {
-                                                    return i;
+                                                    // Offset +1 vì server đã chèn thêm mục quảng cáo [0] "Tải Avatar Musik:"
+                                                    return Math.max(1, i + 1);
                                                 }
                                             }
                                         }
@@ -1247,27 +1274,7 @@ public final class DailyQuestRuntime {
             }
         } catch (Throwable ignored) {}
 
-        // 2. Quét từ UI screen nếu menu đang mở
-        try {
-            var screen = e.screen();
-            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
-                List<LegacyEngine.Option> opts = screen.options();
-                for (int i = 0; i < opts.size(); i++) {
-                    String lbl = opts.get(i).label();
-                    if (lbl != null) {
-                        String lower = lbl.toLowerCase(Locale.ROOT);
-                        if (lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
-                                || lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
-                                || lower.contains("hằng ngày") || lower.contains("mỗi ngày")
-                                || lower.contains("nhiệm vụ")) {
-                            return i;
-                        }
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-
-        return 1; // Fallback chuẩn NSO là 1
+        return 1; // Fallback chuẩn trên server NSO là 1 ([1] NV mỗi ngày, mục 0 là quảng cáo)
     }
 
     public Object getDailyQuest() {
@@ -1369,15 +1376,49 @@ public final class DailyQuestRuntime {
         }
     }
 
+    public boolean dismissStuckDialogs() {
+        try {
+            var s = e.screen();
+            if (s != null && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
+                String title = s.title() != null ? s.title().toLowerCase(Locale.ROOT) : "";
+                if (title.contains("avatar") || title.contains("musik") || title.contains("tải game") || title.contains("tai game")) {
+                    for (int i = 0; i < s.options().size(); i++) {
+                        String lbl = s.options().get(i).label();
+                        if (lbl != null) {
+                            String l = lbl.toLowerCase(Locale.ROOT).trim();
+                            if (l.equals("không") || l.equals("khong") || l.equals("hủy") || l.equals("huy") || l.equals("đóng") || l.equals("dong")) {
+                                e.choose(s.revision(), i, "");
+                                Thread.sleep(200);
+                                return true;
+                            }
+                        }
+                    }
+                    if (s.options().size() == 2) {
+                        e.choose(s.revision(), 1, "");
+                        Thread.sleep(200);
+                        return true;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
     public boolean handleConfirmDialog() {
         try {
             var s = e.screen();
             if (s != null && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
+                String title = s.title() != null ? s.title().toLowerCase(Locale.ROOT) : "";
+                if (title.contains("avatar") || title.contains("musik") || title.contains("tải game") || title.contains("tai game")) {
+                    dismissStuckDialogs();
+                    return false;
+                }
                 for (int i = 0; i < s.options().size(); i++) {
                     String lbl = s.options().get(i).label();
                     if (lbl != null) {
-                        String l = lbl.toLowerCase().trim();
-                        if (l.equals("có") || l.equals("đồng ý") || l.equals("ok") || l.equals("xác nhận") || l.equals("hoàn thành")) {
+                        String l = lbl.toLowerCase(Locale.ROOT).trim();
+                        if (l.equals("có") || l.equals("co") || l.equals("đồng ý") || l.equals("dong y")
+                                || l.equals("ok") || l.equals("xác nhận") || l.equals("xac nhan") || l.equals("hoàn thành") || l.equals("hoan thanh")) {
                             e.choose(s.revision(), i, "");
                             return true;
                         }
@@ -1405,7 +1446,7 @@ public final class DailyQuestRuntime {
     /**
      * Tương tác trực tiếp với NPC Rikudou:
      * 1. Di chuyển sát NPC Rikudou tại Haruna (< 30px)
-     * 2. Quét String từ RAM (be.a) tìm index menu "NV hằng ngày" (findRikuQuestMenuIndex)
+     * 2. Quét String tìm index menu "NV mỗi ngày" (findRikuQuestMenuIndex >= 1)
      * 3. Gửi lệnh native bP.a (Packet 29) TRỰC TIẾP — KHÔNG GỌI bP.e (Packet 40) vì:
      *    bP.e gọi cG.e() -> cG.b() auto-click menu item 0 ("Tải Avatar Musik:")
      *    khiến server kẹt ở dialog xác nhận sai, bP.a sau đó bị bỏ qua.
@@ -1421,16 +1462,24 @@ public final class DailyQuestRuntime {
             int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
                     : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
 
-            // 1. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
+            // 1. Dọn dẹp dialog kẹt (như popup tải Avatar Musik) nếu có
+            dismissStuckDialogs();
+
+            // 2. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
             moveToRikudou();
 
-            // 2. Quét String từ RAM tìm menuIdx (KHÔNG gọi bP.e vì sẽ auto-click menu 0)
+            // 3. Quét String tìm menuIdx (đảm bảo >= 1 trên server có chèn menu quảng cáo [0])
             int menuIdx = findRikuQuestMenuIndex();
+            if (menuIdx <= 0) menuIdx = 1;
 
-            // 3. Gửi lệnh native bP.a TRỰC TIẾP (Packet 29)
+            e.notice(String.format("[NVHN] chooseRikudouSubOption: rikuId=%d, menuIdx=%d, optCode=%d, action='%s'",
+                    rikuId, menuIdx, optCode, subOptionName));
+
+            // 4. Gửi lệnh native bP.a TRỰC TIẾP (Packet 29)
+            final int fMenuIdx = menuIdx;
             e.submit(() -> {
                 try {
-                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, optCode);
+                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, fMenuIdx, optCode);
                 } catch (Throwable t) {
                     e.notice("[NVHN] Lỗi gọi native bP.a tới Rikudou: " + t.getMessage());
                 }

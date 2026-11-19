@@ -193,11 +193,19 @@ public final class DailyQuestTests {
 
             // Test quét String động NPC menu
             e.customMenu("Menu Rikudou", List.of(
-                    new LegacyEngine.Option("Nói chuyện", null),
-                    new LegacyEngine.Option("Luyện tập", null),
-                    new LegacyEngine.Option("Nhiệm vụ hằng ngày", null)
+                    new LegacyEngine.Option("Tải Avatar Musik:", null),
+                    new LegacyEngine.Option("NV mỗi ngày", null),
+                    new LegacyEngine.Option("NV Truy bắt Tà Thú", null),
+                    new LegacyEngine.Option("Chiến trường", null)
             ));
-            check(dq.findRikuQuestMenuIndex() == 2, "findRikuQuestMenuIndex scans string dynamically");
+            check(dq.findRikuQuestMenuIndex() == 1, "findRikuQuestMenuIndex accurately picks index 1 for NV mỗi ngày");
+
+            // Test popup tải Avatar Musik bị dismiss
+            e.customMenu("Tải Avatar Musik:. Bạn có đồng ý không?", List.of(
+                    new LegacyEngine.Option("Tải game", null),
+                    new LegacyEngine.Option("Không", null)
+            ));
+            check(dq.dismissStuckDialogs(), "dismissStuckDialogs dismisses Avatar Musik prompt");
 
             check(!dq.isDailyQuestsExhausted(), "Initially not exhausted");
 
