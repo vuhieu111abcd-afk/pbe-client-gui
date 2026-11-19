@@ -283,6 +283,7 @@ public final class CaveTests {
                     new LegacyEngine.Option("Nói chuyện", null),
                     new LegacyEngine.Option("Hoạt động sau trường", null)
             ));
+            check(cave.findKanataCaveMenuIndex() == 1, "findKanataCaveMenuIndex dynamic detection");
 
             // Start claim in background thread
             Thread claimThread = new Thread(() -> cave.talkKanataClaimChest());
@@ -293,6 +294,8 @@ public final class CaveTests {
             e.customMenu("Bảng thành tích hang động", List.of(
                     new LegacyEngine.Option("Nhận thưởng", null)
             ));
+            Thread.sleep(300);
+            e.onServerNotice("Bạn đã nhận được rương hang động!");
 
             claimThread.join(10000);
             check(!claimThread.isAlive(), "Claim thread finished");

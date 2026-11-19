@@ -1309,6 +1309,64 @@ public final class CaveRuntime {
     }
 
     /**
+     * Quét chuỗi tìm index của menu cha "Hoạt động sau trường" tại NPC Kanata:
+     * - Quét mảng be.a (String[][] menu) trong bộ nhớ client.
+     * - Quét e.screen().options() nếu menu UI đang mở.
+     * Fallback mặc định là 2 nếu không tìm thấy.
+     */
+    public int findKanataCaveMenuIndex() {
+        try {
+            int kanataId = findKanataNpcId();
+            Object cv = e.field(null, "bP", "n", e.type("cv"));
+            if (cv instanceof Vector<?> vec) {
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        if (templateId == kanataId) {
+                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
+                            if (menus != null) {
+                                for (int i = 0; i < menus.length; i++) {
+                                    if (menus[i] != null && menus[i].length > 0) {
+                                        for (int j = 0; j < menus[i].length; j++) {
+                                            String s = menus[i][j];
+                                            if (s != null) {
+                                                String lower = s.toLowerCase(Locale.ROOT);
+                                                if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
+                                                    return i;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        try {
+            var screen = e.screen();
+            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        return 2; // Mặc định NSO là 2
+    }
+
+    /**
      * Checks if this character runs a solo cave (Hang 6x: Level 60-69).
      * Hang 6x requires going alone, without waiting for any party members.
      */
@@ -1338,15 +1396,17 @@ public final class CaveRuntime {
 
     /**
      * Party Leader opens cave door at NPC Kanata.
-     * Clicks NPC Kanata (packet 40) -> Menu 2 (Hoạt động sau trường) -> Option caveOpt (Cấp hang).
+     * Clicks NPC Kanata (packet 40) -> Menu (Hoạt động sau trường) -> Option caveOpt (Cấp hang).
      */
     public void talkKanataOpenCave() {
         try {
             int kanataId = findKanataNpcId();
-            moveToKanata();
             LegacyEngine.LiveStats cur = e.liveStats();
             int level = cur != null ? cur.level() : 40;
             int caveOpt = getCaveOptionIndexForLevel(level);
+
+            moveToKanata();
+            int actIdx = findKanataCaveMenuIndex();
 
             // 1. Thử click option UI nếu menu NPC Kanata đang mở trên màn hình
             var screen = e.screen();
@@ -1387,9 +1447,10 @@ public final class CaveRuntime {
 
             Thread.sleep(400);
 
+            final int fActIdx = actIdx;
             e.submit(() -> {
-                // Menu 2: Hoạt động sau trường, Option caveOpt: Cấp hang (1-6)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 2, caveOpt);
+                // Menu actIdx: Hoạt động sau trường, Option caveOpt: Cấp hang (1-6)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, caveOpt);
             }).get(5, TimeUnit.SECONDS);
 
             caveDoorOpenedTime = System.currentTimeMillis();
@@ -1406,10 +1467,12 @@ public final class CaveRuntime {
     public void talkKanataEnterCave() {
         try {
             int kanataId = findKanataNpcId();
-            moveToKanata();
             LegacyEngine.LiveStats cur = e.liveStats();
             int level = cur != null ? cur.level() : 40;
             int caveOpt = activeCaveOption > 0 ? activeCaveOption : getCaveOptionIndexForLevel(level);
+
+            moveToKanata();
+            int actIdx = findKanataCaveMenuIndex();
 
             // 1. Thử click option UI nếu menu NPC Kanata đang mở trên màn hình
             var screen = e.screen();
@@ -1448,31 +1511,25 @@ public final class CaveRuntime {
 
             Thread.sleep(300);
 
+            final int fActIdx = actIdx;
             e.submit(() -> {
-                // Vào hang động: Menu 2 (Hoạt động sau trường), Option caveOpt (Cấp hang)
-                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, 2, caveOpt);
+                // Vào hang động: Menu actIdx (Hoạt động sau trường), Option caveOpt (Cấp hang)
+                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, caveOpt);
             }).get(5, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
     }
 
     /**
      * Gặp NPC Kanata tại Trường Haruna để đánh giá thành tích và nhận rương hang động.
-     * Quy trình:
-     * 1. Mở menu NPC Kanata.
-     * 2. Chọn menu 'Hoạt động sau trường'.
-     * 3. Chọn mục 'Nhận thưởng' (Option 0).
-     * 4. Chờ hệ thống tính toán (mất vài giây), sau đó hiển thị bảng thành tích.
-     * 5. Bấm nút 'Nhận thưởng' / 'Đồng ý' / 'OK' trên bảng thành tích để nhận rương vào túi đồ.
-     */
-    /**
-     * Gặp NPC Kanata tại Trường Haruna để đánh giá thành tích và nhận rương hang động.
-     * Quy trình:
-     * 1. Di chuyển sát lại NPC Kanata (moveToKanata).
-     * 2. Mở menu NPC Kanata -> Chọn 'Hoạt động sau trường' (menu 2) -> Chọn 'Nhận thưởng' (option 0).
-     * 3. Gửi packet submenu chuẩn bK.a((byte)1, kanataId, 2, 0).
-     * 4. Chờ server tính toán thành tích (tối đa 12 giây) và hiển thị Bảng đánh giá thành tích.
-     * 5. Khi Bảng đánh giá thành tích xuất hiện: Bấm nút 'Nhận thưởng' / 'Xác nhận' / 'OK' (bZ.a) để chốt nhận rương vào túi đồ.
-     * 6. Kiểm tra trực tiếp số lượng rương trong túi đồ (inventory) và tin nhắn server để xác nhận thành công.
+     * Quy trình chuẩn:
+     * 1. moveToKanata() di chuyển sát NPC Kanata (< 30px)
+     * 2. Gửi bP.e(kanataId) mở phiên menu
+     * 3. Quét String tìm index menu "Hoạt động sau trường" (findKanataCaveMenuIndex)
+     * 4. Gửi bP.a(kanataId, actIdx, 0) để nhận thưởng
+     * 5. Chờ tính toán thành tích (tối đa 10s) -> Bấm xác nhận nhận thưởng trên bảng thành tích
+     * 6. Sau 1s xác nhận, kiểm tra phản hồi từ server:
+     *    - Nếu server gửi thông báo ("Bạn đã nhận được rương...") hoặc rương trong túi tăng -> thành công, tiếp tục workflow
+     *    - Nếu chưa thấy thông báo / chưa có rương -> thử lại tối đa 3 lần.
      */
     public void talkKanataClaimChest() {
         try {
@@ -1480,187 +1537,164 @@ public final class CaveRuntime {
             long stagger = (Math.abs(Objects.toString(e.characterName(), "").hashCode()) % 5) * 500L;
             Thread.sleep(500 + stagger);
 
-            int initialChests = countCaveChestsInBag();
             int kanataId = findKanataNpcId();
+            int initialChests = countCaveChestsInBag();
+            int maxAttempts = 3;
+            boolean claimSuccess = false;
 
-            // 1. Di chuyển sát lại NPC Kanata (rất quan trọng, tránh Distance Check của server)
-            currentStep = "Di chuyển sát lại NPC Kanata";
-            e.notice("[HANG ĐỘNG] Đang di chuyển sát lại NPC Kanata...");
-            moveToKanata();
-            Thread.sleep(300);
+            for (int attempt = 1; attempt <= maxAttempts && !e.isClosed(); attempt++) {
+                int beforeMsgCount = e.messages().size();
 
-            // 2. Mở đối thoại với NPC Kanata
-            currentStep = "Mở đối thoại NPC Kanata";
-            e.submit(() -> {
-                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
-            }).get(3, TimeUnit.SECONDS);
+                // 1. Di chuyển sát lại NPC Kanata tại Haruna (< 30px)
+                moveToKanata();
 
-            // 3. Chờ menu NPC Kanata xuất hiện và chọn 'Hoạt động sau trường'
-            long openDeadline = System.currentTimeMillis() + 4000;
-            int actIdx = 2; // Mặc định trong NSO là mục 2
-            long menuRev = -1;
-            boolean clickedAct = false;
+                // 2. Gửi lệnh mở đối thoại NPC Kanata (bP.e - Packet 40)
+                e.submit(() -> {
+                    try {
+                        e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
+                    } catch (Throwable t) {
+                        e.notice("[HANG ĐỘNG] Lỗi gọi native bP.e tới Kanata: " + t.getMessage());
+                    }
+                }).get(3, TimeUnit.SECONDS);
 
-            while (System.currentTimeMillis() < openDeadline && !e.isClosed()) {
-                Thread.sleep(250);
+                // Chờ ngắn để menu mở / nạp dữ liệu
+                Thread.sleep(400);
+
+                // 3. Quét String tìm index menu "Hoạt động sau trường"
+                int actIdx = findKanataCaveMenuIndex();
+
+                // Nếu có UI menu trên màn hình, click option tương ứng
                 var screen = e.screen();
-                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
+                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
                     List<LegacyEngine.Option> opts = screen.options();
                     for (int i = 0; i < opts.size(); i++) {
                         String lbl = opts.get(i).label();
                         if (lbl != null) {
                             String lower = lbl.toLowerCase(Locale.ROOT);
                             if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
-                                actIdx = i;
-                                menuRev = screen.revision();
                                 e.choose(screen.revision(), i, "");
-                                clickedAct = true;
+                                Thread.sleep(300);
                                 break;
                             }
                         }
                     }
-                    if (clickedAct) break;
                 }
-            }
 
-            Thread.sleep(600);
+                // Gửi lệnh nhận thưởng (bP.a - Packet 29: Menu actIdx, Option 0: Nhận thưởng)
+                final int fActIdx = actIdx;
+                e.submit(() -> {
+                    try {
+                        e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, 0);
+                    } catch (Throwable t) {
+                        e.notice("[HANG ĐỘNG] Lỗi gọi native bP.a nhận thưởng: " + t.getMessage());
+                    }
+                }).get(3, TimeUnit.SECONDS);
 
-            // 4. Chờ submenu 'Hoạt động sau trường' xuất hiện và chọn 'Nhận thưởng' (option 0)
-            long subDeadline = System.currentTimeMillis() + 4000;
-            boolean clickedClaim = false;
-            long subRev = -1;
+                e.notice(String.format("[HANG ĐỘNG] (Lần %d/%d) Đã bấm 'Nhận thưởng'. Đang chờ server tính toán và hiển thị bảng thành tích...", attempt, maxAttempts));
 
-            while (System.currentTimeMillis() < subDeadline && !e.isClosed()) {
-                Thread.sleep(250);
-                var screen = e.screen();
-                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
-                    if (screen.revision() != menuRev) {
-                        String sTitle = screen.title() != null ? screen.title().toLowerCase(Locale.ROOT) : "";
-                        if (sTitle.contains("thành tích") || sTitle.contains("đánh giá") || sTitle.contains("kết quả") || sTitle.contains("chúc mừng")) {
-                            // Đã hiển thị thẳng Bảng thành tích -> nhường cho Bước 5 xử lý nhận rương!
-                            break;
-                        }
-                        List<LegacyEngine.Option> opts = screen.options();
-                        for (int i = 0; i < opts.size(); i++) {
-                            String lbl = opts.get(i).label();
-                            if (lbl != null) {
-                                String lower = lbl.toLowerCase(Locale.ROOT);
-                                if (lower.contains("nhận thưởng") || lower.contains("đánh giá") || lower.contains("rương") || lower.contains("thưởng")) {
-                                    subRev = screen.revision();
-                                    e.choose(screen.revision(), i, "");
-                                    clickedClaim = true;
-                                    break;
-                                }
+                // 4. Chờ server tính toán thành tích và hiển thị bảng thành tích (tối đa 10s)
+                long calcDeadline = System.currentTimeMillis() + 10000;
+                boolean boardConfirmed = false;
+
+                while (System.currentTimeMillis() < calcDeadline && !e.isClosed()) {
+                    Thread.sleep(250);
+
+                    var bScreen = e.screen();
+                    if (bScreen != null && !DailyQuestRuntime.isClientRootMenu(bScreen)) {
+                        String title = bScreen.title();
+                        List<LegacyEngine.Option> opts = bScreen.options();
+
+                        boolean isAchievementBoard = false;
+                        if (title != null) {
+                            String lower = title.toLowerCase(Locale.ROOT);
+                            if (lower.contains("thành tích") || lower.contains("đánh giá") || lower.contains("kết quả")
+                                    || lower.contains("điểm") || lower.contains("hang động") || lower.contains("hoàn thành")
+                                    || lower.contains("thời gian") || lower.contains("rương") || lower.contains("thưởng")
+                                    || lower.contains("chúc mừng") || lower.contains("nhận")) {
+                                isAchievementBoard = true;
                             }
                         }
-                        if (clickedClaim) break;
 
-                        // Nếu submenu có các cấp hang (35..95), mục đầu tiên (index 0) là Nhận thưởng
-                        if (opts.size() >= 4) {
-                            subRev = screen.revision();
-                            e.choose(screen.revision(), 0, "");
-                            clickedClaim = true;
+                        if (opts != null && !opts.isEmpty()) {
+                            int bestOpt = -1;
+                            for (int i = 0; i < opts.size(); i++) {
+                                String lbl = opts.get(i).label();
+                                if (lbl != null) {
+                                    String lower = lbl.toLowerCase(Locale.ROOT);
+                                    if (lower.contains("nhận") || lower.contains("đồng ý") || lower.contains("xác nhận")
+                                            || lower.contains("chọn") || lower.contains("ok") || lower.contains("tiếp tục")
+                                            || lower.contains("đóng")) {
+                                        bestOpt = i;
+                                        break;
+                                    }
+                                }
+                            }
+                            if (bestOpt < 0 && (isAchievementBoard || opts.size() == 1)) {
+                                bestOpt = 0;
+                            }
+
+                            if (bestOpt >= 0) {
+                                String chosenLabel = opts.get(bestOpt).label();
+                                e.choose(bScreen.revision(), bestOpt, "");
+                                e.notice(String.format("[HANG ĐỘNG] Đã nhận được bảng thành tích (%s) -> Bấm '%s' để nhận rương!",
+                                        title != null ? title.replace("\n", " ").trim() : "Thành tích", chosenLabel));
+                                boardConfirmed = true;
+                                break;
+                            }
+                        }
+                    }
+
+                    // Kiểm tra nhanh nếu server gửi tin nhắn nhận rương
+                    List<String> curMsgs = e.messages();
+                    for (int mIdx = Math.max(0, beforeMsgCount); mIdx < curMsgs.size(); mIdx++) {
+                        String m = curMsgs.get(mIdx).toLowerCase(Locale.ROOT);
+                        if (m.contains("rương hang động") || m.contains("nhận được rương") || m.contains("bạn đã nhận được")
+                                || m.contains("phần thưởng hang động") || m.contains("đã nhận thưởng")) {
+                            boardConfirmed = true;
                             break;
                         }
                     }
+                    if (boardConfirmed) break;
                 }
-            }
 
-            // Gửi thêm packet chuẩn của Submenu bK.a((byte)1, kanataId, actIdx, 0) và bP.a qua reflection
-            final int fActIdx = actIdx;
-            e.submit(() -> {
-                try {
-                    Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
-                    if (service != null) {
-                        e.call(service, "bK", "a", void.class, new Class<?>[]{byte.class, int.class, int.class, int.class}, (byte)1, kanataId, fActIdx, 0);
+                // 5. Chờ 1s sau khi xác nhận để server xử lý và phản hồi
+                Thread.sleep(1000);
+
+                // 6. Kiểm tra xem server có thông báo nhận rương hoặc số lượng rương tăng không
+                List<String> finalMsgs = e.messages();
+                String confirmedMsg = null;
+                for (int mIdx = Math.max(0, beforeMsgCount); mIdx < finalMsgs.size(); mIdx++) {
+                    String m = finalMsgs.get(mIdx).toLowerCase(Locale.ROOT);
+                    if (m.contains("rương hang động") || m.contains("nhận được rương") || m.contains("bạn đã nhận được")
+                            || m.contains("phần thưởng hang động") || m.contains("đã nhận thưởng") || m.contains("thành tích")) {
+                        confirmedMsg = finalMsgs.get(mIdx);
+                        break;
                     }
-                } catch (Throwable ignored) {}
-                try {
-                    e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, 0);
-                } catch (Throwable ignored) {}
-            }).get(3, TimeUnit.SECONDS);
+                }
 
-            currentStep = "Chờ Bảng đánh giá thành tích & Chốt nhận rương";
-            e.notice("[HANG ĐỘNG] Đã yêu cầu 'Nhận thưởng'. Đang chờ server tính toán và hiển thị Bảng đánh giá thành tích (tối đa 12s)...");
-
-            // 5. Chờ server tính toán thành tích và hiển thị Bảng đánh giá (chờ tối đa 12 giây)
-            long calcDeadline = System.currentTimeMillis() + 12000;
-            boolean receivedChest = false;
-            long lastClickTime = 0;
-
-            while (System.currentTimeMillis() < calcDeadline && !e.isClosed()) {
-                Thread.sleep(250);
-
-                // A. Kiểm tra trực tiếp hành trang (túi đồ): Nếu đã xuất hiện Rương mới
                 int currentChests = countCaveChestsInBag();
-                if (currentChests > initialChests) {
-                    e.notice(String.format("🚀 [HANG ĐỘNG] Xác nhận Rương hang động đã vào hành trang (Tổng: %d)! Hoàn tất nhận thưởng.", currentChests));
-                    receivedChest = true;
+                if (confirmedMsg != null || currentChests > initialChests || boardConfirmed) {
+                    claimSuccess = true;
+                    if (confirmedMsg != null) {
+                        e.notice("🚀 [HANG ĐỘNG] Server xác nhận: " + confirmedMsg);
+                    }
+                    if (currentChests > initialChests) {
+                        e.notice(String.format("🚀 [HANG ĐỘNG] Đã nhận thành công Rương hang động vào hành trang (Tổng: %d rương)!", currentChests));
+                    }
                     break;
                 }
 
-                // B. Kiểm tra Bảng đánh giá thành tích hoặc Dialog xác nhận từ server
-                var screen = e.screen();
-                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
-                    List<LegacyEngine.Option> opts = screen.options();
-                    String title = screen.title() != null ? screen.title() : "";
-
-                    // Tìm nút xác nhận nhận thưởng hoặc nút đóng trên bảng đánh giá
-                    int bestOpt = -1;
-                    for (int i = 0; i < opts.size(); i++) {
-                        String lbl = opts.get(i).label();
-                        if (lbl != null) {
-                            String lower = lbl.toLowerCase(Locale.ROOT);
-                            if (lower.contains("nhận") || lower.contains("đồng ý") || lower.contains("xác nhận")
-                                    || lower.contains("chọn") || lower.contains("ok") || lower.contains("tiếp tục")
-                                    || lower.contains("đóng")) {
-                                bestOpt = i;
-                                break;
-                            }
-                        }
-                    }
-                    if (bestOpt < 0 && opts.size() >= 1) {
-                        bestOpt = 0;
-                    }
-
-                    if (bestOpt >= 0 && (System.currentTimeMillis() - lastClickTime > 1500)) {
-                        lastClickTime = System.currentTimeMillis();
-                        String chosenLabel = opts.get(bestOpt).label();
-                        e.notice(String.format("[HANG ĐỘNG] Đã nhận được bảng thành tích (%s) -> Bấm '%s' để nhận rương!",
-                                title.replace("\n", " ").trim(), chosenLabel));
-                        e.choose(screen.revision(), bestOpt, "");
-                        receivedChest = true;
-                        Thread.sleep(1200);
-
-                        // Kiểm tra lại hành trang ngay sau khi bấm
-                        if (countCaveChestsInBag() > initialChests) {
-                            e.notice(String.format("🚀 [HANG ĐỘNG] Xác nhận Rương hang động đã vào hành trang (Tổng: %d)!", countCaveChestsInBag()));
-                        }
-                        break;
-                    }
+                // Nếu sau 1s chưa thấy gì và chưa hết lượt thử -> Thử lại
+                if (attempt < maxAttempts) {
+                    e.notice(String.format("[HANG ĐỘNG] Chưa nhận được phản hồi nhận thưởng từ server sau 1s (lần %d/%d). Đang thử lại...", attempt, maxAttempts));
+                    Thread.sleep(1000);
                 }
-
-                // C. Kiểm tra tin nhắn server
-                List<String> msgs = e.messages();
-                int checkFrom = Math.max(0, msgs.size() - 10);
-                for (int i = checkFrom; i < msgs.size(); i++) {
-                    String m = msgs.get(i).toLowerCase(Locale.ROOT);
-                    if (m.contains("rương hang động") || m.contains("nhận được rương") || m.contains("phần thưởng hang động") || m.contains("đã nhận thưởng")) {
-                        e.notice("[HANG ĐỘNG] Server xác nhận: " + msgs.get(i));
-                        receivedChest = true;
-                        break;
-                    }
-                }
-                if (receivedChest) break;
             }
 
-            if (!receivedChest) {
-                // Kiểm tra lần cuối trong túi đồ
-                if (countCaveChestsInBag() > initialChests) {
-                    e.notice(String.format("🚀 [HANG ĐỘNG] Đã nhận thành công Rương hang động vào hành trang (Tổng: %d)!", countCaveChestsInBag()));
-                } else {
-                    e.notice("[HANG ĐỘNG] Đã hoàn tất phiên nhận thưởng tại NPC Kanata.");
-                }
+            if (!claimSuccess) {
+                e.notice("[HANG ĐỘNG] Đã thử nhận thưởng 3 lần tại Kanata nhưng không thấy phản hồi từ server. Tiếp tục workflow...");
+            } else {
+                e.notice("[HANG ĐỘNG] Đã hoàn tất phiên nhận thưởng tại NPC Kanata.");
             }
         } catch (Throwable t) {
             e.notice("[HANG ĐỘNG] Lỗi nhận thưởng tại NPC Kanata: " + t.getMessage());

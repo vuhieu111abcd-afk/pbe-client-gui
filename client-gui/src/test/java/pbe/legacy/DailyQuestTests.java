@@ -189,6 +189,16 @@ public final class DailyQuestTests {
 
             check(dq.findRikuNpcId() == 25, "NPC Riku fallback ID is 25");
             check(dq.findDailyQuestMenuIndex() == 1, "Default NVHN menu index is 1");
+            check(dq.findRikuQuestMenuIndex() == 1, "Default findRikuQuestMenuIndex is 1");
+
+            // Test quét String động NPC menu
+            e.customMenu("Menu Rikudou", List.of(
+                    new LegacyEngine.Option("Nói chuyện", null),
+                    new LegacyEngine.Option("Luyện tập", null),
+                    new LegacyEngine.Option("Nhiệm vụ hằng ngày", null)
+            ));
+            check(dq.findRikuQuestMenuIndex() == 2, "findRikuQuestMenuIndex scans string dynamically");
+
             check(!dq.isDailyQuestsExhausted(), "Initially not exhausted");
 
             e.notice("Hôm nay con đã làm hết nhiệm vụ ta giao rồi!");

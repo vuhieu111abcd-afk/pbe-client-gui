@@ -670,25 +670,27 @@ public final class DailyQuestRuntime {
                         syncQuestCount();
                         if (isDailyQuestsExhausted()) {
                             e.notice("[NVHN] Rikudou thông báo: Con đã hoàn thành hết NV hôm nay!");
-                            inProgress = false;
-                            doneToday = true;
-                            pendingReturnToFarm = true;
-                            saveSettings();
-                            break;
+                        } else {
+                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         }
-                        e.notice("[NVHN] Chưa nhận được nhiệm vụ mới -> Thử lại...");
-                        continue;
+                        inProgress = false;
+                        doneToday = true;
+                        pendingReturnToFarm = true;
+                        saveSettings();
+                        break;
                     }
                     quest = getDailyQuest();
                     if (quest == null) {
                         if (isDailyQuestsExhausted()) {
-                            inProgress = false;
-                            doneToday = true;
-                            pendingReturnToFarm = true;
-                            saveSettings();
-                            break;
+                            e.notice("[NVHN] Rikudou thông báo: Con đã hoàn thành hết NV hôm nay!");
+                        } else {
+                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         }
-                        continue;
+                        inProgress = false;
+                        doneToday = true;
+                        pendingReturnToFarm = true;
+                        saveSettings();
+                        break;
                     }
                     // Kiểm tra lại: nếu quest vừa đồng bộ về đã đủ quái thì quay lại đầu vòng lặp để bấm Hoàn Thành ngay!
                     int checkTarget = (Integer) e.field(quest, "bm", "c", int.class);
@@ -1030,22 +1032,26 @@ public final class DailyQuestRuntime {
     }
 
     public boolean receiveQuestWithRetry() {
-        for (int attempt = 1; attempt <= 3; attempt++) {
+        for (int attempt = 1; attempt <= 5; attempt++) {
             if (!ensureAtHarunaAlive()) return false;
             if (isDailyQuestsExhausted()) return false;
 
-            e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/3)...", attempt));
+            e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
-            long deadline = System.currentTimeMillis() + 4000;
+            long deadline = System.currentTimeMillis() + 1000;
             while (System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(400); } catch (Throwable ignored) {}
+                try { Thread.sleep(200); } catch (Throwable ignored) {}
                 if (getDailyQuest() != null) {
                     return true;
                 }
                 if (isDailyQuestsExhausted()) {
                     return false;
                 }
+            }
+
+            if (attempt < 5) {
+                try { Thread.sleep(1000); } catch (Throwable ignored) {}
             }
         }
         return getDailyQuest() != null;
@@ -1198,6 +1204,72 @@ public final class DailyQuestRuntime {
         return 25; // Standard Rikudou template ID in NSO is 25
     }
 
+    /**
+     * Quét chuỗi tìm index của menu "NV hằng ngày" / "Nhiệm vụ hằng ngày" tại NPC Rikudou:
+     * - Quét mảng be.a (String[][] menu) trong bộ nhớ client.
+     * - Quét e.screen().options() nếu menu UI đang mở.
+     * Fallback mặc định là 1 nếu không tìm thấy.
+     */
+    public int findRikuQuestMenuIndex() {
+        try {
+            int rikuId = findRikuNpcId();
+            // 1. Quét từ bộ nhớ RAM của NPC Rikudou (cE.a hoặc npc.be.a)
+            Object cv = e.field(null, "bP", "n", e.type("cv"));
+            if (cv instanceof Vector<?> vec) {
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        if (templateId == rikuId) {
+                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
+                            if (menus != null) {
+                                for (int i = 0; i < menus.length; i++) {
+                                    if (menus[i] != null && menus[i].length > 0) {
+                                        for (int j = 0; j < menus[i].length; j++) {
+                                            String s = menus[i][j];
+                                            if (s != null) {
+                                                String lower = s.toLowerCase(Locale.ROOT);
+                                                if (lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                                                        || lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                                                        || lower.contains("hằng ngày") || lower.contains("mỗi ngày")
+                                                        || lower.contains("nhiệm vụ")) {
+                                                    return i;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        // 2. Quét từ UI screen nếu menu đang mở
+        try {
+            var screen = e.screen();
+            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                                || lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                                || lower.contains("hằng ngày") || lower.contains("mỗi ngày")
+                                || lower.contains("nhiệm vụ")) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        return 1; // Fallback chuẩn NSO là 1
+    }
+
     public Object getDailyQuest() {
         try {
             CompletableFuture<Object> future = new CompletableFuture<>();
@@ -1225,21 +1297,7 @@ public final class DailyQuestRuntime {
     }
 
     public int findDailyQuestMenuIndex() {
-        try {
-            var screen = e.screen();
-            if (screen != null && !isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
-                List<LegacyEngine.Option> opts = screen.options();
-                for (int i = 0; i < opts.size(); i++) {
-                    String text = opts.get(i).label();
-                    if (text == null) continue;
-                    String lower = text.toLowerCase();
-                    if (lower.contains("nv mỗi ngày") || lower.contains("mỗi ngày") || lower.contains("moi ngay")) {
-                        return i;
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return 1; // Mặc định là mục 1 (trên máy chủ có sự kiện Avatar Musik tại mục 0)
+        return findRikuQuestMenuIndex();
     }
 
     public int freeBagSlots() {
@@ -1345,19 +1403,18 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Tương tác trực tiếp với NPC Rikudou theo chuẩn native của client gốc:
-     * - Bước 1: Di chuyển sát lại NPC Rikudou (moveToRikudou).
-     * - Bước 2: Gửi gói mở đối thoại bP.e(25) (Packet 40) để server mở phiên menu.
-     * - Bước 3: Chờ khoảng 1.5s theo phản hồi mạng của server.
-     * - Bước 4: Gửi lệnh native bP.a(25, 1, optCode) (Packet 29) để chọn option trong submenu:
-     *   + optCode = 0: Nhận NV (bP.a(25, 1, 0))
-     *   + optCode = 2: Hoàn thành NV (bP.a(25, 1, 2))
-     *   + optCode = 3: Đi làm NV (bP.a(25, 1, 3))
+     * Tương tác trực tiếp với NPC Rikudou:
+     * 1. Di chuyển sát NPC Rikudou tại Haruna (< 30px)
+     * 2. Gửi lệnh mở đối thoại bP.e (Packet 40)
+     * 3. Quét String tìm index menu "NV hằng ngày" / "Nhiệm vụ hằng ngày" (findRikuQuestMenuIndex)
+     * 4. Gửi lệnh native bP.a (Packet 29) với optCode tương ứng:
+     *    - optCode = 0: Nhận NV (bP.a(rikuId, menuIdx, 0))
+     *    - optCode = 2: Hoàn thành NV (bP.a(rikuId, menuIdx, 2))
+     *    - optCode = 3: Đi làm NV (bP.a(rikuId, menuIdx, 3))
      */
     public boolean chooseRikudouSubOption(String subOptionName) {
         try {
             int rikuId = findRikuNpcId();
-            int menuIdx = 1; // "NV mỗi ngày" luôn là menu 1 tại NPC Rikudou theo chuẩn NSO (cG.e và n.m)
             int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
                     : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
 
@@ -1373,10 +1430,13 @@ public final class DailyQuestRuntime {
                 }
             }).get(3, TimeUnit.SECONDS);
 
-            // Chờ 1.5 giây để server tiếp nhận phiên đối thoại và chuẩn bị menu
-            Thread.sleep(1500);
+            // Chờ ngắn để menu nạp dữ liệu
+            Thread.sleep(400);
 
-            // 3. Gửi lệnh chọn option trong submenu (bP.a - Packet 29)
+            // 3. Quét String tìm menuIdx chứa chữ "nv hằng ngày" / "nhiệm vụ hằng ngày"
+            int menuIdx = findRikuQuestMenuIndex();
+
+            // 4. Gửi lệnh native bP.a (Packet 29)
             e.submit(() -> {
                 try {
                     e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, optCode);
@@ -1385,7 +1445,7 @@ public final class DailyQuestRuntime {
                 }
             }).get(3, TimeUnit.SECONDS);
 
-            Thread.sleep(500);
+            Thread.sleep(300);
             return true;
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tương tác NPC Rikudou: " + t.getMessage());
