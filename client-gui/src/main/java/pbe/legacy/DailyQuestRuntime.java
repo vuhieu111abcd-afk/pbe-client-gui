@@ -1345,18 +1345,14 @@ public final class DailyQuestRuntime {
     }
 
     /**
-     * Tương tác trực tiếp với NPC Rikudou theo chuẩn native của client gốc (y hệt cG.e() và n.m()):
-     * - optCode = 0: Nhận NV (bP.a(25, 1, 0))
-     * - optCode = 2: Hoàn thành NV (bP.a(25, 1, 2))
-     * - optCode = 3: Đi làm NV (bP.a(25, 1, 3))
-     *
-     * Cơ chế này gọi trực tiếp bP.a(25, 1, optCode) trong worker thread của engine:
-     * - Tự động định vị NPC 25 trong map Haruna
-     * - Cập nhật tọa độ và mục tiêu vào nhân vật
-     * - Gửi gói tin Packet 29 (bK.a((byte)0, 25, 1, optCode))
-     * - Hoàn toàn không mở UI dialog (không gọi bP.e), không gọi e.choose và không gọi handleConfirmDialog.
-     * Nhờ đó hoạt động 100% độc lập, không phụ thuộc vào việc tài khoản có đang được select trên GUI/CLI hay không,
-     * và hoàn toàn không bị lỗi Server đóng kết nối (disconnect).
+     * Tương tác trực tiếp với NPC Rikudou theo chuẩn native của client gốc:
+     * - Bước 1: Di chuyển sát lại NPC Rikudou (moveToRikudou).
+     * - Bước 2: Gửi gói mở đối thoại bP.e(25) (Packet 40) để server mở phiên menu.
+     * - Bước 3: Chờ khoảng 1.5s theo phản hồi mạng của server.
+     * - Bước 4: Gửi lệnh native bP.a(25, 1, optCode) (Packet 29) để chọn option trong submenu:
+     *   + optCode = 0: Nhận NV (bP.a(25, 1, 0))
+     *   + optCode = 2: Hoàn thành NV (bP.a(25, 1, 2))
+     *   + optCode = 3: Đi làm NV (bP.a(25, 1, 3))
      */
     public boolean chooseRikudouSubOption(String subOptionName) {
         try {
@@ -1368,7 +1364,19 @@ public final class DailyQuestRuntime {
             // 1. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
             moveToRikudou();
 
-            // 2. Gửi lệnh native bP.a (Packet 29)
+            // 2. Gửi lệnh mở đối thoại NPC Rikudou (bP.e - Packet 40)
+            e.submit(() -> {
+                try {
+                    e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
+                } catch (Throwable t) {
+                    e.notice("[NVHN] Lỗi gọi native bP.e tới Rikudou: " + t.getMessage());
+                }
+            }).get(3, TimeUnit.SECONDS);
+
+            // Chờ 1.5 giây để server tiếp nhận phiên đối thoại và chuẩn bị menu
+            Thread.sleep(1500);
+
+            // 3. Gửi lệnh chọn option trong submenu (bP.a - Packet 29)
             e.submit(() -> {
                 try {
                     e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, optCode);
@@ -1377,7 +1385,7 @@ public final class DailyQuestRuntime {
                 }
             }).get(3, TimeUnit.SECONDS);
 
-            Thread.sleep(300);
+            Thread.sleep(500);
             return true;
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tương tác NPC Rikudou: " + t.getMessage());
