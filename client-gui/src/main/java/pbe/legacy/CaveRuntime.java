@@ -1440,13 +1440,7 @@ public final class CaveRuntime {
                 }
             }
 
-            // 2. Gửi packet trực tiếp tương tác NPC Kanata
-            e.submit(() -> {
-                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
-            }).get(3, TimeUnit.SECONDS);
-
-            Thread.sleep(400);
-
+            // 2. Gửi packet trực tiếp bP.a — KHÔNG gọi bP.e vì cG.e() auto-click menu 0
             final int fActIdx = actIdx;
             e.submit(() -> {
                 // Menu actIdx: Hoạt động sau trường, Option caveOpt: Cấp hang (1-6)
@@ -1504,13 +1498,7 @@ public final class CaveRuntime {
                 }
             }
 
-            // 2. Gửi packet trực tiếp tương tác NPC Kanata
-            e.submit(() -> {
-                e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
-            }).get(3, TimeUnit.SECONDS);
-
-            Thread.sleep(300);
-
+            // 2. Gửi packet trực tiếp bP.a — KHÔNG gọi bP.e vì cG.e() auto-click menu 0
             final int fActIdx = actIdx;
             e.submit(() -> {
                 // Vào hang động: Menu actIdx (Hoạt động sau trường), Option caveOpt (Cấp hang)
@@ -1548,39 +1536,11 @@ public final class CaveRuntime {
                 // 1. Di chuyển sát lại NPC Kanata tại Haruna (< 30px)
                 moveToKanata();
 
-                // 2. Gửi lệnh mở đối thoại NPC Kanata (bP.e - Packet 40)
-                e.submit(() -> {
-                    try {
-                        e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, kanataId);
-                    } catch (Throwable t) {
-                        e.notice("[HANG ĐỘNG] Lỗi gọi native bP.e tới Kanata: " + t.getMessage());
-                    }
-                }).get(3, TimeUnit.SECONDS);
-
-                // Chờ ngắn để menu mở / nạp dữ liệu
-                Thread.sleep(400);
-
-                // 3. Quét String tìm index menu "Hoạt động sau trường"
+                // 2. Quét String từ RAM tìm index menu "Hoạt động sau trường"
                 int actIdx = findKanataCaveMenuIndex();
 
-                // Nếu có UI menu trên màn hình, click option tương ứng
-                var screen = e.screen();
-                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
-                    List<LegacyEngine.Option> opts = screen.options();
-                    for (int i = 0; i < opts.size(); i++) {
-                        String lbl = opts.get(i).label();
-                        if (lbl != null) {
-                            String lower = lbl.toLowerCase(Locale.ROOT);
-                            if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
-                                e.choose(screen.revision(), i, "");
-                                Thread.sleep(300);
-                                break;
-                            }
-                        }
-                    }
-                }
-
-                // Gửi lệnh nhận thưởng (bP.a - Packet 29: Menu actIdx, Option 0: Nhận thưởng)
+                // 3. Gửi lệnh nhận thưởng trực tiếp qua bP.a (Packet 29: Menu actIdx, Option 0: Nhận thưởng)
+                // KHÔNG gọi bP.e vì bP.e mở menu cấp 0 làm cản trở packet nhận thưởng
                 final int fActIdx = actIdx;
                 e.submit(() -> {
                     try {

@@ -1405,9 +1405,12 @@ public final class DailyQuestRuntime {
     /**
      * Tương tác trực tiếp với NPC Rikudou:
      * 1. Di chuyển sát NPC Rikudou tại Haruna (< 30px)
-     * 2. Gửi lệnh mở đối thoại bP.e (Packet 40)
-     * 3. Quét String tìm index menu "NV hằng ngày" / "Nhiệm vụ hằng ngày" (findRikuQuestMenuIndex)
-     * 4. Gửi lệnh native bP.a (Packet 29) với optCode tương ứng:
+     * 2. Quét String từ RAM (be.a) tìm index menu "NV hằng ngày" (findRikuQuestMenuIndex)
+     * 3. Gửi lệnh native bP.a (Packet 29) TRỰC TIẾP — KHÔNG GỌI bP.e (Packet 40) vì:
+     *    bP.e gọi cG.e() -> cG.b() auto-click menu item 0 ("Tải Avatar Musik:")
+     *    khiến server kẹt ở dialog xác nhận sai, bP.a sau đó bị bỏ qua.
+     *
+     * optCode mapping:
      *    - optCode = 0: Nhận NV (bP.a(rikuId, menuIdx, 0))
      *    - optCode = 2: Hoàn thành NV (bP.a(rikuId, menuIdx, 2))
      *    - optCode = 3: Đi làm NV (bP.a(rikuId, menuIdx, 3))
@@ -1421,22 +1424,10 @@ public final class DailyQuestRuntime {
             // 1. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
             moveToRikudou();
 
-            // 2. Gửi lệnh mở đối thoại NPC Rikudou (bP.e - Packet 40)
-            e.submit(() -> {
-                try {
-                    e.call(null, "bP", "e", void.class, new Class<?>[]{int.class}, rikuId);
-                } catch (Throwable t) {
-                    e.notice("[NVHN] Lỗi gọi native bP.e tới Rikudou: " + t.getMessage());
-                }
-            }).get(3, TimeUnit.SECONDS);
-
-            // Chờ ngắn để menu nạp dữ liệu
-            Thread.sleep(400);
-
-            // 3. Quét String tìm menuIdx chứa chữ "nv hằng ngày" / "nhiệm vụ hằng ngày"
+            // 2. Quét String từ RAM tìm menuIdx (KHÔNG gọi bP.e vì sẽ auto-click menu 0)
             int menuIdx = findRikuQuestMenuIndex();
 
-            // 4. Gửi lệnh native bP.a (Packet 29)
+            // 3. Gửi lệnh native bP.a TRỰC TIẾP (Packet 29)
             e.submit(() -> {
                 try {
                     e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, rikuId, menuIdx, optCode);
