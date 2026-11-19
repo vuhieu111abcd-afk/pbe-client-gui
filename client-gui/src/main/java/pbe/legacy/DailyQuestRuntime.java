@@ -583,6 +583,11 @@ public final class DailyQuestRuntime {
                 harunaLtdSaved = true;
                 saveSettings();
                 e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
+
+                // Sau khi lưu ltd 1s: thực hiện 'die' hồi sinh để làm mới hoàn toàn session tương tác NPC tại Haruna
+                Thread.sleep(1000);
+                e.notice("[NVHN] Sau khi lưu ltd -> Gửi lệnh 'die' tự sát và hồi sinh để làm mới session tại Haruna...");
+                dieToHaruna();
             } else if (!harunaLtdSaved) {
                 // Rớt mạng trên đường về Haruna khi chưa kịp lưu ltd -> Tạm dừng auto 'p', chạy về Haruna và lưu ltd trước!
                 e.notice("[NVHN] Kết nối lại khi chưa kịp lưu ltd tại Haruna -> Tạm dừng auto ('p'), di chuyển về Haruna và chat 'ltd'...");
@@ -600,6 +605,11 @@ public final class DailyQuestRuntime {
                 harunaLtdSaved = true;
                 saveSettings();
                 e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
+
+                // Sau khi lưu ltd 1s: thực hiện 'die' hồi sinh để làm mới hoàn toàn session tương tác NPC tại Haruna
+                Thread.sleep(1000);
+                e.notice("[NVHN] Sau khi lưu ltd -> Gửi lệnh 'die' tự sát và hồi sinh để làm mới session tại Haruna...");
+                dieToHaruna();
             } else {
                 // Nhánh Reconnect chuẩn: Tạm dừng toàn bộ auto ('p') -> die hồi sinh đứng ở Haruna -> mới kiểm tra trạng thái NPC Rikudou!
                 isFarmingQuest = false;
@@ -630,14 +640,6 @@ public final class DailyQuestRuntime {
                 }
 
                 syncQuestCount();
-                if (isDailyQuestsExhausted()) {
-                    e.notice("[NVHN] Rikudou thông báo: Con đã hoàn thành hết NV hôm nay!");
-                    inProgress = false;
-                    doneToday = true;
-                    pendingReturnToFarm = true;
-                    saveSettings();
-                    break;
-                }
 
                 Object quest = getDailyQuest();
 
@@ -668,11 +670,7 @@ public final class DailyQuestRuntime {
                     boolean received = receiveQuestWithRetry();
                     if (!received) {
                         syncQuestCount();
-                        if (isDailyQuestsExhausted()) {
-                            e.notice("[NVHN] Rikudou thông báo: Con đã hoàn thành hết NV hôm nay!");
-                        } else {
-                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
-                        }
+                        e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         inProgress = false;
                         doneToday = true;
                         pendingReturnToFarm = true;
@@ -681,11 +679,7 @@ public final class DailyQuestRuntime {
                     }
                     quest = getDailyQuest();
                     if (quest == null) {
-                        if (isDailyQuestsExhausted()) {
-                            e.notice("[NVHN] Rikudou thông báo: Con đã hoàn thành hết NV hôm nay!");
-                        } else {
-                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
-                        }
+                        e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         inProgress = false;
                         doneToday = true;
                         pendingReturnToFarm = true;
@@ -861,11 +855,11 @@ public final class DailyQuestRuntime {
                 }
             }
 
-            // Khi xong chuỗi NVHN (Rikudou thông báo: "Con đã hoàn thành hết NV hôm nay"):
+            // Khi xong chuỗi NVHN (hết NV nhận sau 5 lần thử hoặc doneToday):
             // -> inProgress = false, Done today = true (reset 00:00)
             // -> gm savedHomeMap hoặc setting trong cài đặt, về đến nơi chat ltd để lưu lại toạ độ ban đầu
             // -> Quay lại savedFarm, gõ lại lệnh farmCommand
-            if (running && !e.isClosed() && !farmRestored && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
+            if (running && !e.isClosed() && !farmRestored && (doneToday || pendingReturnToFarm)) {
                 inProgress = false;
                 doneToday = true;
                 pendingReturnToFarm = true;
@@ -880,7 +874,7 @@ public final class DailyQuestRuntime {
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi tiến trình: " + t.getMessage());
         } finally {
-            if (!farmRestored && !e.isClosed() && (doneToday || pendingReturnToFarm || isDailyQuestsExhausted())) {
+            if (!farmRestored && !e.isClosed() && (doneToday || pendingReturnToFarm)) {
                 inProgress = false;
                 doneToday = true;
                 pendingReturnToFarm = true;
@@ -1036,9 +1030,12 @@ public final class DailyQuestRuntime {
     public boolean receiveQuestWithRetry() {
         for (int attempt = 1; attempt <= 5; attempt++) {
             if (!ensureAtHarunaAlive()) return false;
-            if (isDailyQuestsExhausted()) return false;
 
             dismissStuckDialogs();
+
+            // Mỗi lần gửi lại thực hiện đúng từ chỗ: Bot di chuyển sát Rikudou (moveToRikudou())
+            moveToRikudou();
+
             e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
@@ -1048,9 +1045,6 @@ public final class DailyQuestRuntime {
                 handleConfirmDialog();
                 if (getDailyQuest() != null) {
                     return true;
-                }
-                if (isDailyQuestsExhausted()) {
-                    return false;
                 }
             }
 
@@ -1341,6 +1335,23 @@ public final class DailyQuestRuntime {
                 try {
                     Object npc = e.call(null, "bP", "b", e.type("cE"), new Class<?>[]{int.class}, rikuId);
                     if (npc == null) {
+                        Object cv = e.field(null, "bP", "n", e.type("cv"));
+                        if (cv instanceof Vector<?> vec) {
+                            for (Object obj : vec) {
+                                if (obj == null) continue;
+                                Object be = e.field(obj, "cE", "a", e.type("be"));
+                                if (be != null) {
+                                    String name = (String) e.field(be, "be", "a", String.class);
+                                    int templateId = (Integer) e.field(be, "be", "a", int.class);
+                                    if (templateId == rikuId || (name != null && name.toLowerCase(Locale.ROOT).contains("riku"))) {
+                                        npc = obj;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (npc == null) {
                         future.complete(false);
                         return;
                     }
@@ -1350,7 +1361,9 @@ public final class DailyQuestRuntime {
                     if (me != null) {
                         int px = (Integer) e.field(me, "aL", "a", int.class);
                         int py = (Integer) e.field(me, "aL", "b", int.class);
-                        if (Math.abs(px - nx) > 30 || Math.abs(py - ny) > 30) {
+                        int dist = Math.max(Math.abs(px - nx), Math.abs(py - ny));
+                        if (dist > 30) {
+                            e.notice(String.format("[NVHN] Di chuyển tới Rikudou: Player=(%d,%d) -> Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
                             Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
                             if (service != null) {
                                 try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
@@ -1358,6 +1371,8 @@ public final class DailyQuestRuntime {
                             try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
                             e.set(me, "aL", "a", int.class, nx);
                             e.set(me, "aL", "b", int.class, ny);
+                        } else {
+                            e.notice(String.format("[NVHN] Đã ở gần Rikudou: Player=(%d,%d), Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
                         }
                         try { e.set(me, "aL", "a", e.type("cE"), npc); } catch (Throwable ignored) {}
                         future.complete(true);
@@ -1369,7 +1384,11 @@ public final class DailyQuestRuntime {
                 }
             });
             boolean res = future.get(3, TimeUnit.SECONDS);
-            Thread.sleep(300);
+            if (res) {
+                Thread.sleep(700);
+            } else {
+                Thread.sleep(200);
+            }
             return res;
         } catch (Throwable ignored) {
             return false;
