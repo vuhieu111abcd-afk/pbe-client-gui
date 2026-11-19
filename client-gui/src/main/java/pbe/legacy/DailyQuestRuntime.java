@@ -437,12 +437,9 @@ public final class DailyQuestRuntime {
             forceStopAllAutoTasks();
             e.notice("[NVHN] Đã tắt auto ('p') -> Gửi lệnh 'die' tự sát để hồi sinh về Trường Haruna...");
             e.legacyCommand("die");
-            long dieWait = System.currentTimeMillis() + 5000;
-            while (running && !e.isClosed() && System.currentTimeMillis() < dieWait) {
-                if (e.isDead()) break;
-                var st = e.liveStats();
-                if (st != null && st.mapId() == 27 && st.hp() > 0) break;
-                Thread.sleep(250);
+            long dieWait = System.currentTimeMillis() + 4000;
+            while (running && !e.isClosed() && !e.isDead() && System.currentTimeMillis() < dieWait) {
+                Thread.sleep(200);
             }
             if (e.isDead()) {
                 e.reviveIfDead();
@@ -450,7 +447,7 @@ public final class DailyQuestRuntime {
                 while (running && !e.isClosed() && System.currentTimeMillis() < reviveWait) {
                     var st = e.liveStats();
                     if (!e.isDead() && st != null && st.hp() > 0) break;
-                    Thread.sleep(250);
+                    Thread.sleep(200);
                 }
             }
             forceStopAllAutoTasks();
@@ -579,15 +576,18 @@ public final class DailyQuestRuntime {
                 // Chat 'ltd' tại Haruna: Lưu điểm hồi sinh tạm thời
                 currentStep = "Lưu tọa độ tạm thời tại Haruna (ltd)";
                 e.legacyCommand("ltd");
-                Thread.sleep(1000);
+                // Chờ đủ 2 giây để server chắc chắn lưu xong điểm hồi sinh Haruna trước khi tự sát
+                Thread.sleep(2000);
                 harunaLtdSaved = true;
                 saveSettings();
-                e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
+                e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd) -> Tự sát hồi sinh để reset trạng thái trước khi gặp Rikudou...");
 
-                // Sau khi lưu ltd 1s: thực hiện 'die' hồi sinh để làm mới hoàn toàn session tương tác NPC tại Haruna
-                Thread.sleep(1000);
-                e.notice("[NVHN] Sau khi lưu ltd -> Gửi lệnh 'die' tự sát và hồi sinh để làm mới session tại Haruna...");
+                // Reset sạch state + tọa độ tại Haruna giống hệt luồng trả NV / reconnect
                 dieToHaruna();
+                if (!running || e.isClosed()) return;
+                ensureAtHarunaAlive();
+                moveToRikudou();
+                Thread.sleep(500);
             } else if (!harunaLtdSaved) {
                 // Rớt mạng trên đường về Haruna khi chưa kịp lưu ltd -> Tạm dừng auto 'p', chạy về Haruna và lưu ltd trước!
                 e.notice("[NVHN] Kết nối lại khi chưa kịp lưu ltd tại Haruna -> Tạm dừng auto ('p'), di chuyển về Haruna và chat 'ltd'...");
@@ -601,15 +601,18 @@ public final class DailyQuestRuntime {
                 forceStopAllAutoTasks();
                 currentStep = "Lưu tọa độ tạm thời tại Haruna (ltd)";
                 e.legacyCommand("ltd");
-                Thread.sleep(1000);
+                // Chờ đủ 2 giây để server chắc chắn lưu xong điểm hồi sinh Haruna trước khi tự sát
+                Thread.sleep(2000);
                 harunaLtdSaved = true;
                 saveSettings();
-                e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd).");
+                e.notice("[NVHN] Đã lưu tọa độ tạm thời tại Trường Haruna (ltd) -> Tự sát hồi sinh để reset trạng thái trước khi gặp Rikudou...");
 
-                // Sau khi lưu ltd 1s: thực hiện 'die' hồi sinh để làm mới hoàn toàn session tương tác NPC tại Haruna
-                Thread.sleep(1000);
-                e.notice("[NVHN] Sau khi lưu ltd -> Gửi lệnh 'die' tự sát và hồi sinh để làm mới session tại Haruna...");
+                // Reset sạch state + tọa độ tại Haruna giống hệt luồng trả NV / reconnect
                 dieToHaruna();
+                if (!running || e.isClosed()) return;
+                ensureAtHarunaAlive();
+                moveToRikudou();
+                Thread.sleep(500);
             } else {
                 // Nhánh Reconnect chuẩn: Tạm dừng toàn bộ auto ('p') -> die hồi sinh đứng ở Haruna -> mới kiểm tra trạng thái NPC Rikudou!
                 isFarmingQuest = false;
@@ -627,6 +630,10 @@ public final class DailyQuestRuntime {
                 if (!running || e.isClosed()) return;
                 e.notice("[NVHN] Kết nối lại khi inProgress=true -> Đã tạm dừng auto ('p'), thực hiện 'die' hồi sinh về Haruna để gặp Rikudou!");
                 dieToHaruna();
+                if (!running || e.isClosed()) return;
+                ensureAtHarunaAlive();
+                moveToRikudou();
+                Thread.sleep(500);
             }
 
             long noSellBagCooldownUntil = 0;
@@ -669,6 +676,7 @@ public final class DailyQuestRuntime {
                     e.notice("[NVHN] Chưa có nhiệm vụ -> Bấm 'Nhận NV' tại Rikudou...");
                     boolean received = receiveQuestWithRetry();
                     if (!received) {
+                        if (!running || e.isClosed()) break;
                         syncQuestCount();
                         e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         inProgress = false;
@@ -679,6 +687,7 @@ public final class DailyQuestRuntime {
                     }
                     quest = getDailyQuest();
                     if (quest == null) {
+                        if (!running || e.isClosed()) break;
                         e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
                         inProgress = false;
                         doneToday = true;
@@ -1029,6 +1038,7 @@ public final class DailyQuestRuntime {
 
     public boolean receiveQuestWithRetry() {
         for (int attempt = 1; attempt <= 5; attempt++) {
+            if (!running || e.isClosed()) return false;
             if (!ensureAtHarunaAlive()) return false;
 
             dismissStuckDialogs();
@@ -1364,16 +1374,16 @@ public final class DailyQuestRuntime {
                         int dist = Math.max(Math.abs(px - nx), Math.abs(py - ny));
                         if (dist > 30) {
                             e.notice(String.format("[NVHN] Di chuyển tới Rikudou: Player=(%d,%d) -> Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
-                            Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
-                            if (service != null) {
-                                try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
-                            }
-                            try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
-                            e.set(me, "aL", "a", int.class, nx);
-                            e.set(me, "aL", "b", int.class, ny);
                         } else {
-                            e.notice(String.format("[NVHN] Đã ở gần Rikudou: Player=(%d,%d), Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
+                            e.notice(String.format("[NVHN] Đồng bộ vị trí sát Rikudou: Player=(%d,%d), Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
                         }
+                        Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                        if (service != null) {
+                            try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                        }
+                        try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                        e.set(me, "aL", "a", int.class, nx);
+                        e.set(me, "aL", "b", int.class, ny);
                         try { e.set(me, "aL", "a", e.type("cE"), npc); } catch (Throwable ignored) {}
                         future.complete(true);
                         return;
