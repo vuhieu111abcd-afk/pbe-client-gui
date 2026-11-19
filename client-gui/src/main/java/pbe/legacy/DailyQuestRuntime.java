@@ -6,12 +6,14 @@ import javax.microedition.lcdui.Form;
 import javax.microedition.lcdui.TextField;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.EOFException;
 import java.lang.reflect.Array;
 import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.util.*;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import pbe.Protocol;
 
 /**
  * Automates daily quests (Nhiệm vụ hằng ngày / phụ tuyến - 20 lượt/ngày):
@@ -58,6 +60,13 @@ public final class DailyQuestRuntime {
     private volatile int currentQuestZone = -1;
     private volatile String savedNvhnCommand = "";
     private volatile boolean isFarmingQuest = false;
+
+    // Dò menuIdx động qua Opcode 40 & Bắt phản hồi từ Rikudou
+    private volatile int cachedRikuMenuIndex = -1;
+    private volatile CompletableFuture<Integer> rikuMenuLatch = null;
+    private volatile boolean isRequestingRikuMenu = false;
+    private volatile boolean rikudouExhaustedOrIneligible = false;
+    private volatile String exhaustedReason = "";
 
     public int currentQuestMap() { return currentQuestMap; }
     public int currentQuestZone() { return currentQuestZone; }
@@ -270,6 +279,9 @@ public final class DailyQuestRuntime {
         currentQuestMap = -1;
         currentQuestZone = -1;
         savedNvhnCommand = "";
+        cachedRikuMenuIndex = -1;
+        rikudouExhaustedOrIneligible = false;
+        exhaustedReason = "";
         currentStep = "Đã dừng bởi người dùng";
         if (executionThread != null) {
             executionThread.interrupt();
@@ -502,6 +514,9 @@ public final class DailyQuestRuntime {
     private void runSequence() {
         farmRestored = false;
         startMessageIndex = e.messages().size();
+        cachedRikuMenuIndex = -1;
+        rikudouExhaustedOrIneligible = false;
+        exhaustedReason = "";
         try {
             long initStagger = computeAccountStaggerMs();
             if (initStagger > 0 && !resumingFromReconnect) {
@@ -678,7 +693,11 @@ public final class DailyQuestRuntime {
                     if (!received) {
                         if (!running || e.isClosed()) break;
                         syncQuestCount();
-                        e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
+                        if (rikudouExhaustedOrIneligible) {
+                            e.notice("[NVHN] Dừng chuỗi NVHN hôm nay: " + exhaustedReason);
+                        } else {
+                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
+                        }
                         inProgress = false;
                         doneToday = true;
                         pendingReturnToFarm = true;
@@ -688,7 +707,11 @@ public final class DailyQuestRuntime {
                     quest = getDailyQuest();
                     if (quest == null) {
                         if (!running || e.isClosed()) break;
-                        e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
+                        if (rikudouExhaustedOrIneligible) {
+                            e.notice("[NVHN] Dừng chuỗi NVHN hôm nay: " + exhaustedReason);
+                        } else {
+                            e.notice("[NVHN] Nhận nhiệm vụ hằng ngày thất bại sau 5 lần thử!");
+                        }
                         inProgress = false;
                         doneToday = true;
                         pendingReturnToFarm = true;
@@ -1039,9 +1062,13 @@ public final class DailyQuestRuntime {
     public boolean receiveQuestWithRetry() {
         for (int attempt = 1; attempt <= 5; attempt++) {
             if (!running || e.isClosed()) return false;
+            if (rikudouExhaustedOrIneligible) {
+                e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
+                return false;
+            }
             if (!ensureAtHarunaAlive()) return false;
 
-            dismissStuckDialogs();
+            dismissSafeDialogOptions();
 
             // Mỗi lần gửi lại thực hiện đúng từ chỗ: Bot di chuyển sát Rikudou (moveToRikudou())
             moveToRikudou();
@@ -1049,9 +1076,13 @@ public final class DailyQuestRuntime {
             e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
-            long deadline = System.currentTimeMillis() + 1000;
+            long deadline = System.currentTimeMillis() + 1200;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(200); } catch (Throwable ignored) {}
+                if (rikudouExhaustedOrIneligible) {
+                    e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
+                    return false;
+                }
                 handleConfirmDialog();
                 if (getDailyQuest() != null) {
                     return true;
@@ -1130,6 +1161,9 @@ public final class DailyQuestRuntime {
         currentQuestMap = -1;
         currentQuestZone = -1;
         savedNvhnCommand = "";
+        cachedRikuMenuIndex = -1;
+        rikudouExhaustedOrIneligible = false;
+        exhaustedReason = "";
         saveSettings();
         try {
             long stagger = computeAccountStaggerMs();
@@ -1281,6 +1315,209 @@ public final class DailyQuestRuntime {
         return 1; // Fallback chuẩn trên server NSO là 1 ([1] NV mỗi ngày, mục 0 là quảng cáo)
     }
 
+    public boolean isRikudouFocused() {
+        try {
+            if (isRequestingRikuMenu) return true;
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            if (me != null) {
+                Object focusNpc = e.field(me, "aL", "a", e.type("cE"));
+                if (focusNpc != null) {
+                    Object be = e.field(focusNpc, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        return templateId == 25 || templateId == findRikuNpcId();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public boolean beforeReceive(Protocol.Packet packet) {
+        if (!running || e.isClosed()) return true;
+        if (packet.command() == 40) {
+            // Chặn gói cmd 40 khi đang mở menu Rikudou để bytecode không auto-click "Tải Avatar Musik:"
+            if (isRequestingRikuMenu || isRikudouFocused()) {
+                parseRikuMenuPacket40(packet);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void parseRikuMenuPacket40(Protocol.Packet packet) {
+        try {
+            var input = packet.reader();
+            List<String> dynamicOptions = new ArrayList<>();
+            while (input.available() > 0) {
+                try {
+                    String opt = input.readUTF();
+                    if (opt != null) dynamicOptions.add(opt);
+                } catch (EOFException e) {
+                    break;
+                }
+            }
+
+            int dynamicCount = dynamicOptions.size();
+            int foundIdx = -1;
+
+            // 1. Tìm xem "NV mỗi ngày" có nằm trong danh sách động từ Opcode 40 không
+            for (int i = 0; i < dynamicOptions.size(); i++) {
+                String opt = dynamicOptions.get(i).toLowerCase(Locale.ROOT);
+                if (opt.contains("nv mỗi ngày") || opt.contains("nhiệm vụ mỗi ngày")
+                        || opt.contains("nv hằng ngày") || opt.contains("nhiệm vụ hằng ngày")
+                        || opt.contains("mỗi ngày") || opt.contains("hằng ngày")) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+
+            // 2. Nếu không có trong danh sách động, tìm index tĩnh trong be.a của NPC Rikudou
+            if (foundIdx < 0) {
+                int staticIdx = findStaticRikuQuestMenuIndex();
+                if (staticIdx >= 0) {
+                    foundIdx = dynamicCount + staticIdx;
+                }
+            }
+
+            if (foundIdx < 0) {
+                foundIdx = 1;
+            }
+
+            cachedRikuMenuIndex = foundIdx;
+            e.notice(String.format("[NVHN] Nhận gói Opcode 40 (%d mục động: %s) -> menuIdx='NV mỗi ngày' là %d",
+                    dynamicCount, dynamicOptions, foundIdx));
+
+            if (rikuMenuLatch != null && !rikuMenuLatch.isDone()) {
+                rikuMenuLatch.complete(foundIdx);
+            }
+        } catch (Throwable t) {
+            if (rikuMenuLatch != null && !rikuMenuLatch.isDone()) {
+                rikuMenuLatch.complete(1);
+            }
+        }
+    }
+
+    public int findStaticRikuQuestMenuIndex() {
+        try {
+            int rikuId = findRikuNpcId();
+            Object cv = e.field(null, "bP", "n", e.type("cv"));
+            if (cv instanceof Vector<?> vec) {
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        if (templateId == rikuId) {
+                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
+                            if (menus != null) {
+                                for (int i = 0; i < menus.length; i++) {
+                                    if (menus[i] != null && menus[i].length > 0) {
+                                        for (int j = 0; j < menus[i].length; j++) {
+                                            String s = menus[i][j];
+                                            if (s != null) {
+                                                String lower = s.toLowerCase(Locale.ROOT);
+                                                if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                                                        || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                                                        || lower.contains("mỗi ngày") || lower.contains("hằng ngày")
+                                                        || lower.contains("nhiệm vụ")) {
+                                                    return i;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return 0;
+    }
+
+    public int resolveRikuMenuIndex() {
+        if (cachedRikuMenuIndex >= 0) {
+            return cachedRikuMenuIndex;
+        }
+        try {
+            int rikuId = findRikuNpcId();
+            rikuMenuLatch = new CompletableFuture<>();
+            isRequestingRikuMenu = true;
+
+            // Gửi Packet 40 (bK.h(rikuId))
+            e.submit(() -> {
+                try {
+                    Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                    if (service != null) {
+                        e.call(service, "bK", "h", void.class, new Class<?>[]{int.class}, rikuId);
+                    }
+                } catch (Throwable ignored) {}
+            });
+
+            Integer idx = rikuMenuLatch.get(1500, TimeUnit.MILLISECONDS);
+            if (idx != null && idx >= 0) {
+                cachedRikuMenuIndex = idx;
+                e.notice(String.format("[NVHN] Đã dò động menuIdx của Rikudou: menuIdx=%d", cachedRikuMenuIndex));
+                return cachedRikuMenuIndex;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            isRequestingRikuMenu = false;
+        }
+
+        int fallback = findRikuQuestMenuIndex();
+        cachedRikuMenuIndex = fallback;
+        e.notice(String.format("[NVHN] Opcode 40 không phản hồi -> Dùng fallback: menuIdx=%d", fallback));
+        return fallback;
+    }
+
+    public void received(Protocol.Packet packet) {
+        if (!running || e.isClosed()) return;
+        if (packet.command() == 38 || packet.command() == 39) {
+            try {
+                var in = packet.reader();
+                short npcId = in.readShort();
+                String text = in.readUTF();
+                if (npcId == 25 || npcId == findRikuNpcId()) {
+                    e.notice("[NVHN] Rikudou phản hồi: " + text);
+                    onRikudouMessageReceived(text);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void onServerDialog(String text, Object... commands) {
+        if (text == null || text.isEmpty()) return;
+        e.notice("[NVHN] Rikudou phản hồi: " + text);
+        onRikudouMessageReceived(text);
+        dismissSafeDialogOptions();
+    }
+
+    public void onRikudouMessageReceived(String text) {
+        if (text == null || text.isEmpty()) return;
+        String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("làm hết nhiệm vụ")
+                || lower.contains("hoàn thành hết nhiệm vụ")
+                || lower.contains("hết nhiệm vụ ta giao")
+                || lower.contains("hết nhiệm vụ hôm nay")
+                || lower.contains("quay lại vào ngày mai")
+                || lower.contains("quay lại ngày mai")
+                || lower.contains("mai hãy quay lại")
+                || lower.contains("ngày mai hãy quay lại")
+                || lower.contains("20/20")
+                || lower.contains("chưa đủ cấp")
+                || lower.contains("level 20")
+                || lower.contains("cấp 20")
+                || lower.contains("chưa đủ trình độ")
+                || lower.contains("chưa đủ điều kiện")
+                || lower.contains("nhiệm vụ chính tuyến")
+                || lower.contains("nhiệm vụ trước")) {
+            rikudouExhaustedOrIneligible = true;
+            exhaustedReason = text;
+        }
+    }
+
     public Object getDailyQuest() {
         try {
             CompletableFuture<Object> future = new CompletableFuture<>();
@@ -1405,27 +1642,21 @@ public final class DailyQuestRuntime {
         }
     }
 
-    public boolean dismissStuckDialogs() {
+    public boolean dismissSafeDialogOptions() {
         try {
             var s = e.screen();
             if (s != null && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
-                String title = s.title() != null ? s.title().toLowerCase(Locale.ROOT) : "";
-                if (title.contains("avatar") || title.contains("musik") || title.contains("tải game") || title.contains("tai game")) {
-                    for (int i = 0; i < s.options().size(); i++) {
-                        String lbl = s.options().get(i).label();
-                        if (lbl != null) {
-                            String l = lbl.toLowerCase(Locale.ROOT).trim();
-                            if (l.equals("không") || l.equals("khong") || l.equals("hủy") || l.equals("huy") || l.equals("đóng") || l.equals("dong")) {
-                                e.choose(s.revision(), i, "");
-                                Thread.sleep(200);
-                                return true;
-                            }
+                for (int i = 0; i < s.options().size(); i++) {
+                    String lbl = s.options().get(i).label();
+                    if (lbl != null) {
+                        String l = lbl.toLowerCase(Locale.ROOT).trim();
+                        if (l.equals("không") || l.equals("khong") || l.equals("no")
+                                || l.equals("hủy") || l.equals("huy") || l.equals("cancel")
+                                || l.equals("đóng") || l.equals("dong") || l.equals("close")) {
+                            e.choose(s.revision(), i, "");
+                            Thread.sleep(200);
+                            return true;
                         }
-                    }
-                    if (s.options().size() == 2) {
-                        e.choose(s.revision(), 1, "");
-                        Thread.sleep(200);
-                        return true;
                     }
                 }
             }
@@ -1433,26 +1664,46 @@ public final class DailyQuestRuntime {
         return false;
     }
 
+    public boolean dismissStuckDialogs() {
+        return dismissSafeDialogOptions();
+    }
+
     public boolean handleConfirmDialog() {
         try {
             var s = e.screen();
             if (s != null && !isClientRootMenu(s) && s.options() != null && !s.options().isEmpty()) {
                 String title = s.title() != null ? s.title().toLowerCase(Locale.ROOT) : "";
-                if (title.contains("avatar") || title.contains("musik") || title.contains("tải game") || title.contains("tai game")) {
-                    dismissStuckDialogs();
+
+                // Ghi nhận nếu server phản hồi lý do từ chối
+                if (s.title() != null && !s.title().isEmpty()) {
+                    onRikudouMessageReceived(s.title());
+                }
+
+                // Nếu là dialog quảng cáo Avatar Musik hoặc Rikudou từ chối -> Đóng an toàn
+                if (title.contains("avatar") || title.contains("musik") || title.contains("tải game") || title.contains("tai game")
+                        || rikudouExhaustedOrIneligible) {
+                    dismissSafeDialogOptions();
                     return false;
                 }
-                for (int i = 0; i < s.options().size(); i++) {
-                    String lbl = s.options().get(i).label();
-                    if (lbl != null) {
-                        String l = lbl.toLowerCase(Locale.ROOT).trim();
-                        if (l.equals("có") || l.equals("co") || l.equals("đồng ý") || l.equals("dong y")
-                                || l.equals("ok") || l.equals("xác nhận") || l.equals("xac nhan") || l.equals("hoàn thành") || l.equals("hoan thanh")) {
-                            e.choose(s.revision(), i, "");
-                            return true;
+
+                // Chỉ bấm "Có" / "Đồng ý" / "OK" nếu tiêu đề liên quan đến xác nhận nhiệm vụ
+                boolean isQuestConfirm = title.contains("nhiệm vụ") || title.contains("nv") || title.contains("nhận") || title.contains("hoàn thành");
+                if (isQuestConfirm) {
+                    for (int i = 0; i < s.options().size(); i++) {
+                        String lbl = s.options().get(i).label();
+                        if (lbl != null) {
+                            String l = lbl.toLowerCase(Locale.ROOT).trim();
+                            if (l.equals("có") || l.equals("co") || l.equals("đồng ý") || l.equals("dong y")
+                                    || l.equals("ok") || l.equals("xác nhận") || l.equals("xac nhan") || l.equals("hoàn thành") || l.equals("hoan thanh")) {
+                                e.choose(s.revision(), i, "");
+                                return true;
+                            }
                         }
                     }
                 }
+
+                // Hộp thoại lạ khác -> Đóng an toàn (không bấm bừa Có / OK)
+                dismissSafeDialogOptions();
             }
         } catch (Throwable ignored) {}
         return false;
@@ -1475,10 +1726,8 @@ public final class DailyQuestRuntime {
     /**
      * Tương tác trực tiếp với NPC Rikudou:
      * 1. Di chuyển sát NPC Rikudou tại Haruna (< 30px)
-     * 2. Quét String tìm index menu "NV mỗi ngày" (findRikuQuestMenuIndex >= 1)
-     * 3. Gửi lệnh native bP.a (Packet 29) TRỰC TIẾP — KHÔNG GỌI bP.e (Packet 40) vì:
-     *    bP.e gọi cG.e() -> cG.b() auto-click menu item 0 ("Tải Avatar Musik:")
-     *    khiến server kẹt ở dialog xác nhận sai, bP.a sau đó bị bỏ qua.
+     * 2. Dò động menuIdx qua Opcode 40 cho từng acc (chặn bH.a tự click quảng cáo)
+     * 3. Gửi lệnh native bP.a (Packet 29) TRỰC TIẾP
      *
      * optCode mapping:
      *    - optCode = 0: Nhận NV (bP.a(rikuId, menuIdx, 0))
@@ -1491,15 +1740,16 @@ public final class DailyQuestRuntime {
             int optCode = (subOptionName.contains("nhận") || subOptionName.contains("nhan")) ? 0
                     : ((subOptionName.contains("hoàn thành") || subOptionName.contains("hoan thanh")) ? 2 : 3);
 
-            // 1. Dọn dẹp dialog kẹt (như popup tải Avatar Musik) nếu có
-            dismissStuckDialogs();
+            // 1. Dọn dẹp dialog kẹt an toàn nếu có
+            dismissSafeDialogOptions();
 
             // 2. Di chuyển sát đến NPC Rikudou tại Haruna trước khi gửi gói tin
             moveToRikudou();
 
-            // 3. Quét String tìm menuIdx (đảm bảo >= 1 trên server có chèn menu quảng cáo [0])
-            int menuIdx = findRikuQuestMenuIndex();
-            if (menuIdx <= 0) menuIdx = 1;
+            // 3. Dò động menuIdx qua Opcode 40 cho từng acc
+            int menuIdx = resolveRikuMenuIndex();
+            if (menuIdx < 0) menuIdx = findRikuQuestMenuIndex();
+            if (menuIdx < 0) menuIdx = 1;
 
             e.notice(String.format("[NVHN] chooseRikudouSubOption: rikuId=%d, menuIdx=%d, optCode=%d, action='%s'",
                     rikuId, menuIdx, optCode, subOptionName));

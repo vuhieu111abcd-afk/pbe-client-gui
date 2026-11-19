@@ -609,7 +609,7 @@ public final class LegacyEngine implements AutoCloseable {
         catch(Exception e){throw new IllegalStateException(e);}
     }
     void input(Object owner,String text,Object command,int type) {try {screen=new Screen(revision.incrementAndGet(),text,List.of(option(command)),null,owner,type,"");}catch(Exception e){throw new IllegalStateException(e);}}
-    void dialog(String text,Object... commands) {if(gear!=null)gear.onNotice(text);if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
+    void dialog(String text,Object... commands) {if(gear!=null)gear.onNotice(text);if(dailyQuest!=null&&dailyQuest.isRunning())dailyQuest.onServerDialog(text,commands);if(Arrays.stream(commands).allMatch(Objects::isNull)){notice(text);return;}try {List<Option> items=new ArrayList<>();for(Object c:commands)if(c!=null)items.add(option(c));screen=new Screen(revision.incrementAndGet(),text,List.copyOf(items),null,null,0,"");}catch(Exception e){throw new IllegalStateException(e);}}
     void display(Displayable form) {
         if(form instanceof Form f&&"Menu pk âm kinh nghiệm".equals(f.title)){
             enhancePkNegativeForm(f);
@@ -889,12 +889,14 @@ public final class LegacyEngine implements AutoCloseable {
                 if(closed)return;
                 if(trade!=null&&!trade.beforeReceive(packet))return;
                 if(gear!=null&&!gear.beforeReceive(packet))return;
+                if(dailyQuest!=null&&!dailyQuest.beforeReceive(packet))return;
                 Protocol.Packet pkt=gear!=null?gear.normalizeIncoming(packet):packet;
                 Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytes());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
                 if(auto50!=null)auto50.received(pkt);
                 if(gear!=null)gear.received(pkt);
                 if(trade!=null)trade.received(pkt);
+                if(dailyQuest!=null)dailyQuest.received(pkt);
                 if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
             }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
             finally{pendingBytes.addAndGet(-packet.size());}

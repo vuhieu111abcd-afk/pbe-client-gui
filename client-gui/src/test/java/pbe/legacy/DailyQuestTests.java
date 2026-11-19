@@ -30,6 +30,7 @@ public final class DailyQuestTests {
             testYieldToDailyQuest(tempDir);
             testClientRootMenuExclusion(tempDir);
             testTwoLayerSavedActiveAndFreshStart(tempDir);
+            testDynamicOpcode40AndRikudouFeedback(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -570,6 +571,81 @@ public final class DailyQuestTests {
             check(partyVec.size() == 5, "sanitizeAutoPartyConfig caps party member list to max 5 members (6 including leader)");
             check("hjeuvu2".equals(partyVec.get(0)) && "duuccivg".equals(partyVec.get(4)), "sanitizeAutoPartyConfig keeps exact 5 trimmed valid members");
             check(!partyVec.contains("accOfflineThu6") && !partyVec.contains("hjeuvu1"), "sanitizeAutoPartyConfig removes 6th hidden member and self");
+        }
+    }
+
+    private static void testDynamicOpcode40AndRikudouFeedback(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "dq-feedback-");
+        List<String> notices = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            var runField = DailyQuestRuntime.class.getDeclaredField("running");
+            runField.setAccessible(true);
+            runField.setBoolean(dq, true);
+
+            var reqField = DailyQuestRuntime.class.getDeclaredField("isRequestingRikuMenu");
+            reqField.setAccessible(true);
+            reqField.setBoolean(dq, true);
+
+            // 1. Test Opcode 40 with 1 advertisement item -> consumed (returns false), menuIdx = 1 (1 + 0)
+            boolean consumed1 = !dq.beforeReceive(Protocol.packet(40, out -> out.writeUTF("Tải Avatar Musik:")));
+            check(consumed1, "Opcode 40 for Rikudou is intercepted and consumed (returns false)");
+            check(dq.resolveRikuMenuIndex() == 1, "Opcode 40 with 1 ad computes menuIdx = 1");
+
+            // Reset cached
+            var cacheField = DailyQuestRuntime.class.getDeclaredField("cachedRikuMenuIndex");
+            cacheField.setAccessible(true);
+            cacheField.setInt(dq, -1);
+
+            // 2. Test Opcode 40 with 0 ad items -> consumed, menuIdx = 0 (0 + 0)
+            boolean consumed2 = !dq.beforeReceive(Protocol.packet(40, out -> {}));
+            check(consumed2, "Opcode 40 with 0 ads is intercepted");
+            check(dq.resolveRikuMenuIndex() == 0, "Opcode 40 with 0 ads computes menuIdx = 0");
+
+            // Reset cached
+            cacheField.setInt(dq, -1);
+
+            // 3. Test Opcode 40 with direct "NV mỗi ngày" at index 1 -> computes 1
+            boolean consumed3 = !dq.beforeReceive(Protocol.packet(40, out -> {
+                out.writeUTF("Sự kiện");
+                out.writeUTF("NV mỗi ngày");
+            }));
+            check(consumed3, "Opcode 40 with direct NV mỗi ngày is intercepted");
+            check(dq.resolveRikuMenuIndex() == 1, "Opcode 40 with direct NV mỗi ngày picks index 1");
+
+            // 4. Test Opcode 38 (NPC speech popup) logged as Rikudou phản hồi
+            dq.received(Protocol.packet(38, out -> {
+                out.writeShort(25);
+                out.writeUTF("Hôm nay con đã hoàn thành hết nhiệm vụ ta giao rồi!");
+            }));
+            check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("hoàn thành hết")),
+                    "Opcode 38 NPC speech logged as Rikudou phản hồi");
+
+            // 5. Test Opcode 39 (NPC speech popup with type byte) logged as Rikudou phản hồi
+            dq.received(Protocol.packet(39, out -> {
+                out.writeShort(25);
+                out.writeUTF("Con chưa đủ cấp độ 20 để nhận nhiệm vụ");
+                out.writeByte(0);
+            }));
+            check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa đủ cấp độ 20")),
+                    "Opcode 39 NPC speech logged as Rikudou phản hồi");
+
+            // 6. Test onServerDialog logs Rikudou phản hồi and dismisses safe options
+            e.customMenu("Hộp thoại NPC", List.of(
+                    new LegacyEngine.Option("Đóng", null)
+            ));
+            dq.onServerDialog("Con chưa hoàn thành nhiệm vụ trước!");
+            check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa hoàn thành")),
+                    "onServerDialog logs Rikudou phản hồi");
+
+            // 7. Test safe dialog dismissal: does NOT click OK on non-quest dialogs
+            e.customMenu("Hộp thoại lạ", List.of(
+                    new LegacyEngine.Option("Xác nhận", null),
+                    new LegacyEngine.Option("Hủy", null)
+            ));
+            check(dq.dismissSafeDialogOptions(), "dismissSafeDialogOptions picks Hủy rather than blind Xác nhận");
         }
     }
 }
