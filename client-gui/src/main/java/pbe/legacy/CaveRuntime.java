@@ -49,6 +49,7 @@ public final class CaveRuntime {
     private volatile boolean isLeader = false; // true = Trưởng nhóm, false = Thành viên / Tự động
     private volatile int roleMode = 0; // 0 = Tự động theo NST, 1 = Cố định Trưởng nhóm, 2 = Cố định Thành viên
     private volatile int maxWaitSeconds = 30; // Chờ thành viên tối đa 30s
+    private volatile boolean autoOpenChest = true; // Tự động mở rương sau nhận nếu > 5 ô trống
     private volatile boolean running = false;
     private volatile String currentStep = "Chưa chạy";
     private volatile int cavesCompletedToday = 0;
@@ -111,6 +112,13 @@ public final class CaveRuntime {
     public void setMaxWaitSeconds(int sec) {
         this.maxWaitSeconds = Math.max(5, Math.min(120, sec));
         saveSettings();
+    }
+
+    public boolean autoOpenChest() { return autoOpenChest; }
+    public void setAutoOpenChest(boolean auto) {
+        this.autoOpenChest = auto;
+        saveSettings();
+        e.notice("[HANG ĐỘNG] Tự động mở rương sau nhận (> 5 ô trống): " + (auto ? "BẬT" : "TẮT"));
     }
 
     public boolean isRunning() { return running; }
@@ -1326,6 +1334,27 @@ public final class CaveRuntime {
     }
 
     /**
+     * Nhận diện một vật phẩm có phải là Rương hang động (Rương may mắn 272, Rương tinh xảo 282, Rương ma quái 647...) hay không.
+     */
+    public static boolean isCaveChest(LegacyEngine.LiveItem item) {
+        if (item == null) return false;
+        int id = item.id();
+        // 272 = Rương may mắn (Hang 3x, 4x), 282 = Rương tinh xảo (Hang 5x, 6x, 7x), 647 = Rương ma quái (Hang 9x)
+        if (id == 272 || id == 282 || id == 647) {
+            return true;
+        }
+        if (item.name() != null) {
+            String name = item.name().toLowerCase(Locale.ROOT);
+            if (name.contains("rương may mắn") || name.contains("rương tinh xảo")
+                    || name.contains("rương ma quái") || name.contains("rương hang động")
+                    || (name.contains("rương") && (name.contains("hang") || name.contains("may mắn") || name.contains("tinh xảo")))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
      * Đếm tổng số lượng Rương hang động đang có trong hành trang (túi đồ).
      */
     public int countCaveChestsInBag() {
@@ -1334,27 +1363,136 @@ public final class CaveRuntime {
             if (stats != null && stats.bag() != null) {
                 int count = 0;
                 for (LegacyEngine.LiveItem item : stats.bag()) {
-                    if (item != null) {
-                        int id = item.id();
-                        // 272 = Rương may mắn (Hang 3x, 4x), 282 = Rương tinh xảo (Hang 5x, 6x, 7x), 647 = Rương ma quái (Hang 9x)
-                        if (id == 272 || id == 282 || id == 647) {
-                            count += Math.max(1, item.quantity());
-                            continue;
-                        }
-                        if (item.name() != null) {
-                            String name = item.name().toLowerCase(Locale.ROOT);
-                            if (name.contains("rương may mắn") || name.contains("rương tinh xảo")
-                                    || name.contains("rương ma quái") || name.contains("rương hang động")
-                                    || (name.contains("rương") && (name.contains("hang") || name.contains("may mắn") || name.contains("tinh xảo")))) {
-                                count += Math.max(1, item.quantity());
-                            }
-                        }
+                    if (item != null && isCaveChest(item)) {
+                        count += Math.max(1, item.quantity());
                     }
                 }
                 return count;
             }
         } catch (Throwable ignored) {}
         return 0;
+    }
+
+    /**
+     * Tự động sử dụng Rương hang động (Rương may mắn 272, Rương tinh xảo 282, Rương ma quái 647...)
+     * Điều kiện: Chỉ sử dụng khi hành trang còn > 5 ô trống (freeSlots > 5).
+     * Khi số ô trống <= 5, dừng lại ngay lập tức để tránh đầy túi.
+     */
+    public int autoUseCaveChests() {
+        int openedCount = 0;
+        try {
+            int initialChests = countCaveChestsInBag();
+            if (initialChests <= 0) {
+                return 0;
+            }
+
+            LegacyEngine.LiveStats initialStats = e.liveStats();
+            int initBagCap = initialStats != null ? initialStats.bagCapacity() : 0;
+            int initBagUsed = initialStats != null ? initialStats.bagUsed() : 0;
+            int initFree = initBagCap - initBagUsed;
+
+            if (initFree <= 5) {
+                e.notice(String.format("[HANG ĐỘNG] Hành trang chỉ còn %d ô trống (<= 5 ô trống, đã dùng %d/%d ô) -> Không mở %d rương để tránh đầy túi.",
+                        initFree, initBagUsed, initBagCap, initialChests));
+                return 0;
+            }
+
+            e.notice(String.format("[HANG ĐỘNG] Tìm thấy %d rương hang động trong hành trang (%d ô trống). Bắt đầu tự động mở rương...",
+                    initialChests, initFree));
+
+            int maxIterations = 100;
+            int lastTargetSlot = -1;
+            int lastTargetQty = -1;
+            int lastFreeSlots = -1;
+            int consecutiveSlotFailures = 0;
+
+            for (int iter = 0; iter < maxIterations && !e.isClosed(); iter++) {
+                LegacyEngine.LiveStats stats = e.liveStats();
+                if (stats == null || stats.bagCapacity() <= 0) {
+                    break;
+                }
+
+                int bagCap = stats.bagCapacity();
+                int bagUsed = stats.bagUsed();
+                int freeSlots = bagCap - bagUsed;
+
+                if (freeSlots <= 5) {
+                    e.notice(String.format("[HANG ĐỘNG] Dừng mở rương: Hành trang chỉ còn %d ô trống (<= 5 ô trống, đã dùng %d/%d ô).",
+                            freeSlots, bagUsed, bagCap));
+                    break;
+                }
+
+                // Tìm rương hang động trong túi
+                LegacyEngine.LiveItem targetChest = null;
+                if (stats.bag() != null) {
+                    for (LegacyEngine.LiveItem item : stats.bag()) {
+                        if (item != null && isCaveChest(item)) {
+                            targetChest = item;
+                            break;
+                        }
+                    }
+                }
+
+                if (targetChest == null) {
+                    // Đã dùng hết rương trong túi
+                    break;
+                }
+
+                int slot = targetChest.slot();
+                int qty = targetChest.quantity();
+                if (slot == lastTargetSlot && qty == lastTargetQty && freeSlots == lastFreeSlots) {
+                    consecutiveSlotFailures++;
+                    if (consecutiveSlotFailures >= 3) {
+                        e.notice(String.format("[HANG ĐỘNG] Thử mở rương tại ô %d không đổi trạng thái sau 3 lần. Tạm dừng mở rương.", slot));
+                        break;
+                    }
+                } else {
+                    lastTargetSlot = slot;
+                    lastTargetQty = qty;
+                    lastFreeSlots = freeSlots;
+                    consecutiveSlotFailures = 0;
+                }
+
+                String chestName = targetChest.name() != null ? targetChest.name() : ("Rương #" + targetChest.id());
+                e.notice(String.format("[HANG ĐỘNG] Mở %s tại ô %d (còn %d ô trống)...", chestName, slot, freeSlots));
+
+                // Gửi lệnh dùng vật phẩm: bK.f(slot)
+                final int fSlot = slot;
+                e.submit(() -> {
+                    try {
+                        Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                        if (service != null) {
+                            e.call(service, "bK", "f", void.class, new Class<?>[]{int.class}, fSlot);
+                        }
+                    } catch (Throwable t) {
+                        e.notice("[HANG ĐỘNG] Lỗi gọi bK.f(" + fSlot + "): " + t.getMessage());
+                    }
+                });
+
+                openedCount++;
+
+                // Chờ server xử lý cập nhật túi đồ
+                Thread.sleep(450);
+
+                // Đóng dialog nếu có
+                var screen = e.screen();
+                if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen)) {
+                    dismissDialogSafely(screen);
+                }
+            }
+
+            int remainingChests = countCaveChestsInBag();
+            if (openedCount > 0) {
+                if (remainingChests == 0) {
+                    e.notice(String.format("🎉 [HANG ĐỘNG] Đã mở thành công toàn bộ rương hang động (đã mở %d rương)!", openedCount));
+                } else {
+                    e.notice(String.format("🎁 [HANG ĐỘNG] Đã mở %d rương hang động. Còn lại: %d rương (hành trang còn <= 5 ô trống).", openedCount, remainingChests));
+                }
+            }
+        } catch (Throwable t) {
+            e.notice("[HANG ĐỘNG] Lỗi trong quá trình tự động mở rương: " + t.getMessage());
+        }
+        return openedCount;
     }
 
     private volatile boolean isRequestingKanataMenu = false;
@@ -2088,6 +2226,11 @@ public final class CaveRuntime {
             } else {
                 e.notice("[HANG ĐỘNG] Đã hoàn tất phiên nhận thưởng tại NPC Kanata.");
             }
+
+            // Tự động sử dụng rương nếu có trong hành trang và thỏa mãn điều kiện ô trống (> 5 ô)
+            if (autoOpenChest) {
+                autoUseCaveChests();
+            }
         } catch (Throwable t) {
             e.notice("[HANG ĐỘNG] Lỗi nhận thưởng tại NPC Kanata: " + t.getMessage());
         }
@@ -2118,6 +2261,12 @@ public final class CaveRuntime {
         TextField tfWait = new TextField("Chờ thành viên (giây, tối đa 30s):", String.valueOf(maxWaitSeconds), 5, 2);
         form.append(tfWait);
 
+        ChoiceGroup chestGroup = new ChoiceGroup("Tự động mở rương sau nhận:", 1);
+        chestGroup.append("Bật (Mở khi còn > 5 ô trống)", null);
+        chestGroup.append("Tắt tự động mở", null);
+        chestGroup.setSelectedIndex(autoOpenChest ? 0 : 1, true);
+        form.append(chestGroup);
+
         form.append("Tiến độ hôm nay: " + cavesCompletedToday + "/2 lượt. Trạng thái: " + currentStep);
 
         Command saveCmd = new Command("Lưu", 4, 0);
@@ -2133,12 +2282,14 @@ public final class CaveRuntime {
                     int roleIdx = roleGroup.getSelectedIndex();
                     int newWait = 30;
                     try { newWait = Integer.parseInt(tfWait.getString().trim()); } catch (Throwable ignored) {}
+                    boolean newAutoOpen = chestGroup.isSelected(0);
 
                     this.enabled = newEnabled;
                     this.scheduleTimes = newTimes.isEmpty() ? "12:00,19:00" : newTimes;
                     this.roleMode = roleIdx;
                     this.isLeader = (roleIdx == 1);
                     this.maxWaitSeconds = Math.max(5, Math.min(120, newWait));
+                    this.autoOpenChest = newAutoOpen;
                     saveSettings();
                     e.notice("[HANG ĐỘNG] Đã lưu cài đặt Auto Hang động thành công.");
                 }
@@ -2167,6 +2318,7 @@ public final class CaveRuntime {
                 roleMode = isLeader ? 1 : 0;
             }
             if (p.containsKey("maxWaitSeconds")) maxWaitSeconds = Integer.parseInt(p.getProperty("maxWaitSeconds"));
+            if (p.containsKey("autoOpenChest")) autoOpenChest = Boolean.parseBoolean(p.getProperty("autoOpenChest"));
             if (p.containsKey("cavesCompletedToday")) cavesCompletedToday = Integer.parseInt(p.getProperty("cavesCompletedToday"));
             if (p.containsKey("lastDayChecked")) lastDayChecked = Integer.parseInt(p.getProperty("lastDayChecked"));
             if (p.containsKey("inCaveProgress")) inCaveProgress = Boolean.parseBoolean(p.getProperty("inCaveProgress"));
@@ -2195,6 +2347,7 @@ public final class CaveRuntime {
             p.setProperty("roleMode", String.valueOf(roleMode));
             p.setProperty("isLeader", String.valueOf(isLeader));
             p.setProperty("maxWaitSeconds", String.valueOf(maxWaitSeconds));
+            p.setProperty("autoOpenChest", String.valueOf(autoOpenChest));
             p.setProperty("cavesCompletedToday", String.valueOf(cavesCompletedToday));
             p.setProperty("lastDayChecked", String.valueOf(lastDayChecked));
             p.setProperty("inCaveProgress", String.valueOf(inCaveProgress));

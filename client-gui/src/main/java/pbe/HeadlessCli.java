@@ -430,6 +430,7 @@ public final class HeadlessCli {
             case "auto50" -> handleOpenAuto50Menu();
             case "dapdo" -> handleGameCommand("dapdo");
             case "nhanthuong", "claimchest" -> handleGameCommand("nhanthuong");
+            case "moruong", "usechest", "openchest" -> handleGameCommand("moruong");
             case "messages", "msg" -> handleOpenLiveMessages(args);
             case "oms", "offmessages", "offmsg" -> handleCloseLiveMessages();
             case "tasks", "task", "auto" -> handleOpenTaskMenu();
@@ -518,7 +519,7 @@ public final class HeadlessCli {
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
             "s", "pt", "gd", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
             "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "cave", "a",
-            "nhanthuong", "claimchest",
+            "nhanthuong", "claimchest", "moruong", "usechest", "openchest",
             "atpk", "atn", "atb", "v", "t", "cn", "sn", "cy", "clv",
             "b", "n", "c", "d", "u", "l", "r", "fz", "bang", "fs",
             "bangs", "fb", "bangb", "pbang", "g", "die", "hs", "hr",
@@ -1901,6 +1902,15 @@ public final class HeadlessCli {
                     out.printf("❌ [%s] Lỗi nhận thưởng: %s%n", label, t.getMessage());
                 }
             }, "cli-claim-chest").start();
+        } else if (sub.equalsIgnoreCase("moruong") || sub.equalsIgnoreCase("usechest") || sub.equalsIgnoreCase("openchest")) {
+            new Thread(() -> {
+                try {
+                    out.printf("🎁 [%s] Bắt đầu tự động mở rương hang động...%n", label);
+                    cave.autoUseCaveChests();
+                } catch (Throwable t) {
+                    out.printf("❌ [%s] Lỗi mở rương: %s%n", label, t.getMessage());
+                }
+            }, "cli-open-chest").start();
         } else {
             out.println("Lệnh không hợp lệ. Gõ '\\cave' để xem hướng dẫn cú pháp.");
         }

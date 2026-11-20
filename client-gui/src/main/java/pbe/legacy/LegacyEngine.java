@@ -730,6 +730,18 @@ public final class LegacyEngine implements AutoCloseable {
                     return;
                 }
             }
+            if(sub.equals("moruong")||sub.equals("usechest")||sub.equals("openchest")){
+                if(cave!=null){
+                    new Thread(()->{
+                        try {
+                            cave.autoUseCaveChests();
+                        }catch(Throwable t){
+                            notice("[HANG ĐỘNG] Lỗi mở rương: "+t.getMessage());
+                        }
+                    },"manual-open-chest").start();
+                    return;
+                }
+            }
         }
         if(command.equals("nhanthuong")||command.equals("claimchest")||command.equals("nhanthuonghd")){
             if(cave!=null){
@@ -741,6 +753,21 @@ public final class LegacyEngine implements AutoCloseable {
                         notice("[HANG ĐỘNG] Lỗi nhận thưởng: "+t.getMessage());
                     }
                 },"manual-claim-chest").start();
+                return;
+            } else {
+                notice("[HANG ĐỘNG] Cave module chưa khởi tạo!");
+                return;
+            }
+        }
+        if(command.equals("moruong")||command.equals("usechest")||command.equals("openchest")){
+            if(cave!=null){
+                new Thread(()->{
+                    try {
+                        cave.autoUseCaveChests();
+                    }catch(Throwable t){
+                        notice("[HANG ĐỘNG] Lỗi mở rương: "+t.getMessage());
+                    }
+                },"manual-open-chest").start();
                 return;
             } else {
                 notice("[HANG ĐỘNG] Cave module chưa khởi tạo!");

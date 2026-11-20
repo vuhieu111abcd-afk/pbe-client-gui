@@ -25,6 +25,7 @@ public final class CaveTests {
             testFormInteraction(tempDir);
             testKanataClaimRewardFlow(tempDir);
             testKanataClaimRejectionAndBotLogFilter(tempDir);
+            testAutoUseCaveChestsWithFreeSlotsCondition(tempDir);
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
         } finally {
@@ -426,6 +427,78 @@ public final class CaveTests {
             e2.command("cave stop").get(5, TimeUnit.SECONDS);
             check(!cave2.inCaveProgress(), "cave stop (stopByUser) clears inCaveProgress");
             check(!cave2.shouldResumeOnReconnect(), "shouldResumeOnReconnect false after cave stop");
+        }
+    }
+
+    private static Object make(LegacyEngine e, String cls) throws Exception {
+        var c = e.type(cls).getDeclaredConstructor();
+        c.setAccessible(true);
+        return c.newInstance();
+    }
+
+    private static Object createTestItem(LegacyEngine e, int id, String name, int slot, int qty) throws Exception {
+        Object item = make(e, "aS");
+        Object tpl = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                .newInstance((short) id, (byte) 0, (byte) 1, name, "", (byte) 30, (short) 0, (short) 0, false);
+        e.set(item, "aS", "a", e.type("aV"), tpl);
+        e.set(item, "aS", "c", int.class, slot);
+        e.set(item, "aS", "d", int.class, qty);
+        e.set(item, "aS", "f", int.class, 0);
+        e.set(item, "aS", "a", boolean.class, false);
+        return item;
+    }
+
+    private static void testAutoUseCaveChestsWithFreeSlotsCondition(Path root) throws Exception {
+        // 1. Kiểm tra nhận diện Rương hang động
+        LegacyEngine.LiveItem chest3x = new LegacyEngine.LiveItem(0, 272, "Rương may mắn", 1, false, 0);
+        LegacyEngine.LiveItem chest5x = new LegacyEngine.LiveItem(1, 282, "Rương tinh xảo", 2, false, 0);
+        LegacyEngine.LiveItem chest9x = new LegacyEngine.LiveItem(2, 647, "Rương ma quái", 1, false, 0);
+        LegacyEngine.LiveItem chestCustomName = new LegacyEngine.LiveItem(3, 999, "Rương hang động 4x", 1, false, 0);
+        LegacyEngine.LiveItem normalItem = new LegacyEngine.LiveItem(4, 12, "Yên", 1000, false, 0);
+
+        check(CaveRuntime.isCaveChest(chest3x), "ID 272 recognized as cave chest");
+        check(CaveRuntime.isCaveChest(chest5x), "ID 282 recognized as cave chest");
+        check(CaveRuntime.isCaveChest(chest9x), "ID 647 recognized as cave chest");
+        check(CaveRuntime.isCaveChest(chestCustomName), "Name 'Rương hang động' recognized as cave chest");
+        check(!CaveRuntime.isCaveChest(normalItem), "Item ID 12 not treated as cave chest");
+
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Setup player bag with 30 slots: 25 items used -> exactly 5 free slots
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            Object[] bag = (Object[]) java.lang.reflect.Array.newInstance(e.type("aS"), 30);
+            for (int i = 0; i < 25; i++) {
+                int itemId = (i == 0) ? 272 : 12; // Slot 0 là rương hang động 272
+                String itemName = (i == 0) ? "Rương may mắn" : "Yên";
+                bag[i] = createTestItem(e, itemId, itemName, i, 1);
+            }
+            e.set(me, "aL", "a", bag.getClass(), bag);
+
+            // Kiểm tra: 5 ô trống (<= 5) -> Dừng không mở rương
+            int opened = cave.autoUseCaveChests();
+            check(opened == 0, "autoUseCaveChests did not open any chests when free slots <= 5");
+            boolean noticedBagFullWarning = notices.stream().anyMatch(n -> n.contains("<= 5 ô trống"));
+            check(noticedBagFullWarning, "Warning notice logged when bag has <= 5 free slots");
+
+            // Giải phóng 1 ô -> còn 6 ô trống (> 5 ô trống) -> Có thể mở rương
+            bag[24] = null;
+            e.set(me, "aL", "a", bag.getClass(), bag);
+
+            // Chạy autoUseCaveChests: phải gửi opcode 11 (bK.f)
+            opened = cave.autoUseCaveChests();
+            check(opened > 0, "autoUseCaveChests opened chest when free slots > 5");
+            boolean sentItemUseOpcode = packets.stream().anyMatch(p -> p.command() == 11);
+            check(sentItemUseOpcode, "Opcode 11 (ITEM_USE) sent to use chest");
+
+            // Kiểm tra lệnh chat "moruong"
+            e.command("moruong").get(5, TimeUnit.SECONDS);
+            Thread.sleep(400);
+            check(cave.autoOpenChest(), "autoOpenChest setting is true by default");
         }
     }
 }
