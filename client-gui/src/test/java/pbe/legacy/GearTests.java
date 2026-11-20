@@ -2501,6 +2501,68 @@ public final class GearTests {
                 check(retVill, "Reconnect at Kojin Map 10 Zone 5 with full bag (<= 5 free) enters returningToVillage to switch to Zone 20");
             }
 
+            // Test 50: GearSeedSearch cracking & Desync tracking
+            {
+                long testSeed = 12345L;
+                long mult = 0x5DEECE66DL, mask = (1L << 48) - 1;
+                long st = (testSeed ^ mult) & mask;
+                List<GearSeedSearch.Observation> obs = new ArrayList<>();
+                for (int i = 0; i < 20; i++) {
+                    int bits, val;
+                    do {
+                        st = (st * mult + 11) & mask;
+                        bits = (int) (st >>> 17);
+                        val = bits % 100;
+                    } while (bits - val + 99 < 0);
+                    int testPercent = (i % 2 == 0) ? 50 : 25;
+                    boolean success = (val < testPercent);
+                    obs.add(new GearSeedSearch.Observation(testPercent, success));
+                }
+
+                try (GearSeedSearch search = new GearSeedSearch()) {
+                    for (var o : obs) {
+                        search.observe(o.percent(), o.success(), true);
+                    }
+                    check(search.baitCount() == 20, "GearSeedSearch bait count recorded 20 turns");
+                    // Wait for search job to complete
+                    while (!search.ready()) {
+                        Thread.sleep(20);
+                    }
+                    check(search.isCracked(), "GearSeedSearch cracked seed successfully");
+                    check(search.candidate() == testSeed, "GearSeedSearch found exact seed " + testSeed);
+
+                    // Verify predictions
+                    List<Integer> predicted = search.peekRolls(10);
+                    check(predicted.size() == 10, "GearSeedSearch peekRolls returned 10 rolls");
+                    check(search.peekRoll() == predicted.get(0), "peekRoll equals first predicted roll");
+
+                    // Test Advance Roll - Case 1: Exact match on roll 0
+                    int r0 = predicted.get(0);
+                    boolean s0 = (r0 < 80);
+                    GearSeedSearch.AdvanceResult a1 = search.advanceRoll(80, s0);
+                    check(a1.success(), "advanceRoll succeeded on exact match");
+                    check(a1.skippedCount() == 0, "No rolls skipped on exact match");
+                    check(a1.consumedRoll() == r0, "Consumed roll matches roll 0");
+                    check(search.peekRoll() == predicted.get(1), "peekRoll advanced to next roll");
+
+                    // Test Advance Roll - Case 2: Desync tracking (skip 1 roll)
+                    // predicted.get(1) is next roll. We simulate that an external roll consumed predicted.get(1),
+                    // and our action actually hits predicted.get(2)!
+                    int r2 = predicted.get(2);
+                    int desyncPercent = (r2 < 50) ? 90 : 10;
+                    boolean s2 = (r2 < desyncPercent);
+                    // Ensure predicted.get(1) does NOT match this outcome so it triggers desync!
+                    int r1 = predicted.get(1);
+                    if ((r1 < desyncPercent) != s2) {
+                        GearSeedSearch.AdvanceResult a2 = search.advanceRoll(desyncPercent, s2);
+                        check(a2.success(), "advanceRoll recovered from desync");
+                        check(a2.skippedCount() == 1, "advanceRoll skipped 1 roll");
+                        check(a2.skippedRolls().get(0) == r1, "Skipped roll matches r1");
+                        check(a2.consumedRoll() == r2, "Consumed roll matches r2");
+                    }
+                }
+            }
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
