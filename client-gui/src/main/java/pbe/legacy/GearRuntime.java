@@ -273,7 +273,14 @@ public final class GearRuntime {
             boolean canUpgradeTarget=canUpgrade(me,target);
             boolean useBait=baitEnabled&&number(target,"aS","f")>=9;
             boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
-            boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
+            boolean hasBait;
+            if(!useBait||!canUpgradeTarget){
+                hasBait=false;
+            }else if(seeds.baitCount()>0||seeds.isCracked()){
+                hasBait=!baitStone(me,target).isEmpty();
+            }else{
+                hasBait=availableBaitStoneCount(me,target)>=15&&!baitStone(me,target).isEmpty();
+            }
             boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain||seeds.isSearching();
             if(canUpgradeTarget&&baitReady)return true;
         }
@@ -1439,7 +1446,18 @@ public final class GearRuntime {
         int full=requiredScore(item,curUpgrade);
         int cap=maxPercent(item,curUpgrade);
         int maxId=Math.max(stoneCap(item),maxOvershootStoneLevel)-1;
-        return selectStones(me,target,full,cap,18,maxId);
+        return selectStones(me,target,full,cap,5,maxId);
+    }
+    int availableBaitStoneCount(Object me,Object main)throws Exception{
+        if(me==null||main==null)return 0;
+        List<Object> reserved=stones(me,main);
+        int count=0;
+        for(Object item:items(me,"a")){
+            if(item!=null&&kind(item)==26&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){
+                count++;
+            }
+        }
+        return count;
     }
     boolean canUpgrade(Object me,Object item)throws Exception {
         if(!upgradeGearEnabled||item==null||isUpgradeSkipped(item))return false;
@@ -1969,7 +1987,7 @@ public final class GearRuntime {
                             return false;
                         }
                     } else {
-                        if(!seeds.isCracked()&&free(me)<3){
+                        if(!seeds.isCracked()&&free(me)<splitSpace(baitItem)){
                             if(tryCombine2StonesSafeguard(me))return true;
                         }
                         openSplit(me);return true;
@@ -2067,7 +2085,14 @@ public final class GearRuntime {
         boolean canUpgradeTarget=upgradeGearEnabled&&target!=null&&canUpgrade(me,target);
         boolean useBait=baitEnabled&&upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9;
         boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
-        boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
+        boolean hasBait;
+        if(!useBait||!canUpgradeTarget){
+            hasBait=false;
+        }else if(seeds.baitCount()>0||seeds.isCracked()){
+            hasBait=!baitStone(me,target).isEmpty();
+        }else{
+            hasBait=availableBaitStoneCount(me,target)>=15&&!baitStone(me,target).isEmpty();
+        }
         boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain||seeds.isSearching();
         boolean upgrade=canUpgradeTarget&&baitReady;
         int stone=upgradeGearEnabled?stoneLevel(me):-1;
@@ -2401,7 +2426,12 @@ public final class GearRuntime {
                 }
                 if(upgradeGearEnabled&&target!=null){
                     if(useBait&&canUpgradeTarget){
-                        e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4. Tạm dừng việc ở làng, trở lại bãi để nhặt đá mồi!");
+                        int avail=availableBaitStoneCount(me,target);
+                        if(avail<15&&seeds.baitCount()==0&&!seeds.isCracked()){
+                            e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4 (cần >= 15 viên đá mồi, hiện có "+avail+"). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá mồi!");
+                        } else {
+                            e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4 (đã hết sạch đá mồi trong túi). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá mồi!");
+                        }
                     } else {
                         e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
                     }
@@ -2457,7 +2487,12 @@ public final class GearRuntime {
             }
             if(upgradeGearEnabled&&target!=null&&!upgrade&&stone<0){
                 if(useBait&&canUpgradeTarget){
-                    e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4. Tạm dừng việc ở làng, trở lại bãi để nhặt đá mồi!");
+                    int avail=availableBaitStoneCount(me,target);
+                    if(avail<15&&seeds.baitCount()==0&&!seeds.isCracked()){
+                        e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4 (cần >= 15 viên đá mồi, hiện có "+avail+"). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá mồi!");
+                    } else {
+                        e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") đã đủ đá đập chính nhưng thiếu đá mồi cấp 1–4 (đã hết sạch đá mồi trong túi). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá mồi!");
+                    }
                 } else {
                     e.notice("[Đập đồ riêng] Món "+itemName(target)+" (+"+number(target,"aS","f")+") chưa đủ đá để đạt tỷ lệ tối đa (đã luyện hết đá có thể). Tạm dừng việc ở làng, trở lại bãi để nhặt thêm đá!");
                 }
@@ -2601,10 +2636,17 @@ public final class GearRuntime {
         if(baitItem==null||bagSlot(me,baitItem)<0||main==null||!canUpgrade(me,main))return List.of();
         if(!seeds.isCracked()&&number(baitItem,"aS","f")!=0)return List.of();
         List<Object> reserved=stones(me,main);
-        if(reserved.isEmpty()||free(me)<splitSpace(baitItem)+1)return List.of();
+        if(reserved.isEmpty())return List.of();
         if(fee(baitItem)<=0||(long)number(me,"aL","X")-fee(baitItem)-2L*fee(main)<reserve)return List.of();
-        for(int id=0;id<=3;id++)for(Object item:items(me,"a"))
-            if(item!=null&&kind(item)==26&&id(item)==id&&!listed(item)&&!reserved.contains(item))return List.of(item);
+        int[] power=table("a");
+        int maxStoneId=(power!=null)?power.length-1:11;
+        for(int id=0;id<=maxStoneId;id++){
+            for(Object item:items(me,"a")){
+                if(item!=null&&kind(item)==26&&id(item)==id&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){
+                    return List.of(item);
+                }
+            }
+        }
         return List.of();
     }
     private List<Object> find2BaitStones(Object me)throws Exception{
@@ -2625,7 +2667,7 @@ public final class GearRuntime {
         List<Object> pair=find2BaitStones(me);
         if(pair.size()!=2)return false;
         int level=id(pair.get(0));
-        e.notice("[Đập đồ riêng] Túi còn "+free(me)+" ô trống (< 3); chèn 1 lượt luyện 2 viên đá cấp "+(level+1)+" (50%) để giải phóng ô túi và lấy seed");
+        e.notice("[Đập đồ riêng] Túi còn "+free(me)+" ô trống; chèn 1 lượt luyện 2 viên đá cấp "+(level+1)+" (50%) để giải phóng ô túi và lấy seed");
         openStoneCombine2(me,pair,level);
         return true;
     }
@@ -2713,7 +2755,7 @@ public final class GearRuntime {
             }
             if(!ready){
                 if(number(baitItem,"aS","f")>0){
-                    if(free(me)<3){
+                    if(free(me)<splitSpace(baitItem)){
                         if(tryCombine2StonesSafeguard(me))return true;
                     }
                     openSplit(me);
@@ -2721,7 +2763,7 @@ public final class GearRuntime {
                 }
                 List<Object> material=baitStone(me,target);
                 if(material.isEmpty()){
-                    baitNotice("thiếu đá cấp 1–4 (ID 0–3) để mồi; tạm dừng việc làng để đi nhặt đá");
+                    baitNotice("hết đá mồi trong túi; tạm dừng việc làng để đi nhặt đá");
                     int level=stoneLevel(me);if(level>=0){open(false,null,level);return true;}
                     return false;
                 }
@@ -2753,7 +2795,7 @@ public final class GearRuntime {
         e.notice("[Đập đồ riêng] Số tiếp theo ("+nextRoll+") >= "+mainChance+"% -> Xả seed bằng đồ mồi (Cấp mồi: +"+number(baitItem,"aS","f")+", Chuỗi: "+seeds.peekRolls(5)+")");
         List<Object> burnMaterial=baitStone(me,target);
         if(burnMaterial.isEmpty()){
-            baitNotice("thiếu đá cấp 1–4 để xả seed; tạm hoãn xả");
+            baitNotice("hết đá để xả seed; tạm hoãn xả");
             return false;
         }
         open(true,baitItem,0);
@@ -3122,7 +3164,7 @@ public final class GearRuntime {
                 if(isBaitItem(me,p.item)){
                     toWear=null;
                     if(!seeds.isCracked()&&number(p.item,"aS","f")>0){
-                        if(free(me)<3){
+                        if(free(me)<splitSpace(p.item)){
                             try{if(tryCombine2StonesSafeguard(me))break;}catch(Throwable ignored){}
                         }
                         openSplit(me);
