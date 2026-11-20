@@ -29,7 +29,6 @@ public final class GearRuntime {
     private final ArrayDeque<String> baitHistory=new ArrayDeque<>();
     private final String baitRunId=UUID.randomUUID().toString();
     private static final String BAIT_HEADER="run_id,sent_ms,kind,item_id,from,stone_ids,client_percent,success,candidate_seed,predicted_roll";
-    private volatile long lastUpgradeNanos,nextUpgradeNanos,splitDeadline;
     private long baitNoticeAt;
     private volatile int reserve=10000;
     private volatile Pending pending;
@@ -1485,7 +1484,7 @@ public final class GearRuntime {
         high.setSelectedIndex(0,normalHighUpgrades);
         f.append(high);
 
-        ChoiceGroup bait=new ChoiceGroup("Mồi từ +9 lên +10 trở lên · thử nghiệm",2,new String[]{"Mồi 15 lượt rồi lọc seed, nhịp gửi 5000 ms"},null);
+        ChoiceGroup bait=new ChoiceGroup("Mồi từ +9 lên +10 trở lên",2,new String[]{"Bật mồi & lọc seed RNG (15–20 lượt, xả seed khi cần)"},null);
         bait.setSelectedIndex(0,baitEnabled);
         f.append(bait);
 
@@ -2729,13 +2728,6 @@ public final class GearRuntime {
         return true;
     }
     private void awaitUpgradeSlot()throws Exception{
-        if(!baitEnabled)return;
-        long now=System.nanoTime(),due=nextUpgradeNanos;
-        if(due==0)return;
-        // Keep the planned grid. A missed slot is skipped; never send a catch-up burst.
-        if(now>due){due+=((now-due)/5_000_000_000L+1)*5_000_000_000L;nextUpgradeNanos=due;}
-        due=Math.max(due,lastUpgradeNanos+5_000_000_000L);
-        while((now=System.nanoTime())<due){Bridge.sleep(Math.max(1,(due-now)/1_000_000L));}
         checkActive();
     }
     boolean allowPacket(Protocol.Packet packet)throws Exception{
@@ -2768,21 +2760,17 @@ public final class GearRuntime {
         if(ownSend.get()&&p!=null&&(packet.command()==21&&p.action==Action.UPGRADE||packet.command()==20&&p.action==Action.STONE)){
             long now=System.nanoTime();p.sentNanos=now;p.sentMillis=System.currentTimeMillis();
             if(p.action==Action.STONE||!baitEnabled)return;
-            long gap=lastUpgradeNanos==0?0:(now-lastUpgradeNanos)/1_000_000L;
-            lastUpgradeNanos=now;nextUpgradeNanos=now+5_000_000_000L;
-            if(p.track)e.notice("Mồi/đập: gửi lúc "+p.sentMillis+" · cách lượt trước "+gap+" ms · tỷ lệ tính "+p.percent+"% · dự đoán "+p.prediction);
+            if(p.track)e.notice("Mồi/đập: gửi lúc "+p.sentMillis+" · tỷ lệ tính "+p.percent+"% · dự đoán "+p.prediction);
         }
     }
     private void openSplit(Object me)throws Exception{
-        if(!village()||bagSlot(me,baitItem)<0||number(baitItem,"aS","f")!=1){halt("Đồ mồi cần tách không ở trạng thái +1 trong túi tại làng");return;}
-        if(splitDeadline==0)splitDeadline=System.nanoTime()+4_000_000_000L;
-        if(System.nanoTime()>=splitDeadline){halt("Quá cửa sổ tách 4000 ms; bỏ lượt đập kế tiếp");return;}
+        if(!village()||bagSlot(me,baitItem)<0||number(baitItem,"aS","f")<=0){return;}
         if(free(me)<splitSpace(baitItem)){halt("Không đủ ô nhận đá tách; không gửi tiếp");return;}
         request(Action.OPEN_SPLIT,baitItem,bagSlot(me,baitItem),()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,2,0));
     }
     private void split(Object me,Object item)throws Exception{
-        if(System.nanoTime()>=splitDeadline||bagSlot(me,item)<0||item!=baitItem||number(item,"aS","f")!=1||free(me)<splitSpace(item)){
-            halt("Không còn đủ điều kiện hoặc thời gian tách đồ mồi");return;
+        if(bagSlot(me,item)<0||item!=baitItem||number(item,"aS","f")<=0||free(me)<splitSpace(item)){
+            halt("Không còn đủ điều kiện tách đồ mồi");return;
         }
         e.set(null,"bP","b",e.type("aS"),item);
         e.set(null,"bP","A",e.type("[LaS;"),Array.newInstance(e.type("aS"),24));
@@ -2856,7 +2844,6 @@ public final class GearRuntime {
     }
     private boolean finish(Object me)throws Exception{
         Pending p=pending;
-        if((p.action==Action.OPEN_SPLIT||p.action==Action.SPLIT)&&System.nanoTime()>=splitDeadline){halt("Tách chưa hoàn tất trong 4000 ms; bỏ lượt đập kế tiếp, vẫn nhận phản hồi muộn");return false;}
         if(!p.ack){
             long elapsed=System.currentTimeMillis()-p.since;
             long timeout=p.action==Action.INFO?1500:(p.action==Action.EQUIP?3000:10000);
@@ -3097,7 +3084,7 @@ public final class GearRuntime {
                 } else combine(me,p.slot);
             }
             case OPEN_SPLIT -> split(me,p.item);
-            case SPLIT -> {closeFurnace();splitDeadline=0;pendingSplitBaitAfterMain=false;}
+            case SPLIT -> {closeFurnace();pendingSplitBaitAfterMain=false;}
             case UPGRADE -> {
                 closeFurnace();
                 if(p.item==baitItem){
@@ -3468,7 +3455,6 @@ public final class GearRuntime {
             if(p.action==Action.UPGRADE&&p.track){
                 boolean success=packet.bytes()[0]==1;
                 if(success!=(number(p.item,"aS","f")>p.fromUpgrade)){halt("Trạng thái thành công/cấp nâng không khớp");return;}
-                if(p.item==baitItem&&success&&!seeds.isCracked())splitDeadline=p.sentNanos+4_000_000_000L;
                 if(p.isBaitBurn){
                     GearSeedSearch.AdvanceResult res=seeds.advanceRoll(p.percent,success);
                     if(res.success()){
