@@ -1350,9 +1350,8 @@ public final class GearRuntime {
         @SuppressWarnings("unchecked")
         List<Object>[] availableByTier=new List[capId+1];
         for(int i=0;i<=capId;i++)availableByTier[i]=new ArrayList<>();
-        List<Object> reserved=reservedStones(me);
         for(Object item:items(me,"a")){
-            if(item!=null&&kind(item)==26&&!listed(item)&&!reserved.contains(item)&&!isSkipped(item)){
+            if(item!=null&&kind(item)==26&&!listed(item)&&!isSkipped(item)){
                 int id=id(item);
                 if(id>=0&&id<=capId&&id<power.length&&power[id]>0){
                     availableByTier[id].add(item);
@@ -2764,7 +2763,6 @@ public final class GearRuntime {
                 List<Object> material=baitStone(me,target);
                 if(material.isEmpty()){
                     baitNotice("hết đá mồi trong túi; tạm dừng việc làng để đi nhặt đá");
-                    int level=stoneLevel(me);if(level>=0){open(false,null,level);return true;}
                     return false;
                 }
                 open(true,baitItem,0);

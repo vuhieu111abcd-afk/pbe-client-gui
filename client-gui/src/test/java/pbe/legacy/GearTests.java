@@ -2588,6 +2588,60 @@ public final class GearTests {
                 check(twField.get(e.gear()) == null, "equip() refuses to equip bait item and clears toWear");
             }
 
+            // Test 52: When baiting is enabled and bag has sufficient stones for main gear (>=+9),
+            // canUpgrade must be true, selectStones must not exclude main stones, stoneLevel must return -1 (no refining),
+            // and all remaining stones must be preserved for baiting.
+            {
+                run(e, () -> {
+                    e.gear().cancelReturn();
+                    e.gear().configure(true, false, true, 1, 5, 10000, false, true);
+                    Object me = me(e);
+                    e.set(me, "aL", "n", int.class, 40);
+                    e.set(me, "aL", "X", int.class, 100000);
+                    Object[] bag52 = array(e, 24);
+                    Object[] worn52 = array(e, 16);
+                    e.set(me, "aL", "a", bag52.getClass(), bag52);
+                    e.set(me, "aL", "c", worn52.getClass(), worn52);
+
+                    // Setup worn item at +9 (e.g. shirt at slot 2)
+                    Object shirt = item(e, 161, 2, 0, 500);
+                    e.set(shirt, "aS", "f", int.class, 9); // +9
+                    e.set(e.field(shirt, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte) 60);
+                    worn52[2] = shirt;
+
+                    // Setup table powers and scores
+                    int[] power = new int[16];
+                    for (int i = 0; i < 16; i++) power[i] = (int) Math.pow(3, i);
+                    e.set(null, "bP", "a", int[].class, power);
+                    int[] scores = new int[16];
+                    Arrays.fill(scores, 100);
+                    e.set(null, "bP", "b", int[].class, scores);
+                    e.set(null, "bP", "c", int[].class, scores);
+                    e.set(null, "bP", "d", int[].class, scores);
+                    int[] costs = new int[16];
+                    Arrays.fill(costs, 100);
+                    e.set(null, "bP", "e", int[].class, costs);
+                    e.set(null, "bP", "f", int[].class, costs);
+                    e.set(null, "bP", "g", int[].class, costs);
+                    e.set(null, "bP", "h", int[].class, costs);
+
+                    // Put 5 high tier stones (cấp 6) in bag -> sufficient to upgrade +9
+                    for (int i = 0; i < 5; i++) {
+                        bag52[i] = item(e, 5, 26, i, 5); // tier 5 (cấp 6)
+                    }
+                    // Put 15 low tier stones (cấp 1) in bag -> bait stones
+                    for (int i = 5; i < 20; i++) {
+                        bag52[i] = item(e, 0, 26, i, 5); // tier 0 (cấp 1)
+                    }
+
+                    check(e.gear().canUpgrade(me, shirt), "canUpgrade is true when bag has stones reaching required score");
+                    List<Object> mainStones = e.gear().stones(me, shirt);
+                    check(!mainStones.isEmpty() && mainStones.size() <= 5, "stones() selects <= 5 high tier stones");
+                    check(e.gear().availableBaitStoneCount(me, shirt) == 20 - mainStones.size(), "availableBaitStoneCount correctly excludes main stones");
+                    check(e.gear().stoneLevel(me) == -1, "stoneLevel MUST return -1 when main gear is ready; never combines stones");
+                });
+            }
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
