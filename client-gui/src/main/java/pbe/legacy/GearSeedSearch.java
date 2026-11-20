@@ -166,13 +166,13 @@ final class GearSeedSearch implements AutoCloseable {
             } else if (result.count() > 1) {
                 if (baitCount < 20) {
                     match = null;
-                    update = "Tìm thấy " + result.count() + " seed trong 50M đầu; cần mồi thêm lượt " + (baitCount + 1) + "/20";
+                    update = "Tìm thấy " + String.format(Locale.US, "%,d", result.count()) + " seed trong 50M đầu; cần mồi thêm lượt " + (baitCount + 1) + "/20";
                     return false;
                 } else {
                     // Reached 20 attempts! Narrow down to first match
                     match = new Match(0, result.seed() + 1, 1, result.seed(), result.state());
                     populateRolls(match.state());
-                    update = "Đạt 20 lượt mồi (còn " + result.count() + " seed); đã thu hẹp chọn seed " + result.seed() + "! 10 số tiếp theo: " + peekRolls(10);
+                    update = "Đạt 20 lượt mồi (còn " + String.format(Locale.US, "%,d", result.count()) + " seed); đã thu hẹp chọn seed " + result.seed() + "! 10 số tiếp theo: " + peekRolls(10);
                     return true;
                 }
             } else {
