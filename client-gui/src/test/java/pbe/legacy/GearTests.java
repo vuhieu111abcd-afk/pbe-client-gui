@@ -2642,6 +2642,94 @@ public final class GearTests {
                 });
             }
 
+            // Test 53: When both lootGearEnabled and upgradeGearEnabled are ON with baitEnabled:
+            // 1. Worn +9 item is selected as target even if opcode 42 is not scanned.
+            // 2. 3 stones of tier 5 (cấp 6) + 1 stone of tier 3 (cấp 4) satisfy required score (<= 5 stones).
+            // 3. stoneLevel returns -1 (no refining when main is ready).
+            // 4. chooseBait locks an uninspected +0 item and protects it from selling.
+            // 5. logVillageUpgradeCheck logs the status check.
+            {
+                run(e, () -> {
+                    e.gear().cancelReturn();
+                    e.gear().configure(true, true, true, 1, 5, 10000, false, true);
+                    Object me = me(e);
+                    e.set(me, "aL", "n", int.class, 40);
+                    e.set(me, "aL", "X", int.class, 100000);
+                    Object[] bag53 = array(e, 24);
+                    Object[] worn53 = array(e, 16);
+                    e.set(me, "aL", "a", bag53.getClass(), bag53);
+                    e.set(me, "aL", "c", worn53.getClass(), worn53);
+
+                    // Setup worn item at +9 (shirt at slot 2) without opcode 42 flag (aS.c == false)
+                    Object shirt = item(e, 161, 2, 0, 500);
+                    e.set(shirt, "aS", "f", int.class, 9);
+                    e.set(shirt, "aS", "c", boolean.class, false);
+                    e.set(e.field(shirt, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte) 60);
+                    worn53[2] = shirt;
+
+                    // Setup table powers and scores
+                    int[] power = new int[16];
+                    for (int i = 0; i < 16; i++) power[i] = (int) Math.pow(3, i);
+                    e.set(null, "bP", "a", int[].class, power);
+                    int[] scores = new int[16];
+                    Arrays.fill(scores, 100);
+                    scores[9] = 3 * power[5] + power[3]; // 3 * 243 + 27 = 756
+                    e.set(null, "bP", "b", int[].class, scores);
+                    e.set(null, "bP", "c", int[].class, scores);
+                    e.set(null, "bP", "d", int[].class, scores);
+                    int[] caps = new int[16];
+                    Arrays.fill(caps, 100);
+                    e.set(null, "bP", "i", int[].class, caps);
+                    int[] costs = new int[16];
+                    Arrays.fill(costs, 100);
+                    e.set(null, "bP", "e", int[].class, costs);
+                    e.set(null, "bP", "f", int[].class, costs);
+                    e.set(null, "bP", "g", int[].class, costs);
+                    e.set(null, "bP", "h", int[].class, costs);
+
+                    // 1. target(me) must find shirt even with lootGearEnabled=true and aS.c=false
+                    check(e.gear().target(me) == shirt, "target(me) selects worn +9 item even when lootGearEnabled is on and aS.c is false");
+
+                    // Put 3 stones of tier 5 (cấp 6) + 1 stone of tier 3 (cấp 4) in bag
+                    bag53[0] = item(e, 5, 26, 0, 5);
+                    bag53[1] = item(e, 5, 26, 1, 5);
+                    bag53[2] = item(e, 5, 26, 2, 5);
+                    bag53[3] = item(e, 3, 26, 3, 5);
+
+                    // Put 15 stones of tier 0 (cấp 1) in bag for baiting
+                    for (int i = 4; i < 19; i++) {
+                        bag53[i] = item(e, 0, 26, i, 5);
+                    }
+
+                    // Put 1 uninspected +0 trash gear (Hoắc Giáp Ngoa ID 131) in bag
+                    Object baitGear = item(e, 131, 8, 19, 5);
+                    e.set(baitGear, "aS", "f", int.class, 0);
+                    e.set(baitGear, "aS", "c", boolean.class, false);
+                    e.set(e.field(baitGear, "aS", "a", e.type("aV")), "aV", "c", byte.class, (byte) 20);
+                    bag53[19] = baitGear;
+
+                    check(e.gear().canUpgrade(me, shirt), "canUpgrade(me, shirt) is true with 3 tier-5 + 1 tier-3 stones");
+                    List<Object> mainStones = e.gear().stones(me, shirt);
+                    check(mainStones.size() == 4, "stones() selects exactly 4 stones (3 tier-5 + 1 tier-3)");
+                    check(e.gear().availableBaitStoneCount(me, shirt) == 15, "availableBaitStoneCount correctly excludes main stones and counts all other stones");
+                    check(e.gear().stoneLevel(me) == -1, "stoneLevel MUST return -1 when main gear is ready; no unwanted stone refining");
+
+                    // Test chooseBait locks the uninspected +0 trash item and protects it
+                    Method chooseBaitMethod = GearRuntime.class.getDeclaredMethod("chooseBait", Object.class);
+                    chooseBaitMethod.setAccessible(true);
+                    chooseBaitMethod.invoke(e.gear(), me);
+                    check(e.gear().isBaitItem(me, baitGear), "chooseBait locks uninspected +0 trash item as baitItem");
+                    check(e.gear().classify(baitGear) == GearRuntime.Verdict.KEEP, "bait item is protected with Verdict.KEEP so it cannot be sold as trash");
+
+                    // Test logVillageUpgradeCheck
+                    e.gear().logVillageUpgradeCheck(me, "sau dọn túi", shirt, true, true);
+                    List<String> msgs = e.messages();
+                    String lastMsg = msgs.isEmpty() ? "" : msgs.get(msgs.size() - 1);
+                    check(lastMsg.contains("ĐỦ ĐÁ CHÍNH (4 viên:") && lastMsg.contains("3 viên Đá cấp 6") && lastMsg.contains("1 viên Đá cấp 4") && lastMsg.contains("ĐỒ MỒI ĐÃ ĐỦ"),
+                        "logVillageUpgradeCheck outputs clear status check after selling trash");
+                });
+            }
+
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
         }
     }
