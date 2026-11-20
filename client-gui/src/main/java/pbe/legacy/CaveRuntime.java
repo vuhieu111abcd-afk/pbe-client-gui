@@ -1,5 +1,7 @@
 package pbe.legacy;
 
+import pbe.Protocol;
+
 import javax.microedition.lcdui.ChoiceGroup;
 import javax.microedition.lcdui.Command;
 import javax.microedition.lcdui.Form;
@@ -1222,14 +1224,26 @@ public final class CaveRuntime {
         try {
             Object cv = e.field(null, "bP", "n", e.type("cv"));
             if (cv instanceof Vector<?> vec) {
+                // Ưu tiên 1: Tìm theo tên NPC Kanata
                 for (Object obj : vec) {
                     if (obj == null) continue;
                     Object be = e.field(obj, "cE", "a", e.type("be"));
                     if (be != null) {
                         String name = (String) e.field(be, "be", "a", String.class);
                         int templateId = (Integer) e.field(be, "be", "a", int.class);
-                        if (name != null && (name.toLowerCase().contains("kanata") || name.toLowerCase().contains("sau trường") || templateId == 0)) {
+                        if (name != null && (name.toLowerCase(Locale.ROOT).contains("kanata") || name.toLowerCase(Locale.ROOT).contains("sau trường"))) {
                             return templateId;
+                        }
+                    }
+                }
+                // Ưu tiên 2: Tìm NPC có templateId == 0 (Kanata tiêu chuẩn)
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        if (templateId == 0) {
+                            return 0;
                         }
                     }
                 }
@@ -1251,6 +1265,23 @@ public final class CaveRuntime {
                 try {
                     Object npc = e.call(null, "bP", "b", e.type("cE"), new Class<?>[]{int.class}, kanataId);
                     if (npc == null) {
+                        Object cv = e.field(null, "bP", "n", e.type("cv"));
+                        if (cv instanceof Vector<?> vec) {
+                            for (Object obj : vec) {
+                                if (obj == null) continue;
+                                Object be = e.field(obj, "cE", "a", e.type("be"));
+                                if (be != null) {
+                                    String name = (String) e.field(be, "be", "a", String.class);
+                                    int templateId = (Integer) e.field(be, "be", "a", int.class);
+                                    if (templateId == kanataId || (name != null && (name.toLowerCase(Locale.ROOT).contains("kanata") || name.toLowerCase(Locale.ROOT).contains("sau trường")))) {
+                                        npc = obj;
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (npc == null) {
                         future.complete(false);
                         return;
                     }
@@ -1260,15 +1291,19 @@ public final class CaveRuntime {
                     if (me != null) {
                         int px = (Integer) e.field(me, "aL", "a", int.class);
                         int py = (Integer) e.field(me, "aL", "b", int.class);
-                        if (Math.abs(px - nx) > 30 || Math.abs(py - ny) > 30) {
-                            Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
-                            if (service != null) {
-                                try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
-                            }
-                            try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
-                            e.set(me, "aL", "a", int.class, nx);
-                            e.set(me, "aL", "b", int.class, ny);
+                        int dist = Math.max(Math.abs(px - nx), Math.abs(py - ny));
+                        if (dist > 30) {
+                            e.notice(String.format("[HANG ĐỘNG] Di chuyển tới Kanata: Player=(%d,%d) -> Kanata=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
+                        } else {
+                            e.notice(String.format("[HANG ĐỘNG] Đồng bộ vị trí sát Kanata: Player=(%d,%d), Kanata=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
                         }
+                        Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                        if (service != null) {
+                            try { e.call(service, "bK", "b", void.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                        }
+                        try { e.call(null, "aL", "a", boolean.class, new Class<?>[]{int.class, int.class}, nx, ny); } catch (Throwable ignored) {}
+                        e.set(me, "aL", "a", int.class, nx);
+                        e.set(me, "aL", "b", int.class, ny);
                         try { e.set(me, "aL", "a", e.type("cE"), npc); } catch (Throwable ignored) {}
                         future.complete(true);
                         return;
@@ -1279,7 +1314,11 @@ public final class CaveRuntime {
                 }
             });
             boolean res = future.get(3, TimeUnit.SECONDS);
-            Thread.sleep(400);
+            if (res) {
+                Thread.sleep(700);
+            } else {
+                Thread.sleep(200);
+            }
             return res;
         } catch (Throwable ignored) {
             return false;
@@ -1295,10 +1334,20 @@ public final class CaveRuntime {
             if (stats != null && stats.bag() != null) {
                 int count = 0;
                 for (LegacyEngine.LiveItem item : stats.bag()) {
-                    if (item != null && item.name() != null) {
-                        String name = item.name().toLowerCase(Locale.ROOT);
-                        if (name.contains("rương hang động") || (name.contains("rương") && name.contains("hang"))) {
+                    if (item != null) {
+                        int id = item.id();
+                        // 272 = Rương may mắn (Hang 3x, 4x), 282 = Rương tinh xảo (Hang 5x, 6x, 7x), 647 = Rương ma quái (Hang 9x)
+                        if (id == 272 || id == 282 || id == 647) {
                             count += Math.max(1, item.quantity());
+                            continue;
+                        }
+                        if (item.name() != null) {
+                            String name = item.name().toLowerCase(Locale.ROOT);
+                            if (name.contains("rương may mắn") || name.contains("rương tinh xảo")
+                                    || name.contains("rương ma quái") || name.contains("rương hang động")
+                                    || (name.contains("rương") && (name.contains("hang") || name.contains("may mắn") || name.contains("tinh xảo")))) {
+                                count += Math.max(1, item.quantity());
+                            }
                         }
                     }
                 }
@@ -1308,13 +1357,168 @@ public final class CaveRuntime {
         return 0;
     }
 
-    /**
-     * Quét chuỗi tìm index của menu cha "Hoạt động sau trường" tại NPC Kanata:
-     * - Quét mảng be.a (String[][] menu) trong bộ nhớ client.
-     * - Quét e.screen().options() nếu menu UI đang mở.
-     * Fallback mặc định là 2 nếu không tìm thấy.
-     */
-    public int findKanataCaveMenuIndex() {
+    private volatile boolean isRequestingKanataMenu = false;
+    private volatile boolean isWaitingChestReward = false;
+    private CompletableFuture<Integer> kanataMenuLatch = null;
+    private volatile int cachedKanataMenuIndex = -1;
+
+    public boolean isKanataFocused() {
+        try {
+            if (isRequestingKanataMenu) return true;
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            if (me != null) {
+                Object focusNpc = e.field(me, "aL", "a", e.type("cE"));
+                if (focusNpc != null) {
+                    Object be = e.field(focusNpc, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        return templateId == 0 || templateId == findKanataNpcId();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    public boolean beforeReceive(Protocol.Packet packet) {
+        if (e.isClosed()) return true;
+        if (packet.command() == 40) {
+            // Chặn gói cmd 40 khi đang tương tác với Kanata để bytecode không tự auto-click menu 0
+            if (isRequestingKanataMenu || isWaitingChestReward || isKanataFocused()) {
+                parseKanataMenuPacket40(packet);
+                return false;
+            }
+        }
+        return true;
+    }
+
+    private void parseKanataMenuPacket40(Protocol.Packet packet) {
+        try {
+            var input = packet.reader();
+            List<String> dynamicOptions = new ArrayList<>();
+            while (input.available() > 0) {
+                try {
+                    String opt = input.readUTF();
+                    if (opt != null) dynamicOptions.add(opt);
+                } catch (java.io.EOFException e) {
+                    break;
+                }
+            }
+
+            int dynamicCount = dynamicOptions.size();
+            e.notice(String.format("[HANG ĐỘNG] Nhận gói Opcode 40 từ Kanata (%d mục: %s)", dynamicCount, dynamicOptions));
+
+            // Nếu server gửi menu cấp 2 khi đang chờ nhận rương
+            if (isWaitingChestReward) {
+                for (int i = 0; i < dynamicOptions.size(); i++) {
+                    String opt = dynamicOptions.get(i).toLowerCase(Locale.ROOT);
+                    if (opt.contains("nhận") || opt.contains("thưởng") || opt.contains("rương") || opt.contains("thành tích")) {
+                        final int claimSubOpt = i;
+                        e.notice(String.format("[HANG ĐỘNG] Server gửi sub-menu qua Opcode 40 -> Gửi chọn '%s' (optCode=%d)",
+                                dynamicOptions.get(i), claimSubOpt));
+                        final int kanataId = findKanataNpcId();
+                        final int parentMenu = cachedKanataMenuIndex >= 0 ? cachedKanataMenuIndex : 2;
+                        e.submit(() -> {
+                            try {
+                                e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class},
+                                        kanataId, parentMenu, claimSubOpt);
+                            } catch (Throwable ignored) {}
+                        });
+                        return;
+                    }
+                }
+            }
+
+            int foundIdx = -1;
+            // 1. Tìm xem "Hoạt động sau trường" có nằm trong danh sách động từ Opcode 40 không
+            for (int i = 0; i < dynamicOptions.size(); i++) {
+                String opt = dynamicOptions.get(i).toLowerCase(Locale.ROOT);
+                if (opt.contains("hoạt động sau trường") || opt.contains("sau trường") || opt.contains("hang động") || opt.contains("nhận thưởng")) {
+                    foundIdx = i;
+                    break;
+                }
+            }
+
+            // 2. Nếu không có trong danh sách động, tìm index tĩnh trong be.a của NPC Kanata
+            if (foundIdx < 0) {
+                int staticIdx = findStaticKanataCaveMenuIndex();
+                if (staticIdx >= 0) {
+                    foundIdx = dynamicCount + staticIdx;
+                }
+            }
+
+            if (foundIdx < 0) {
+                foundIdx = dynamicCount + 2;
+            }
+
+            cachedKanataMenuIndex = foundIdx;
+            e.notice(String.format("[HANG ĐỘNG] Dò động thành công -> actIdx='Hoạt động sau trường' là %d", foundIdx));
+
+            if (kanataMenuLatch != null && !kanataMenuLatch.isDone()) {
+                kanataMenuLatch.complete(foundIdx);
+            }
+        } catch (Throwable t) {
+            if (kanataMenuLatch != null && !kanataMenuLatch.isDone()) {
+                kanataMenuLatch.complete(2);
+            }
+        }
+    }
+
+    public int resolveKanataMenuIndex() {
+        // Kiểm tra screen trước
+        try {
+            var screen = e.screen();
+            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
+                List<LegacyEngine.Option> opts = screen.options();
+                for (int i = 0; i < opts.size(); i++) {
+                    String lbl = opts.get(i).label();
+                    if (lbl != null) {
+                        String lower = lbl.toLowerCase(Locale.ROOT);
+                        if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
+                            return i;
+                        }
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+
+        if (cachedKanataMenuIndex >= 0) {
+            return cachedKanataMenuIndex;
+        }
+
+        try {
+            int kanataId = findKanataNpcId();
+            kanataMenuLatch = new CompletableFuture<>();
+            isRequestingKanataMenu = true;
+
+            // Gửi Packet 40 (bK.h(kanataId)) để mở phiên tương tác NPC trên server
+            e.submit(() -> {
+                try {
+                    Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                    if (service != null) {
+                        e.call(service, "bK", "h", void.class, new Class<?>[]{int.class}, kanataId);
+                    }
+                } catch (Throwable ignored) {}
+            });
+
+            Integer idx = kanataMenuLatch.get(2000, TimeUnit.MILLISECONDS);
+            if (idx != null && idx >= 0) {
+                cachedKanataMenuIndex = idx;
+                return cachedKanataMenuIndex;
+            }
+        } catch (Throwable ignored) {
+        } finally {
+            isRequestingKanataMenu = false;
+        }
+
+        int fallback = findStaticKanataCaveMenuIndex();
+        if (fallback < 0) fallback = 2;
+        cachedKanataMenuIndex = fallback;
+        e.notice(String.format("[HANG ĐỘNG] Opcode 40 không phản hồi -> Dùng fallback: actIdx=%d", fallback));
+        return fallback;
+    }
+
+    public int findStaticKanataCaveMenuIndex() {
         try {
             int kanataId = findKanataNpcId();
             Object cv = e.field(null, "bP", "n", e.type("cv"));
@@ -1324,11 +1528,12 @@ public final class CaveRuntime {
                     Object be = e.field(obj, "cE", "a", e.type("be"));
                     if (be != null) {
                         int templateId = (Integer) e.field(be, "be", "a", int.class);
-                        if (templateId == kanataId) {
+                        if (templateId == kanataId || templateId == 0) {
                             String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
                             if (menus != null) {
                                 for (int i = 0; i < menus.length; i++) {
                                     if (menus[i] != null && menus[i].length > 0) {
+                                        e.notice(String.format("[HANG ĐỘNG] Kanata menu[%d]: %s", i, Arrays.toString(menus[i])));
                                         for (int j = 0; j < menus[i].length; j++) {
                                             String s = menus[i][j];
                                             if (s != null) {
@@ -1346,24 +1551,67 @@ public final class CaveRuntime {
                 }
             }
         } catch (Throwable ignored) {}
+        return 2;
+    }
 
+    public int findKanataClaimSubOptionIndex(int actIdx) {
         try {
-            var screen = e.screen();
-            if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null) {
-                List<LegacyEngine.Option> opts = screen.options();
-                for (int i = 0; i < opts.size(); i++) {
-                    String lbl = opts.get(i).label();
-                    if (lbl != null) {
-                        String lower = lbl.toLowerCase(Locale.ROOT);
-                        if (lower.contains("hoạt động sau trường") || lower.contains("sau trường") || lower.contains("hang động")) {
-                            return i;
+            int kanataId = findKanataNpcId();
+            Object cv = e.field(null, "bP", "n", e.type("cv"));
+            if (cv instanceof Vector<?> vec) {
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be != null) {
+                        int templateId = (Integer) e.field(be, "be", "a", int.class);
+                        if (templateId == kanataId || templateId == 0) {
+                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
+                            if (menus != null) {
+                                // 1. Thử tìm trong đúng hàng actIdx nếu hợp lệ
+                                if (actIdx >= 0 && actIdx < menus.length && menus[actIdx] != null) {
+                                    String[] row = menus[actIdx];
+                                    for (int k = 1; k < row.length; k++) {
+                                        if (row[k] != null) {
+                                            String lower = row[k].toLowerCase(Locale.ROOT);
+                                            if (lower.contains("nhận") || lower.contains("thưởng") || lower.contains("thành tích") || lower.contains("rương")) {
+                                                e.notice(String.format("[HANG ĐỘNG] Khớp mục nhận thưởng '%s' ở subOption=%d (hàng actIdx=%d)", row[k], k - 1, actIdx));
+                                                return k - 1;
+                                            }
+                                        }
+                                    }
+                                }
+                                // 2. Nếu actIdx bị lệch (do dynamicCount), quét toàn bộ các hàng có title 'sau trường'/'hang động'
+                                for (int i = 0; i < menus.length; i++) {
+                                    String[] row = menus[i];
+                                    if (row == null || row.length == 0) continue;
+                                    String title = row[0] != null ? row[0].toLowerCase(Locale.ROOT) : "";
+                                    if (title.contains("hoạt động sau trường") || title.contains("sau trường") || title.contains("hang động")) {
+                                        for (int k = 1; k < row.length; k++) {
+                                            if (row[k] != null) {
+                                                String lower = row[k].toLowerCase(Locale.ROOT);
+                                                if (lower.contains("nhận") || lower.contains("thưởng") || lower.contains("thành tích") || lower.contains("rương")) {
+                                                    e.notice(String.format("[HANG ĐỘNG] Khớp mục nhận thưởng '%s' ở subOption=%d (quét hàng %d: %s)", row[k], k - 1, i, title));
+                                                    return k - 1;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
             }
         } catch (Throwable ignored) {}
+        return 0; // Mặc định sub-option 0 là Nhận thưởng
+    }
 
-        return 2; // Mặc định NSO là 2
+    /**
+     * Quét chuỗi tìm index của menu cha "Hoạt động sau trường" tại NPC Kanata:
+     * - Dò động qua resolveKanataMenuIndex().
+     */
+    public int findKanataCaveMenuIndex() {
+        return resolveKanataMenuIndex();
     }
 
     /**
@@ -1519,11 +1767,103 @@ public final class CaveRuntime {
      *    - Nếu server gửi thông báo ("Bạn đã nhận được rương...") hoặc rương trong túi tăng -> thành công, tiếp tục workflow
      *    - Nếu chưa thấy thông báo / chưa có rương -> thử lại tối đa 3 lần.
      */
-    public void talkKanataClaimChest() {
+    public static boolean isBotInternalLog(String msg) {
+        if (msg == null) return true;
+        String trimmed = msg.trim();
+        return trimmed.startsWith("[HANG ĐỘNG]")
+                || trimmed.startsWith("[NVHN]")
+                || trimmed.startsWith("[PBE")
+                || trimmed.startsWith("[AS50]")
+                || trimmed.startsWith("[GIAO DỊCH]")
+                || trimmed.startsWith("[ĐẬP ĐỒ]")
+                || trimmed.startsWith("🚀 [HANG ĐỘNG]")
+                || trimmed.startsWith("🚀 [NVHN]");
+    }
+
+    public void dismissDialogSafely(LegacyEngine.Screen scr) {
+        if (scr == null || scr.options() == null || scr.options().isEmpty()) return;
+        List<LegacyEngine.Option> opts = scr.options();
+        int closeOpt = -1;
+        for (int i = 0; i < opts.size(); i++) {
+            String lbl = opts.get(i).label();
+            if (lbl != null) {
+                String lower = lbl.toLowerCase(Locale.ROOT);
+                if (lower.contains("đóng") || lower.contains("hủy") || lower.contains("quay lại") || lower.contains("thoát")) {
+                    closeOpt = i;
+                    break;
+                }
+            }
+        }
+        if (closeOpt < 0) closeOpt = 0;
         try {
-            // Giãn cách ngẫu nhiên 0.5s - 2.5s theo tên tài khoản để tránh tất cả các acc gửi đồng thời
-            long stagger = (Math.abs(Objects.toString(e.characterName(), "").hashCode()) % 5) * 500L;
-            Thread.sleep(500 + stagger);
+            e.choose(scr.revision(), closeOpt, "");
+        } catch (Throwable ignored) {}
+    }
+
+    public void received(Protocol.Packet packet) {
+        if (e.isClosed()) return;
+        if (packet.command() == 38 || packet.command() == 39) {
+            try {
+                var in = packet.reader();
+                short npcId = in.readShort();
+                String text = in.readUTF();
+                int kanataId = findKanataNpcId();
+                if (npcId == kanataId || npcId == 0) {
+                    e.notice("[HANG ĐỘNG] Kanata phản hồi: " + text);
+                    onKanataMessageReceived(text);
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    public void onServerDialog(String text, Object... commands) {
+        if (text == null || text.isEmpty()) return;
+        onKanataMessageReceived(text);
+    }
+
+    private volatile String latestKanataResponse = null;
+
+    private void onKanataMessageReceived(String text) {
+        if (text == null) return;
+        latestKanataResponse = text;
+    }
+
+    /**
+     * Gặp NPC Kanata tại Trường Haruna để đánh giá thành tích và nhận rương hang động.
+     * Quy trình:
+     * 1. moveToKanata() di chuyển sát NPC Kanata (< 30px)
+     * 2. Quét String tìm index menu "Hoạt động sau trường" (findKanataCaveMenuIndex)
+     * 3. Gửi bP.a(kanataId, actIdx, 0) để nhận thưởng
+     * 4. Chờ tính toán thành tích (tối đa 8s) -> Bấm xác nhận nhận thưởng trên bảng thành tích (nếu có)
+     * 5. Kiểm tra phản hồi thực sự từ server:
+     *    - Rương trong túi tăng (countCaveChestsInBag()) HOẶC server chat xác nhận nhận được rương
+     *    - Bỏ qua toàn bộ log nội bộ của bot
+     *    - Nếu Kanata từ chối (đã nhận / chưa xong / đầy túi) thì dừng hoặc đóng an toàn, không báo thành công ảo!
+     */
+    public void talkKanataClaimChest() {
+        talkKanataClaimChest(false);
+    }
+
+    public void talkKanataClaimChest(boolean manual) {
+        try {
+            if (!manual) {
+                // Giãn cách ngẫu nhiên 0.5s - 2.5s theo tên tài khoản để tránh tất cả các acc gửi đồng thời
+                long stagger = (Math.abs(Objects.toString(e.characterName(), "").hashCode()) % 5) * 500L;
+                Thread.sleep(500 + stagger);
+            }
+
+            e.reviveIfDead();
+
+            if (getMapId() != 27) {
+                e.notice("[HANG ĐỘNG] Nhân vật chưa ở Trường Haruna (map 27). Đang di chuyển về Haruna...");
+                travelToHarunaWithRevive();
+            }
+
+            LegacyEngine.LiveStats stats = e.liveStats();
+            if (stats != null && stats.bagCapacity() > 0 && stats.bagUsed() >= stats.bagCapacity()) {
+                e.notice(String.format("[HANG ĐỘNG] CẢNH BÁO: Hành trang đã đầy (%d/%d ô). Vui lòng dọn túi nếu không nhận được rương!",
+                        stats.bagUsed(), stats.bagCapacity()));
+            }
 
             int kanataId = findKanataNpcId();
             int initialChests = countCaveChestsInBag();
@@ -1531,128 +1871,220 @@ public final class CaveRuntime {
             boolean claimSuccess = false;
 
             for (int attempt = 1; attempt <= maxAttempts && !e.isClosed(); attempt++) {
+                e.reviveIfDead();
+                latestKanataResponse = null;
                 int beforeMsgCount = e.messages().size();
+                long revBefore = e.screen() != null ? e.screen().revision() : 0;
 
                 // 1. Di chuyển sát lại NPC Kanata tại Haruna (< 30px)
                 moveToKanata();
 
-                // 2. Quét String từ RAM tìm index menu "Hoạt động sau trường"
-                int actIdx = findKanataCaveMenuIndex();
+                // 2. Dò động menuIdx qua Opcode 40/63 hoặc tĩnh
+                cachedKanataMenuIndex = -1;
+                int actIdx = resolveKanataMenuIndex();
+                if (actIdx < 0) actIdx = 2;
+                int optCode = findKanataClaimSubOptionIndex(actIdx);
 
-                // 3. Gửi lệnh nhận thưởng trực tiếp qua bP.a (Packet 29: Menu actIdx, Option 0: Nhận thưởng)
-                // KHÔNG gọi bP.e vì bP.e mở menu cấp 0 làm cản trở packet nhận thưởng
+                e.notice(String.format("[HANG ĐỘNG] (Lần %d/%d) Bắt đầu chuỗi nhận thưởng Kanata (kanataId=%d, actIdx=%d, optCode=%d)...",
+                        attempt, maxAttempts, kanataId, actIdx, optCode));
+
+                // 3. Gửi chuỗi tương tác nhận thưởng chuẩn NSO:
+                isWaitingChestReward = true;
                 final int fActIdx = actIdx;
-                e.submit(() -> {
-                    try {
-                        e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, 0);
-                    } catch (Throwable t) {
-                        e.notice("[HANG ĐỘNG] Lỗi gọi native bP.a nhận thưởng: " + t.getMessage());
-                    }
-                }).get(3, TimeUnit.SECONDS);
+                final int fOptCode = optCode;
+                try {
+                    // Bước 3a: Gửi Packet 29 chọn Menu actIdx ("Hang động sau trường") để server mở sub-menu
+                    e.submit(() -> {
+                        try {
+                            e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fActIdx, 0);
+                        } catch (Throwable t) {
+                            e.notice("[HANG ĐỘNG] Lỗi gọi native bP.a mở menu hang động: " + t.getMessage());
+                        }
+                    }).get(3, TimeUnit.SECONDS);
 
-                e.notice(String.format("[HANG ĐỘNG] (Lần %d/%d) Đã bấm 'Nhận thưởng'. Đang chờ server tính toán và hiển thị bảng thành tích...", attempt, maxAttempts));
+                    Thread.sleep(350);
 
-                // 4. Chờ server tính toán thành tích và hiển thị bảng thành tích (tối đa 10s)
-                long calcDeadline = System.currentTimeMillis() + 10000;
-                boolean boardConfirmed = false;
+                    // Bước 3b: Gửi Packet 29 chọn subOption ("Nhận thưởng", thường là 0) để server gọi reviewDungeon()
+                    e.submit(() -> {
+                        try {
+                            e.call(null, "bP", "a", void.class, new Class<?>[]{int.class, int.class, int.class}, kanataId, fOptCode, 0);
+                        } catch (Throwable t) {
+                            e.notice("[HANG ĐỘNG] Lỗi gọi native bP.a chọn nhận thưởng: " + t.getMessage());
+                        }
+                    }).get(3, TimeUnit.SECONDS);
 
-                while (System.currentTimeMillis() < calcDeadline && !e.isClosed()) {
-                    Thread.sleep(250);
+                    Thread.sleep(350);
 
-                    var bScreen = e.screen();
-                    if (bScreen != null && !DailyQuestRuntime.isClientRootMenu(bScreen)) {
-                        String title = bScreen.title();
-                        List<LegacyEngine.Option> opts = bScreen.options();
+                    // Bước 3c: Gửi Packet REWARD_PB (Opcode -82) qua bK.E() để server gọi rewardDungeon() phát rương vào hành trang
+                    e.submit(() -> {
+                        try {
+                            Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                            if (service != null) {
+                                e.call(service, "bK", "E", void.class, new Class<?>[0]);
+                            }
+                        } catch (Throwable t) {
+                            e.notice("[HANG ĐỘNG] Lỗi gọi bK.E() nhận rương: " + t.getMessage());
+                        }
+                    }).get(3, TimeUnit.SECONDS);
 
-                        boolean isAchievementBoard = false;
-                        if (title != null) {
-                            String lower = title.toLowerCase(Locale.ROOT);
-                            if (lower.contains("thành tích") || lower.contains("đánh giá") || lower.contains("kết quả")
-                                    || lower.contains("điểm") || lower.contains("hang động") || lower.contains("hoàn thành")
-                                    || lower.contains("thời gian") || lower.contains("rương") || lower.contains("thưởng")
-                                    || lower.contains("chúc mừng") || lower.contains("nhận")) {
-                                isAchievementBoard = true;
+                    e.notice(String.format("[HANG ĐỘNG] (Lần %d/%d) Đã gửi chuỗi lệnh nhận thưởng (Menu %d -> Sub %d -> REWARD_PB). Đang chờ phản hồi...",
+                            attempt, maxAttempts, fActIdx, fOptCode));
+
+                    // 4. Chờ server tính toán thành tích và hiển thị kết quả (tối đa 8s)
+                    long calcDeadline = System.currentTimeMillis() + 8000;
+                    boolean boardClicked = false;
+                    boolean permanentRejection = false;
+                    String rejectionReason = null;
+
+                    while (System.currentTimeMillis() < calcDeadline && !e.isClosed()) {
+                        Thread.sleep(250);
+
+                        // 4a. Kiểm tra túi đồ trước: nếu số lượng rương tăng -> thành công ngay lập tức!
+                        int currentChests = countCaveChestsInBag();
+                        if (currentChests > initialChests) {
+                            claimSuccess = true;
+                            e.notice(String.format("🚀 [HANG ĐỘNG] Đã nhận thành công Rương hang động vào hành trang (Tổng: %d rương)!", currentChests));
+                            break;
+                        }
+
+                        // 4b. Kiểm tra hộp thoại từ server (chỉ xử lý screen mới sau revBefore)
+                        var bScreen = e.screen();
+                        if (bScreen != null && bScreen.revision() > revBefore && !DailyQuestRuntime.isClientRootMenu(bScreen)) {
+                            String title = bScreen.title();
+                            String lowerTitle = title != null ? title.toLowerCase(Locale.ROOT) : "";
+                            List<LegacyEngine.Option> opts = bScreen.options();
+
+                            // Kiểm tra xem đây có phải là hộp thoại từ chối / lỗi không
+                            boolean isRejection = lowerTitle.contains("chưa hoàn thành")
+                                    || lowerTitle.contains("đã nhận thưởng")
+                                    || lowerTitle.contains("đã nhận rồi")
+                                    || lowerTitle.contains("không đủ chỗ")
+                                    || lowerTitle.contains("hành trang")
+                                    || lowerTitle.contains("đầy túi")
+                                    || lowerTitle.contains("không có quyền")
+                                    || lowerTitle.contains("không thể nhận");
+
+                            if (isRejection) {
+                                rejectionReason = title != null ? title.replace("\n", " ").trim() : "Bị từ chối";
+                                e.notice("[HANG ĐỘNG] Kanata từ chối: " + rejectionReason);
+                                dismissDialogSafely(bScreen);
+                                revBefore = bScreen.revision();
+                                if (lowerTitle.contains("đã nhận") || lowerTitle.contains("chưa hoàn thành") || lowerTitle.contains("không có quyền")) {
+                                    permanentRejection = true;
+                                }
+                                break;
+                            }
+
+                            // Kiểm tra xem có phải bảng thành tích hang động không
+                            boolean isAchievementBoard = lowerTitle.contains("thành tích")
+                                    || lowerTitle.contains("đánh giá")
+                                    || lowerTitle.contains("kết quả")
+                                    || lowerTitle.contains("điểm")
+                                    || lowerTitle.contains("hang động")
+                                    || lowerTitle.contains("hoàn thành")
+                                    || lowerTitle.contains("thời gian")
+                                    || lowerTitle.contains("rương")
+                                    || lowerTitle.contains("thưởng")
+                                    || lowerTitle.contains("chúc mừng");
+
+                            if (opts != null && !opts.isEmpty()) {
+                                int bestOpt = -1;
+                                for (int i = 0; i < opts.size(); i++) {
+                                    String lbl = opts.get(i).label();
+                                    if (lbl != null) {
+                                        String lower = lbl.toLowerCase(Locale.ROOT);
+                                        if (lower.contains("nhận") || lower.contains("đồng ý") || lower.contains("xác nhận")
+                                                || lower.contains("chọn") || lower.contains("ok") || lower.contains("tiếp tục")) {
+                                            bestOpt = i;
+                                            break;
+                                        }
+                                    }
+                                }
+                                if (bestOpt < 0 && opts.size() == 1 && isAchievementBoard) {
+                                    String singleLbl = opts.get(0).label() != null ? opts.get(0).label().toLowerCase(Locale.ROOT) : "";
+                                    if (!singleLbl.contains("đóng") && !singleLbl.contains("hủy") && !singleLbl.contains("thoát")) {
+                                        bestOpt = 0;
+                                    }
+                                }
+
+                                if (bestOpt >= 0 && !boardClicked) {
+                                    String chosenLabel = opts.get(bestOpt).label();
+                                    e.choose(bScreen.revision(), bestOpt, "");
+                                    e.notice(String.format("[HANG ĐỘNG] Đã nhận được bảng thành tích (%s) -> Bấm '%s' để nhận rương!",
+                                            title != null ? title.replace("\n", " ").trim() : "Thành tích", chosenLabel));
+                                    revBefore = bScreen.revision();
+                                    boardClicked = true;
+                                    // Gửi lại bK.E() một lần nữa sau khi bấm bảng thành tích
+                                    e.submit(() -> {
+                                        try {
+                                            Object service = e.call(null, "bK", "a", e.type("bK"), new Class<?>[0]);
+                                            if (service != null) {
+                                                e.call(service, "bK", "E", void.class, new Class<?>[0]);
+                                            }
+                                        } catch (Throwable ignored) {}
+                                    });
+                                }
                             }
                         }
 
-                        if (opts != null && !opts.isEmpty()) {
-                            int bestOpt = -1;
-                            for (int i = 0; i < opts.size(); i++) {
-                                String lbl = opts.get(i).label();
-                                if (lbl != null) {
-                                    String lower = lbl.toLowerCase(Locale.ROOT);
-                                    if (lower.contains("nhận") || lower.contains("đồng ý") || lower.contains("xác nhận")
-                                            || lower.contains("chọn") || lower.contains("ok") || lower.contains("tiếp tục")
-                                            || lower.contains("đóng")) {
-                                        bestOpt = i;
-                                        break;
-                                    }
+                        // 4c. Kiểm tra tin nhắn server gửi về (loại trừ log bot nội bộ)
+                        List<String> curMsgs = e.messages();
+                        for (int mIdx = Math.max(0, beforeMsgCount); mIdx < curMsgs.size(); mIdx++) {
+                            String raw = curMsgs.get(mIdx);
+                            if (isBotInternalLog(raw)) continue;
+                            String m = raw.toLowerCase(Locale.ROOT);
+                            if (m.contains("chưa hoàn thành") || m.contains("đã nhận thưởng") || m.contains("hành trang không đủ") || m.contains("đầy túi")) {
+                                rejectionReason = raw;
+                                e.notice("[HANG ĐỘNG] Kanata phản hồi: " + raw);
+                                if (m.contains("đã nhận") || m.contains("chưa hoàn thành")) {
+                                    permanentRejection = true;
                                 }
+                                break;
                             }
-                            if (bestOpt < 0 && (isAchievementBoard || opts.size() == 1)) {
-                                bestOpt = 0;
-                            }
-
-                            if (bestOpt >= 0) {
-                                String chosenLabel = opts.get(bestOpt).label();
-                                e.choose(bScreen.revision(), bestOpt, "");
-                                e.notice(String.format("[HANG ĐỘNG] Đã nhận được bảng thành tích (%s) -> Bấm '%s' để nhận rương!",
-                                        title != null ? title.replace("\n", " ").trim() : "Thành tích", chosenLabel));
-                                boardConfirmed = true;
+                            if ((m.contains("rương") && (m.contains("hang") || m.contains("may mắn") || m.contains("tinh xảo") || m.contains("ma quái")))
+                                    || m.contains("nhận được rương")
+                                    || m.contains("phần thưởng hang động")
+                                    || (m.contains("nhận được") && m.contains("rương"))) {
+                                claimSuccess = true;
+                                e.notice("🚀 [HANG ĐỘNG] Server xác nhận: " + raw);
                                 break;
                             }
                         }
-                    }
 
-                    // Kiểm tra nhanh nếu server gửi tin nhắn nhận rương
-                    List<String> curMsgs = e.messages();
-                    for (int mIdx = Math.max(0, beforeMsgCount); mIdx < curMsgs.size(); mIdx++) {
-                        String m = curMsgs.get(mIdx).toLowerCase(Locale.ROOT);
-                        if (m.contains("rương hang động") || m.contains("nhận được rương") || m.contains("bạn đã nhận được")
-                                || m.contains("phần thưởng hang động") || m.contains("đã nhận thưởng")) {
-                            boardConfirmed = true;
-                            break;
+                        // 4d. Kiểm tra nếu có phản hồi qua Opcode 38/39 hoặc dialog
+                        if (latestKanataResponse != null) {
+                            String resp = latestKanataResponse;
+                            String lowerResp = resp.toLowerCase(Locale.ROOT);
+                            if (lowerResp.contains("chưa hoàn thành") || lowerResp.contains("đã nhận thưởng") || lowerResp.contains("hành trang không đủ") || lowerResp.contains("đầy túi")) {
+                                rejectionReason = resp;
+                                if (lowerResp.contains("đã nhận") || lowerResp.contains("chưa hoàn thành")) {
+                                    permanentRejection = true;
+                                }
+                            }
                         }
+
+                        if (claimSuccess || permanentRejection) break;
                     }
-                    if (boardConfirmed) break;
-                }
 
-                // 5. Chờ 1s sau khi xác nhận để server xử lý và phản hồi
-                Thread.sleep(1000);
+                    if (claimSuccess) break;
 
-                // 6. Kiểm tra xem server có thông báo nhận rương hoặc số lượng rương tăng không
-                List<String> finalMsgs = e.messages();
-                String confirmedMsg = null;
-                for (int mIdx = Math.max(0, beforeMsgCount); mIdx < finalMsgs.size(); mIdx++) {
-                    String m = finalMsgs.get(mIdx).toLowerCase(Locale.ROOT);
-                    if (m.contains("rương hang động") || m.contains("nhận được rương") || m.contains("bạn đã nhận được")
-                            || m.contains("phần thưởng hang động") || m.contains("đã nhận thưởng") || m.contains("thành tích")) {
-                        confirmedMsg = finalMsgs.get(mIdx);
+                    if (permanentRejection) {
+                        e.notice("[HANG ĐỘNG] Dừng nhận thưởng do Kanata từ chối: " + rejectionReason);
                         break;
                     }
+                } finally {
+                    isWaitingChestReward = false;
                 }
 
-                int currentChests = countCaveChestsInBag();
-                if (confirmedMsg != null || currentChests > initialChests || boardConfirmed) {
-                    claimSuccess = true;
-                    if (confirmedMsg != null) {
-                        e.notice("🚀 [HANG ĐỘNG] Server xác nhận: " + confirmedMsg);
-                    }
-                    if (currentChests > initialChests) {
-                        e.notice(String.format("🚀 [HANG ĐỘNG] Đã nhận thành công Rương hang động vào hành trang (Tổng: %d rương)!", currentChests));
-                    }
-                    break;
-                }
-
-                // Nếu sau 1s chưa thấy gì và chưa hết lượt thử -> Thử lại
+                // Nếu sau thời gian chờ chưa có rương và chưa hết lần thử -> Thử lại
                 if (attempt < maxAttempts) {
-                    e.notice(String.format("[HANG ĐỘNG] Chưa nhận được phản hồi nhận thưởng từ server sau 1s (lần %d/%d). Đang thử lại...", attempt, maxAttempts));
+                    e.notice(String.format("[HANG ĐỘNG] Chưa nhận được rương từ Kanata sau lần %d/%d. Đang thử lại...", attempt, maxAttempts));
                     Thread.sleep(1000);
                 }
             }
 
             if (!claimSuccess) {
-                e.notice("[HANG ĐỘNG] Đã thử nhận thưởng 3 lần tại Kanata nhưng không thấy phản hồi từ server. Tiếp tục workflow...");
+                e.notice("[HANG ĐỘNG] Đã hoàn tất kiểm tra nhưng chưa nhận được rương tại Kanata. Kết thúc phiên nhận thưởng.");
             } else {
                 e.notice("[HANG ĐỘNG] Đã hoàn tất phiên nhận thưởng tại NPC Kanata.");
             }

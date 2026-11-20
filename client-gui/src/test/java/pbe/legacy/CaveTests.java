@@ -24,6 +24,7 @@ public final class CaveTests {
             testSettingsPersistenceAndCommands(tempDir);
             testFormInteraction(tempDir);
             testKanataClaimRewardFlow(tempDir);
+            testKanataClaimRejectionAndBotLogFilter(tempDir);
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
         } finally {
@@ -301,6 +302,52 @@ public final class CaveTests {
             check(!claimThread.isAlive(), "Claim thread finished");
             boolean sawAchievement = notices.stream().anyMatch(n -> n.contains("bảng thành tích"));
             check(sawAchievement, "Claim detected achievement board and clicked reward");
+            boolean serverConfirmed = notices.stream().anyMatch(n -> n.contains("Server xác nhận"));
+            check(serverConfirmed, "Server confirmed receipt of chest");
+        }
+    }
+
+    private static void testKanataClaimRejectionAndBotLogFilter(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        // Test 1: Bot internal log filter
+        check(CaveRuntime.isBotInternalLog("[HANG ĐỘNG] Lần 1/3: Đang nhận rương"), "Internal [HANG ĐỘNG] log identified");
+        check(CaveRuntime.isBotInternalLog("[NVHN] Di chuyển..."), "Internal [NVHN] log identified");
+        check(CaveRuntime.isBotInternalLog("[PBE: acc1] Online"), "Internal [PBE] log identified");
+        check(CaveRuntime.isBotInternalLog("🚀 [HANG ĐỘNG] Đã nhận thành công"), "Internal rocket log identified");
+        check(!CaveRuntime.isBotInternalLog("Bạn nhận được Rương hang động 4x"), "Server chest notice NOT treated as internal log");
+        check(!CaveRuntime.isBotInternalLog("Server: Nhóm này không còn tồn tại"), "Server notice NOT treated as internal log");
+
+        // Test 2: Error dialog with [Đóng] does not trigger claim success
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            Thread claimThread = new Thread(() -> cave.talkKanataClaimChest(true));
+            claimThread.start();
+
+            // Simulate Kanata displaying rejection dialog with [Đóng]
+            Thread.sleep(600);
+            e.customMenu("Hôm nay bạn đã nhận thưởng rồi!", List.of(
+                    new LegacyEngine.Option("Đóng", null)
+            ));
+
+            claimThread.join(8000);
+            check(!claimThread.isAlive(), "Rejection claim thread finished promptly");
+            boolean rejectedNotice = notices.stream().anyMatch(n -> n.contains("Kanata từ chối") || n.contains("Dừng nhận thưởng do Kanata từ chối"));
+            check(rejectedNotice, "Rejection captured and logged without false claim success");
+            boolean falseSuccess = notices.stream().anyMatch(n -> n.contains("Server xác nhận: [HANG ĐỘNG]"));
+            check(!falseSuccess, "No false self-log confirmation");
+        }
+
+        // Test 3: Command "nhanthuong" triggers claim thread
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            e.command("nhanthuong").get(5, TimeUnit.SECONDS);
+            Thread.sleep(500);
+            boolean sawNhanThuong = notices.stream().anyMatch(n -> n.contains("Bắt đầu nhận thưởng tại NPC Kanata"));
+            check(sawNhanThuong, "Command nhanthuong triggers manual chest claim flow");
         }
     }
 

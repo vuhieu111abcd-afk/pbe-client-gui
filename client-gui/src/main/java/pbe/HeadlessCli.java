@@ -429,6 +429,7 @@ public final class HeadlessCli {
             case "nst" -> handleOpenNstMenu();
             case "auto50" -> handleOpenAuto50Menu();
             case "dapdo" -> handleGameCommand("dapdo");
+            case "nhanthuong", "claimchest" -> handleGameCommand("nhanthuong");
             case "messages", "msg" -> handleOpenLiveMessages(args);
             case "oms", "offmessages", "offmsg" -> handleCloseLiveMessages();
             case "tasks", "task", "auto" -> handleOpenTaskMenu();
@@ -517,6 +518,7 @@ public final class HeadlessCli {
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
             "s", "pt", "gd", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
             "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "cave", "a",
+            "nhanthuong", "claimchest",
             "atpk", "atn", "atb", "v", "t", "cn", "sn", "cy", "clv",
             "b", "n", "c", "d", "u", "l", "r", "fz", "bang", "fs",
             "bangs", "fb", "bangb", "pbang", "g", "die", "hs", "hr",
@@ -1890,6 +1892,15 @@ public final class HeadlessCli {
         } else if (sub.equalsIgnoreCase("menu")) {
             engine.caveMenu();
             out.printf("[%s] Đang mở Form cài đặt Hang động... Gõ '\\form' để xem form.%n", label);
+        } else if (sub.equalsIgnoreCase("claim") || sub.equalsIgnoreCase("nhanthuong")) {
+            new Thread(() -> {
+                try {
+                    out.printf("🎁 [%s] Bắt đầu nhận thưởng tại NPC Kanata...%n", label);
+                    cave.talkKanataClaimChest(true);
+                } catch (Throwable t) {
+                    out.printf("❌ [%s] Lỗi nhận thưởng: %s%n", label, t.getMessage());
+                }
+            }, "cli-claim-chest").start();
         } else {
             out.println("Lệnh không hợp lệ. Gõ '\\cave' để xem hướng dẫn cú pháp.");
         }
