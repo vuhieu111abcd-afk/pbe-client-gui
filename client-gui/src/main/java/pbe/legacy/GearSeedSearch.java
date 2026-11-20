@@ -36,17 +36,23 @@ final class GearSeedSearch implements AutoCloseable {
     private long start = 0, end = SEARCH_LIMIT;
     private long currentState;
     private boolean closed;
+    private boolean failed;
     private String update = "";
 
     synchronized int size() { return history.size(); }
     synchronized int baitCount() { return baitCount; }
     synchronized boolean isCracked() { return match != null && match.count() == 1; }
+    synchronized boolean isSearching() { return job != null && !job.isDone(); }
+    synchronized boolean isFailed() { return failed; }
     synchronized long candidate() { return match != null ? match.seed() : -1; }
     synchronized long state() { return currentState; }
 
     synchronized String status() {
         if (match != null && match.count() == 1) {
             return "Đã chốt seed " + match.seed() + " · Tiếp theo: " + peekRolls(5);
+        }
+        if (isSearching()) {
+            return "Đang tìm seed trong [" + start + ", " + end + ") (đã có " + history.size() + " quan sát, mồi: " + baitCount + ")...";
         }
         if (baitCount < 15) {
             return "Lượt mồi: " + baitCount + "/15 · quan sát: " + history.size();
@@ -102,6 +108,7 @@ final class GearSeedSearch implements AutoCloseable {
         if (job != null) { job.cancel(true); job = null; }
         lastSearchedSize = -1;
         match = null;
+        failed = false;
         rolls.clear();
     }
 
@@ -132,12 +139,23 @@ final class GearSeedSearch implements AutoCloseable {
     }
 
     synchronized boolean ready() throws Exception {
-        if (closed) return false;
-        if (baitCount < 15) return false; // Minimum 15 bait turns!
+        if (closed || failed) return false;
         if (match != null && match.count() == 1) return true; // Already cracked!
+        if (baitCount < 15) return false; // Minimum 15 bait turns!
 
         if (job != null && job.isDone()) {
-            Match result = job.get();
+            Match result;
+            try {
+                result = job.get();
+            } catch (CancellationException ce) {
+                job = null;
+                return false;
+            } catch (Exception e) {
+                job = null;
+                failed = true;
+                update = "Lỗi tìm kiếm seed: " + e.getMessage();
+                return false;
+            }
             job = null;
             lastSearchedSize = history.size();
             if (result.count() == 1) {
@@ -158,10 +176,11 @@ final class GearSeedSearch implements AutoCloseable {
                     return true;
                 }
             } else {
-                // count == 0 in current range, search higher
-                start = end;
-                end = Math.min(LIMIT, start + SEARCH_LIMIT);
-                update = "Không có seed khớp trong dải trước; chuyển sang [" + start + ", " + end + ")";
+                // count == 0 in [0, 50,000,000)
+                update = "Không tìm thấy seed nào khớp trong 50M đầu (RNG server có thể bị nhiễu do lệnh Random khác) -> Cần mồi lại từ đầu!";
+                match = null;
+                failed = true;
+                return false;
             }
         }
 
@@ -230,6 +249,7 @@ final class GearSeedSearch implements AutoCloseable {
         rolls.clear();
         baitCount = 0;
         match = null;
+        failed = false;
         start = 0;
         end = SEARCH_LIMIT;
     }

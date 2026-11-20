@@ -2560,7 +2560,32 @@ public final class GearTests {
                         check(a2.skippedRolls().get(0) == r1, "Skipped roll matches r1");
                         check(a2.consumedRoll() == r2, "Consumed roll matches r2");
                     }
+
+                    // Test failed seed search (count == 0)
+                    try (GearSeedSearch failSearch = new GearSeedSearch()) {
+                        // 15 observations with impossible percent/success that matches no seed in 50M
+                        for (int i = 0; i < 15; i++) {
+                            failSearch.observe(100, false, true); // 100% chance but fails -> impossible!
+                        }
+                        while (!failSearch.ready() && failSearch.isSearching()) {
+                            Thread.sleep(10);
+                        }
+                        check(failSearch.isFailed(), "GearSeedSearch marks isFailed() when no seed matches in 50M");
+                    }
                 }
+            }
+
+            // Test 51: Bait item protection against equipping
+            {
+                Object bait = item(e, 131, 8, 0, 0); // Shoes (kind 8)
+                Field bItemField = GearRuntime.class.getDeclaredField("baitItem"); bItemField.setAccessible(true);
+                bItemField.set(e.gear(), bait);
+                Field twField = GearRuntime.class.getDeclaredField("toWear"); twField.setAccessible(true);
+                twField.set(e.gear(), bait);
+                Method equipMethod = GearRuntime.class.getDeclaredMethod("equip", Object.class, Object.class);
+                equipMethod.setAccessible(true);
+                equipMethod.invoke(e.gear(), me(e), bait);
+                check(twField.get(e.gear()) == null, "equip() refuses to equip bait item and clears toWear");
             }
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");

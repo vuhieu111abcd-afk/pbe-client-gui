@@ -238,6 +238,7 @@ public final class GearRuntime {
         if(item==null||baitItem==null)return false;
         if(item==baitItem)return true;
         try{
+            if(me==null)me=player();
             int bSlot=bagSlot(me,baitItem);
             int iSlot=bagSlot(me,item);
             if(bSlot>=0&&iSlot>=0&&bSlot==iSlot)return true;
@@ -273,7 +274,7 @@ public final class GearRuntime {
             boolean useBait=baitEnabled&&number(target,"aS","f")>=9;
             boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
             boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
-            boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain;
+            boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain||seeds.isSearching();
             if(canUpgradeTarget&&baitReady)return true;
         }
         if(upgradeGearEnabled&&!baitEnabled&&free(me)<=5&&lowestDisposableStone(me)!=null)return true;
@@ -1057,11 +1058,11 @@ public final class GearRuntime {
     boolean allowSale(int slot)throws Exception{Object[] bag=items(player(),"a");return !blocked&&pending==null&&slot>=0&&slot<bag.length&&bag[slot]!=null&&classify(bag[slot])==Verdict.SELL;}
     Verdict classify(Object item)throws Exception {
         if(item==null||template(item)==null)return Verdict.KEEP;
-        if(item==baitItem||isSkipped(item))return Verdict.KEEP;
+        if(isBaitItem(null,item)||isSkipped(item))return Verdict.KEEP;
         return classifyIgnoringSkip(item);
     }
     private Verdict classifyIgnoringSkip(Object item)throws Exception {
-        if(item==null||template(item)==null||item==baitItem)return Verdict.KEEP;
+        if(item==null||template(item)==null||isBaitItem(null,item))return Verdict.KEEP;
         int type=kind(item);
         if(listed(item)||number(item,"aS","f")>0)return Verdict.KEEP;
         if(type<0||type>9){
@@ -1178,7 +1179,7 @@ public final class GearRuntime {
         for(int s=0;s<Math.min(10,worn.length);s++){
             Object item=worn[s];
             if(toWear!=null&&kind(toWear)==s)item=toWear;
-            if(item==null||item==baitItem||!upgradeable(item)||isUpgradeSkipped(item))continue;
+            if(item==null||isBaitItem(me,item)||!upgradeable(item)||isUpgradeSkipped(item))continue;
             if(lootGearEnabled&&!acceptable(item))continue;
             int upg=number(item,"aS","f");
             int maxUpg=maxUpgrade(item);
@@ -1703,7 +1704,7 @@ public final class GearRuntime {
     }
     private void request(Action action,Object item,int slot,LegacyEngine.Throwing send)throws Exception{
         checkActive();pending=new Pending(action,item,slot);ownSend.set(true);try{send.run();}finally{ownSend.remove();}
-        String label=switch(action){case DROP->"bỏ đồ rác";case SELL->"bán đồ rác/đá thấp";case UNEQUIP->"tháo đồ để nâng";case EQUIP->"mặc đồ";case UPGRADE->item==baitItem?"nâng đồ mồi":"nâng trang bị";case STONE->"luyện 3 viên đá";case SPLIT->"tách đồ mồi";default->null;};
+        String label=switch(action){case DROP->"bỏ đồ rác";case SELL->"bán đồ rác/đá thấp";case UNEQUIP->"tháo đồ để nâng";case EQUIP->"mặc đồ";case UPGRADE->isBaitItem(player(),item)?"nâng đồ mồi":"nâng trang bị";case STONE->"luyện 3 viên đá";case SPLIT->"tách đồ mồi";default->null;};
         if(label!=null)e.notice("Đập đồ riêng: "+label+(item==null?"":" · ID "+id(item))+" · chờ server");
     }
     private void info(Object me,Object item)throws Exception{
@@ -1752,6 +1753,7 @@ public final class GearRuntime {
     }
     private void info(Object item)throws Exception{info(player(),item);}
     private void equip(Object me,Object item)throws Exception{
+        if(item==null||isBaitItem(me,item)){toWear=null;return;}
         if(worn(me,item)){toWear=null;return;}
         int slot=exactBagSlot(me,item);
         if(slot<0)slot=bagSlot(me,item);
@@ -1941,12 +1943,20 @@ public final class GearRuntime {
         if(baitEnabled&&upgradeGearEnabled){
             chooseBait(me);
             if(baitItem!=null&&bagSlot(me,baitItem)<0){
-                if(pending!=null&&pending.action==Action.SPLIT){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
-                baitItem=null;
-                baitSlot=-1;
-                baitId=-1;
-                baitKind=-1;
-                chooseBait(me);
+                if(baitSlot>=0){
+                    Object[] bag=items(me,"a");
+                    if(bag!=null&&baitSlot<bag.length&&bag[baitSlot]!=null&&id(bag[baitSlot])==baitId){
+                        baitItem=bag[baitSlot];
+                    }
+                }
+                if(bagSlot(me,baitItem)<0){
+                    if(pending!=null&&pending.action==Action.SPLIT){halt("Món mồi đã đổi vị trí/không còn trong túi");return true;}
+                    baitItem=null;
+                    baitSlot=-1;
+                    baitId=-1;
+                    baitKind=-1;
+                    chooseBait(me);
+                }
             }
             if(baitItem!=null&&!isSkipped(baitItem)&&!isInspected(baitItem)&&!flag(baitItem,"aS","c")){info(me,baitItem);return true;}
             if(!remappingThroughTown&&baitItem!=null&&number(baitItem,"aS","f")>0){
@@ -1996,7 +2006,7 @@ public final class GearRuntime {
                 if(current!=null&&!flag(current,"aS","c")&&!isSkipped(current))continue;
                 Object best=null;
                 for(Object item:items(me,"a")){
-                    if(!canWear(me,item)||kind(item)!=type)continue;
+                    if(isBaitItem(me,item)||!canWear(me,item)||kind(item)!=type)continue;
                     int iLvl=itemLevel(item),bLvl=best!=null?itemLevel(best):0;
                     int iOpts=optionCount(item),bOpts=best!=null?optionCount(best):0;
                     int iUpg=number(item,"aS","f"),bUpg=best!=null?number(best,"aS","f"):0;
@@ -2058,7 +2068,7 @@ public final class GearRuntime {
         boolean useBait=baitEnabled&&upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9;
         boolean seedMatch=useBait&&canUpgradeTarget&&seeds.prediction()>=0&&seeds.prediction()<percent(target,stones(me,target));
         boolean hasBait=useBait&&canUpgradeTarget&&!baitStone(me,target).isEmpty();
-        boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain;
+        boolean baitReady=!useBait||hasBait||seedMatch||pendingSplitBaitAfterMain||seeds.isSearching();
         boolean upgrade=canUpgradeTarget&&baitReady;
         int stone=upgradeGearEnabled?stoneLevel(me):-1;
         boolean needsBait=upgradeGearEnabled&&target!=null&&number(target,"aS","f")>=9&&!normalHighUpgrades&&!baitEnabled;
@@ -2527,7 +2537,17 @@ public final class GearRuntime {
         Object best=null;for(Object item:items(me,"a"))if(item!=null&&kind(item)==26&&id(item)>=0&&id(item)<=1&&!listed(item)&&(best==null||id(item)<id(best)))best=item;return best;
     }
     private void chooseBait(Object me)throws Exception{
-        if(baitItem!=null&&bagSlot(me,baitItem)>=0)return;
+        if(baitSlot>=0){
+            Object[] bag=items(me,"a");
+            if(bag!=null&&baitSlot<bag.length&&bag[baitSlot]!=null&&id(bag[baitSlot])==baitId){
+                baitItem=bag[baitSlot];
+                return;
+            }
+        }
+        if(baitItem!=null&&bagSlot(me,baitItem)>=0){
+            baitSlot=bagSlot(me,baitItem);
+            return;
+        }
         Object chosen=null;
         for(Object item:items(me,"a")){
             if(item==null||!upgradeable(item)||number(item,"aS","f")!=0||!flag(item,"aS","c")||listed(item))continue;
@@ -2679,6 +2699,18 @@ public final class GearRuntime {
             boolean ready=seeds.ready();
             String status=seeds.takeUpdate();
             if(!status.isEmpty())e.notice("[Đập đồ riêng] "+status);
+            if(seeds.isFailed()){
+                seeds.close();
+                seeds=new GearSeedSearch();
+                if(number(baitItem,"aS","f")>0){
+                    openSplit(me);
+                }
+                return true;
+            }
+            if(seeds.isSearching()){
+                baitNotice("đang quét seed trong 50 triệu seed đầu (lượt mồi "+seeds.baitCount()+")...");
+                return true;
+            }
             if(!ready){
                 if(number(baitItem,"aS","f")>0){
                     if(free(me)<3){
@@ -2769,7 +2801,7 @@ public final class GearRuntime {
         request(Action.OPEN_SPLIT,baitItem,bagSlot(me,baitItem),()->e.call(null,"bP","a",void.class,new Class<?>[]{int.class,int.class,int.class},6,2,0));
     }
     private void split(Object me,Object item)throws Exception{
-        if(bagSlot(me,item)<0||item!=baitItem||number(item,"aS","f")<=0||free(me)<splitSpace(item)){
+        if(bagSlot(me,item)<0||!isBaitItem(me,item)||number(item,"aS","f")<=0||free(me)<splitSpace(item)){
             halt("Không còn đủ điều kiện tách đồ mồi");return;
         }
         e.set(null,"bP","b",e.type("aS"),item);
@@ -2794,7 +2826,7 @@ public final class GearRuntime {
         return true;
     }
     private void recordBait(Pending p,boolean success)throws Exception{
-        boolean bait=(p.item!=null&&p.item==baitItem)||p.isBaitCombine;
+        boolean bait=(p.item!=null&&isBaitItem(player(),p.item))||p.isBaitCombine;
         seeds.observe(p.percent,success,bait);
         StringJoiner ids=new StringJoiner("|");for(Object stone:p.consumed)ids.add(Integer.toString(id(stone)));
         String row=baitRunId+","+p.sentMillis+","+(p.action==Action.STONE?"refine":bait?"bait":"main")+","+(p.item==null?p.slot:id(p.item))+","+p.fromUpgrade+","+ids+","+p.percent+","+success+","+p.seed+","+p.prediction;
@@ -2879,7 +2911,7 @@ public final class GearRuntime {
                         if(count>=2){
                             skipUpgrade(p.item,60000);
                         }
-                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
+                        if(p.item!=null&&!isBaitItem(me,p.item)&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
                             toWear=p.item;
                             int bs=bagSlot(me,p.item);
                             try{service("f",bs);}catch(Exception ignored){}
@@ -2958,11 +2990,11 @@ public final class GearRuntime {
                         for(Object st:p.consumed){
                             skipItem(st,300000);
                         }
-                        if(p.item!=null&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
+                        if(p.item!=null&&!isBaitItem(me,p.item)&&!worn(me,p.item)&&bagSlot(me,p.item)>=0&&isSafeToEquipSlot(me,bagSlot(me,p.item),p.item)){
                             toWear=p.item;
                             int bs=bagSlot(me,p.item);
                             try{service("f",bs);}catch(Exception ignored){}
-                        } else if(toWear!=null&&!worn(me,toWear)&&bagSlot(me,toWear)>=0&&isSafeToEquipSlot(me,bagSlot(me,toWear),toWear)){
+                        } else if(toWear!=null&&!isBaitItem(me,toWear)&&!worn(me,toWear)&&bagSlot(me,toWear)>=0&&isSafeToEquipSlot(me,bagSlot(me,toWear),toWear)){
                             int bs=bagSlot(me,toWear);
                             try{service("f",bs);}catch(Exception ignored){}
                         } else {
@@ -3087,7 +3119,8 @@ public final class GearRuntime {
             case SPLIT -> {closeFurnace();pendingSplitBaitAfterMain=false;}
             case UPGRADE -> {
                 closeFurnace();
-                if(p.item==baitItem){
+                if(isBaitItem(me,p.item)){
+                    toWear=null;
                     if(!seeds.isCracked()&&number(p.item,"aS","f")>0){
                         if(free(me)<3){
                             try{if(tryCombine2StonesSafeguard(me))break;}catch(Throwable ignored){}
@@ -3169,7 +3202,7 @@ public final class GearRuntime {
         Object npc=e.call(null,"bP","b",e.type("cE"),new Class<?>[]{int.class},6);
         moveToNpc(npc);
         int bSlot=bagSlot(me,item);
-        boolean bait=item==baitItem;
+        boolean bait=isBaitItem(me,item);
         if(bSlot<0||(!bait&&!upgradeable(item))||(!bait&&lootGearEnabled&&!acceptable(item))||number(item,"aS","f")>=maxUpgrade(item)){
             skipUpgrade(item,60000);
             if(bSlot>=0)equip(me,item);
@@ -3184,7 +3217,7 @@ public final class GearRuntime {
         }
         item=bag[bSlot];
         e.set(item,"aS","c",int.class,bSlot);
-        toWear=item;
+        if(!isBaitItem(me,item))toWear=item;
         awaitUpgradeSlot();
         if(bait&&!baitEnabled)return;
         bSlot=bagSlot(me,item);
@@ -3471,7 +3504,7 @@ public final class GearRuntime {
                             pendingSplitBaitAfterMain=true;
                         }
                     }
-                } else if(p.item!=baitItem){
+                } else if(!isBaitItem(player(),p.item)){
                     seeds.consumePeekRoll();
                     if(baitItem!=null&&number(baitItem,"aS","f")>0){
                         pendingSplitBaitAfterMain=true;
