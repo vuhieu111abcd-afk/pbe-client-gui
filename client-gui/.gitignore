@@ -3,3 +3,5 @@ dist/
 release/
 data/
 *.log
+session-log.txt
+session-log.txt.tmp

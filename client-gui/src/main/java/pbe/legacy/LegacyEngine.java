@@ -1152,6 +1152,60 @@ public final class LegacyEngine implements AutoCloseable {
         LiveStats finalStats=liveStats();
         return finalStats!=null&&finalStats.mapId()==mapId&&(zone<0||finalStats.zone()==zone);
     }
+
+    /** Captures a one-line diagnostic snapshot when auto combat stalls at the same position and EXP. */
+    public void probeStallDiagnostics(String mapName, int mapId, int zone, int x, int y, Consumer<String> onResult) {
+        if (onResult == null) return;
+        if (closed || !ready) {
+            onResult.accept("");
+            return;
+        }
+        submit(() -> {
+            String diag = "";
+            try {
+                Object task = field(null, "A", "a", type("c"));
+                if (task != null) {
+                    Object me = call(null, "aL", "a", type("aL"), new Class<?>[0]);
+                    Object target = me != null ? field(me, "aL", "a", type("cD")) : null;
+                    String targetInfo = "null";
+                    if (target != null) {
+                        short mId = (Short) field(target, "cD", "a", short.class);
+                        int tpl = (Integer) field(target, "cD", "k", int.class);
+                        int gx = (Integer) field(target, "cD", "g", int.class);
+                        int gy = (Integer) field(target, "cD", "h", int.class);
+                        int hp = (Integer) field(target, "cD", "a", int.class);
+                        targetInfo = String.format("#%d(tpl=%d,gh=(%d,%d),hp=%d)", mId, tpl, gx, gy, hp);
+                    }
+                    int mobCount = -1;
+                    try {
+                        Object vMob = field(null, "bP", "m", type("cv"));
+                        if (vMob instanceof Vector<?> vec) mobCount = vec.size();
+                    } catch (Throwable ignored) {}
+                    boolean frozen = false;
+                    try { frozen = (Boolean) call(null, "aL", "h", boolean.class, new Class<?>[0]); } catch (Throwable ignored) {}
+                    int mask = -1;
+                    try { mask = (Integer) call(null, "cG", "a", int.class, new Class<?>[]{int.class, int.class}, x, y); } catch (Throwable ignored) {}
+                    String xReason = "";
+                    try {
+                        Object r = field(null, "X", "a", String.class);
+                        if (r != null) xReason = r.toString();
+                    } catch (Throwable ignored) {}
+                    boolean avoidPlayer = false;
+                    try { avoidPlayer = (Boolean) field(null, "aL", "E", boolean.class); } catch (Throwable ignored) {}
+                    int rangeLimit = -1;
+                    try { rangeLimit = (Integer) field(null, "A", "n", int.class); } catch (Throwable ignored) {}
+                    diag = String.format(
+                        "[CHẨN ĐOÁN ĐỨNG YÊN 20s] Map=%s(ID:%d) Khu=%d xy=(%d,%d) mask=%d | task=%s | target=%s | mobs=%d | frozen6_18=%s | avoid=%s | range=%d | X=%s",
+                        mapName, mapId, zone, x, y, mask,
+                        task, targetInfo, mobCount, frozen, avoidPlayer, rangeLimit, xReason);
+                }
+            } finally {
+                onResult.accept(diag);
+            }
+        }).whenComplete((v, err) -> {
+            if (err != null) onResult.accept("");
+        });
+    }
     void send(Object message) {
         try {int cmd=(Byte)field(message,"by","a",byte.class);byte[] bytes=(byte[])call(message,"by","a",byte[].class,new Class<?>[0]);
             if(bytes==null)bytes=new byte[0];

@@ -37,6 +37,20 @@ public final class HeadlessCli {
     private volatile long lastMenuRevision = -1;
     private volatile boolean liveMessages = false;
     private final ConcurrentLinkedQueue<String> liveMessagesQueue = new ConcurrentLinkedQueue<>();
+    private final SessionLogRecorder recorder;
+    private final Set<UUID> loginCycleLogged = ConcurrentHashMap.newKeySet();
+    private final Map<UUID, StallTracker> stallTrackers = new ConcurrentHashMap<>();
+
+    private static final class StallTracker {
+        int mapId = -1;
+        int zone = -1;
+        int x = Integer.MIN_VALUE;
+        int y = Integer.MIN_VALUE;
+        long exp = -1L;
+        long unchangedSince = 0L;
+        long lastDiagAt = 0L;
+        volatile boolean probing = false;
+    }
 
     private void onNewNotice(AccountSession session, String text) {
         if (!liveMessages || text == null || text.isBlank()) return;
@@ -44,6 +58,16 @@ public final class HeadlessCli {
         String prefix = allSelected ? "[" + session.profile().label() + "] " : "";
         while (liveMessagesQueue.size() > 500) liveMessagesQueue.poll();
         liveMessagesQueue.add(prefix + text);
+    }
+
+    private void onRecordNotice(AccountSession session, String text) {
+        if (text == null || text.isBlank()) return;
+        boolean urgent = text.startsWith("[NVHN]")
+            || text.startsWith("[Đập đồ")
+            || text.startsWith("[HANG ĐỘNG]")
+            || text.startsWith("[Giao dịch]")
+            || text.startsWith("Server:");
+        recorder.log(session, text, urgent);
     }
 
     private static volatile String detectedMyIp = null;
@@ -105,15 +129,21 @@ public final class HeadlessCli {
     }
 
     public HeadlessCli(SessionManager manager, ProfileStore store, Path root, PrintStream out) {
+        this(manager, store, root, out, root != null ? root.resolve("session-log.txt") : null);
+    }
+
+    public HeadlessCli(SessionManager manager, ProfileStore store, Path root, PrintStream out, Path logFile) {
         this.manager = manager;
         this.store = store;
         this.root = root;
         this.reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         this.out = out;
+        this.recorder = new SessionLogRecorder(logFile, manager.all());
         resolveMyPublicIpAsync();
         for (AccountSession s : manager.all()) {
             lastStates.put(s.profile().id(), s.state());
             s.addNoticeListener(msg -> onNewNotice(s, msg));
+            s.addLogListener(msg -> onRecordNotice(s, msg));
             if (s.profile().password() != null && !s.profile().password().isEmpty()) {
                 secrets.put(s.profile().id(), s.profile().password().toCharArray());
             }
@@ -124,22 +154,77 @@ public final class HeadlessCli {
         System.setProperty("java.awt.headless", "true");
         boolean debug = Arrays.stream(args).anyMatch(a -> a.equals("debug") || a.equals("--debug"));
         PrintStream terminalOut = System.out;
-        if (!debug) {
-            // Silence noisy System.out debug prints from original J2ME bytecode (e.g. GET UPDATE_ITEM)
-            System.setOut(new PrintStream(OutputStream.nullOutputStream(), false, StandardCharsets.UTF_8));
-        }
 
         Path root = Path.of(System.getProperty("pbe.data", Path.of(System.getProperty("user.home"), ".pbe-client").toString()));
+        Path logFile = Path.of(System.getProperty("pbe.session.log", "session-log.txt")).toAbsolutePath();
         ProfileStore store = new ProfileStore(root);
         SessionManager manager = new SessionManager(root, debug);
         for (Profile p : store.load()) manager.add(p);
 
+        HeadlessCli cli = new HeadlessCli(manager, store, root, terminalOut, logFile);
+        System.setOut(createLegacySystemOutStream(cli.recorder, debug ? terminalOut : null));
+
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
+            try { cli.recorder.close(); } catch (Exception ignored) {}
             try { manager.close(); } catch (Exception ignored) {}
         }));
 
-        HeadlessCli cli = new HeadlessCli(manager, store, root, terminalOut);
-        cli.run();
+        try {
+            cli.run();
+        } finally {
+            try { cli.recorder.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private static PrintStream createLegacySystemOutStream(SessionLogRecorder recorder, PrintStream teeOut) {
+        OutputStream sink = new OutputStream() {
+            private final ByteArrayOutputStream buf = new ByteArrayOutputStream(256);
+
+            @Override
+            public synchronized void write(int b) {
+                if (teeOut != null) teeOut.write(b);
+                if (b == '\n') {
+                    flushLine();
+                } else if (b != '\r') {
+                    buf.write(b);
+                    if (buf.size() > 2048) flushLine();
+                }
+            }
+
+            @Override
+            public synchronized void write(byte[] b, int off, int len) {
+                if (teeOut != null) teeOut.write(b, off, len);
+                for (int i = 0; i < len; i++) {
+                    byte c = b[off + i];
+                    if (c == '\n') {
+                        flushLine();
+                    } else if (c != '\r') {
+                        buf.write(c);
+                        if (buf.size() > 2048) flushLine();
+                    }
+                }
+            }
+
+            @Override
+            public synchronized void flush() {
+                if (teeOut != null) teeOut.flush();
+            }
+
+            private void flushLine() {
+                if (buf.size() == 0) return;
+                String line = buf.toString(StandardCharsets.UTF_8).trim();
+                buf.reset();
+                if (line.isEmpty() || line.startsWith("GET UPDATE_")) return;
+                if (line.contains("[goMap]") || line.contains("[RESUME]")
+                        || line.contains("Không thể") || line.contains("Không đủ")
+                        || line.contains("Hiếu chiến") || line.contains("APSAT")
+                        || line.contains("NGOAI TAM") || line.contains("CHON khong")
+                        || line.contains("Exception") || line.contains("Error")) {
+                    recorder.logSystemDiagnostic(line);
+                }
+            }
+        };
+        return new PrintStream(sink, true, StandardCharsets.UTF_8);
     }
 
     public void run() {
@@ -152,6 +237,9 @@ public final class HeadlessCli {
             handleAccountsList();
         } else {
             out.println("Chưa có tài khoản nào. Dùng '\\add <tên> <user> [pass]' để thêm tài khoản.");
+        }
+        if (recorder.logFile() != null) {
+            out.printf("📝 Log phiên này sẽ ghi đè & lưu tại: %s (gõ '\\note <nội dung>' để ghi chú).%n", recorder.logFile());
         }
         out.println("Gõ '\\help' xem danh sách lệnh, '\\login <tên/số>' để đăng nhập, '\\status' để xem tổng quan.");
         out.println();
@@ -185,6 +273,7 @@ public final class HeadlessCli {
         }
 
         out.println("Đang tắt PBE Headless Client...");
+        recorder.close();
         manager.close();
     }
 
@@ -213,9 +302,11 @@ public final class HeadlessCli {
     }
 
     private void watchLoop() {
+        int tick = 0;
         while (running) {
             try {
                 Thread.sleep(150);
+                tick++;
                 boolean reprintPrompt = false;
 
                 // 0. Drain and print real-time live messages
@@ -227,7 +318,7 @@ public final class HeadlessCli {
                     }
                 }
 
-                // 1. Check state changes across ALL sessions (notices are shown in \status to avoid interrupting command typing)
+                // 1. Check state changes across ALL sessions (login & reconnect collapsed into clean 2-line lifecycle)
                 for (AccountSession session : manager.all()) {
                     UUID id = session.profile().id();
                     AccountSession.Snapshot snap = session.snapshot();
@@ -235,10 +326,21 @@ public final class HeadlessCli {
 
                     if (prevState != snap.state()) {
                         lastStates.put(id, snap.state());
-                        if (prevState != null && shouldPrintTransition(snap)) {
-                            out.println();
-                            printStateTransition(session, snap);
-                            reprintPrompt = true;
+                        if (prevState != null) {
+                            if (isLoginPhase(snap) && loginCycleLogged.add(id)) {
+                                String reason = snap.state() == AccountSession.State.RETRY_WAIT
+                                    ? extractDisconnectReason(snap.status()) : "";
+                                out.println();
+                                out.printf("[%s] Đang đăng nhập%n", session.profile().label());
+                                recorder.log(session, reason.isEmpty()
+                                    ? "Đang đăng nhập"
+                                    : "Đang đăng nhập (reconnect: " + reason + ")", true);
+                                reprintPrompt = true;
+                            } else if (shouldPrintTransition(snap)) {
+                                out.println();
+                                printStateTransition(session, snap);
+                                reprintPrompt = true;
+                            }
                         }
                     }
 
@@ -257,10 +359,14 @@ public final class HeadlessCli {
                                     session.updateProfile(updated);
                                     try { store.save(updated); } catch (Exception ignored) {}
                                 }
-                                out.printf("⚡ [%s] Tự động vào nhân vật: %s%n", session.profile().label(), targetChar);
-                                reprintPrompt = true;
-                            } catch (Exception ignored) {}
+                            } catch (Exception e) {
+                                recorder.log(session, "Lỗi tự động chọn nhân vật: " + e.getMessage(), true);
+                            }
                         }
+                    }
+
+                    if (tick % 14 == 0 && snap.state() == AccountSession.State.ONLINE) {
+                        checkAutoStall(session, snap);
                     }
                 }
 
@@ -294,6 +400,10 @@ public final class HeadlessCli {
                     }
                 }
 
+                if (tick % 10 == 0) {
+                    recorder.flushIfDirty();
+                }
+
                 if (reprintPrompt && running) {
                     out.print(getPrompt());
                     out.flush();
@@ -305,8 +415,26 @@ public final class HeadlessCli {
         }
     }
 
+    private static boolean isLoginPhase(AccountSession.Snapshot snap) {
+        return switch (snap.state()) {
+            case QUEUED, CONNECTING, HANDSHAKING, AUTHENTICATING, SYNCING, RETRY_WAIT -> true;
+            case ENTERING -> !snap.status().equals("Đang chuyển bản đồ");
+            default -> false;
+        };
+    }
+
+    private static String extractDisconnectReason(String status) {
+        if (status == null || status.isBlank()) return "";
+        int dot = status.indexOf(" · ");
+        return (dot > 0 ? status.substring(0, dot) : status).trim();
+    }
+
     private boolean shouldPrintTransition(AccountSession.Snapshot snap) {
-        if (snap.state() == AccountSession.State.ENTERING && snap.status().equals("Đang chuyển bản đồ")) return false;
+        if (isLoginPhase(snap)) return false;
+        if (snap.state() == AccountSession.State.ENTERING) return false;
+        if (snap.state() == AccountSession.State.CHARACTERS) {
+            return snap.game().characters().isEmpty();
+        }
         if (snap.state() == AccountSession.State.ONLINE) {
             Long previous = onlineGenerations.put(snap.profile().id(), snap.generation());
             return previous == null || previous.longValue() != snap.generation();
@@ -318,13 +446,12 @@ public final class HeadlessCli {
         Profile p = snap.profile();
         AccountSession.State st = snap.state();
         switch (st) {
-            case SYNCING -> out.printf("⏳ [%s (%s)] Đang đồng bộ dữ liệu server (data/map/skill/item)...%n", p.label(), p.username());
             case CHARACTERS -> {
-                out.printf("✅ [%s (%s)] Đã tải xong dữ liệu! Vui lòng chọn nhân vật:%n", p.label(), p.username());
                 printCharacterSelection(snap);
+                recorder.log(session, "Chưa có nhân vật trong tài khoản", true);
             }
-            case ENTERING -> out.printf("⏳ [%s (%s)] %s...%n", p.label(), p.username(), snap.status());
             case ONLINE -> {
+                loginCycleLogged.remove(p.id());
                 everOnline.put(p.id(), true);
                 LegacyEngine engine = session.legacy();
                 if (engine != null && engine.screen() != null && !allSelected && session == selected) {
@@ -332,23 +459,73 @@ public final class HeadlessCli {
                     lastScreenRevision = engine.screen().revision();
                 }
                 GameState.View g = snap.game();
-                out.printf("🎉 [ONLINE] %s (%s) đã vào nhân vật '%s' | Map: %s (Khu %d) | HP: %d/%d | MP: %d/%d%n",
-                    p.label(), p.username(), g.name(),
-                    g.map().isEmpty() ? "—" : g.map(), g.zone(),
-                    g.hp(), g.maxHp(), g.mp(), g.maxMp());
-                out.println("👉 Gõ '\\status' để xem chi tiết, '\\menu' / '\\nst' / '\\tasks' để mở menu, hoặc gõ lệnh (ts, hd, cd, ky, p...).");
+                LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+                String charName = (live != null && !live.name().isEmpty()) ? live.name() : g.name();
+                String mapName = (live != null && !live.map().isEmpty()) ? live.map() : g.map();
+                int mapId = live != null ? live.mapId() : -1;
+                int zone = live != null ? live.zone() : g.zone();
+                String mapDisplay = mapName.isEmpty() ? "—" : mapName;
+                out.printf("[%s] Đã vào nhân vật '%s' | Map: %s (Khu %d)%n",
+                    p.label(), charName, mapDisplay, zone);
+                recorder.log(session, String.format("Đã vào nhân vật '%s' | Map: %s (ID: %d, Khu %d)",
+                    charName, mapDisplay, mapId, zone), true);
             }
             case ATTENTION -> {
-                out.printf("❌ [CẦN XỬ LÝ] %s (%s): %s%n", p.label(), p.username(), snap.status());
+                loginCycleLogged.remove(p.id());
+                out.printf("[%s] ❌ Lỗi: %s%n", p.label(), snap.status());
+                recorder.log(session, "❌ Dừng kết nối: " + snap.status(), true);
                 if (!Boolean.TRUE.equals(everOnline.get(p.id()))) {
                     // Clear cached password if login failed before ever reaching ONLINE so user can re-enter password
                     secrets.remove(p.id());
                 }
             }
-            case RETRY_WAIT -> out.printf("🔄 [%s (%s)] %s%n", p.label(), p.username(), snap.status());
-            case OFFLINE -> out.printf("🔌 [%s (%s)] Đã ngắt kết nối.%n", p.label(), p.username());
-            default -> out.printf("ℹ️ [%s (%s)] %s: %s%n", p.label(), p.username(), st.label, snap.status());
+            case OFFLINE -> {
+                loginCycleLogged.remove(p.id());
+                out.printf("[%s] Đã ngắt kết nối.%n", p.label());
+                recorder.log(session, "Đã ngắt kết nối", true);
+            }
+            default -> {}
         }
+    }
+
+    private void checkAutoStall(AccountSession session, AccountSession.Snapshot snap) {
+        LegacyEngine engine = session.legacy();
+        if (engine == null || !engine.ready() || !engine.autoTaskRunning()) return;
+        LegacyEngine.LiveStats live = engine.liveStats();
+        if (live == null || live.hp() <= 0 || live.mapId() <= 0 || engine.isVillage(live.mapId())) {
+            stallTrackers.remove(snap.profile().id());
+            return;
+        }
+        String act = live.activity() == null ? "" : live.activity();
+        String lowerAct = act.toLowerCase(Locale.ROOT);
+        if (!lowerAct.contains("tàn sát") && !lowerAct.contains("ts") && !lowerAct.contains("auto")) {
+            stallTrackers.remove(snap.profile().id());
+            return;
+        }
+        if ((engine.gear() != null && engine.gear().isPausingAuto())
+                || (engine.trade() != null && engine.trade().isPausingAuto())) {
+            return;
+        }
+        StallTracker st = stallTrackers.computeIfAbsent(snap.profile().id(), k -> new StallTracker());
+        long now = System.currentTimeMillis();
+        if (st.mapId != live.mapId() || st.zone != live.zone() || st.x != live.x() || st.y != live.y() || st.exp != live.exp()) {
+            st.mapId = live.mapId();
+            st.zone = live.zone();
+            st.x = live.x();
+            st.y = live.y();
+            st.exp = live.exp();
+            st.unchangedSince = now;
+            return;
+        }
+        if (st.probing || now - st.unchangedSince < 20_000L || now - st.lastDiagAt < 60_000L) return;
+        st.probing = true;
+        st.lastDiagAt = now;
+        engine.probeStallDiagnostics(live.map(), live.mapId(), live.zone(), live.x(), live.y(), diag -> {
+            st.probing = false;
+            if (diag != null && !diag.isEmpty()) {
+                recorder.log(session, diag, true);
+            }
+        });
     }
 
     private boolean hasDisplayableContent(LegacyEngine.Screen s) {
@@ -372,7 +549,7 @@ public final class HeadlessCli {
             boolean broadcast=switch(cmd) {
                 case "help","h","?","acc","accounts","list","ls","select","sel","add",
                      "del","delete","remove","messages","msg","oms","offmessages","offmsg",
-                     "exit","quit","q" -> false;
+                     "note","exit","quit","q" -> false;
                 case "login","logout","disconnect","disc","status","stat","st" -> args.isBlank();
                 default -> true;
             };
@@ -433,6 +610,7 @@ public final class HeadlessCli {
             case "moruong", "usechest", "openchest" -> handleGameCommand("moruong");
             case "messages", "msg" -> handleOpenLiveMessages(args);
             case "oms", "offmessages", "offmsg" -> handleCloseLiveMessages();
+            case "note" -> handleNote(args);
             case "tasks", "task", "auto" -> handleOpenTaskMenu();
             case "choose", "ch", "opt" -> handleChoose(args);
             case "form" -> handleShowForm();
@@ -460,12 +638,38 @@ public final class HeadlessCli {
                 if (!hadPrefix && isInputPromptActive()) {
                     handleChoose("0 " + raw);
                 } else if (isGameCommand(cmd)) {
+                    recordCommandLog(input);
                     handleGameCommand(input);
                 } else {
                     out.printf("Lệnh không rõ: '%s'. Gõ '\\help' để xem danh sách lệnh.%n", raw);
                 }
             }
         }
+    }
+
+    private void recordCommandLog(String commandText) {
+        AccountSession target = commandSession();
+        if (target == null || commandText == null || commandText.isBlank()) return;
+        recorder.log(target, "[LỆNH] " + commandText.strip(), false);
+    }
+
+    private void handleNote(String args) {
+        if (args == null || args.isBlank()) {
+            out.printf("📝 File log phiên hiện tại: %s%n",
+                recorder.logFile() != null ? recorder.logFile() : "(Không ghi file)");
+            List<String> notes = recorder.notes();
+            if (notes.isEmpty()) {
+                out.println("ℹ️ Chưa có ghi chú nào. Dùng '\\note <nội dung>' để thêm ghi chú vào file log.");
+            } else {
+                out.println("--- Ghi chú trong phiên ---");
+                for (String n : notes) out.println("  • " + n);
+            }
+            return;
+        }
+        List<AccountSession> targets = allSelected ? manager.all()
+            : (selected != null ? List.of(selected) : manager.all());
+        recorder.addNote(args, targets);
+        out.printf("📝 Đã ghi note vào log phiên: %s%n", args.trim());
     }
 
     private boolean isInputPromptActive() {
@@ -568,6 +772,7 @@ public final class HeadlessCli {
               \\dapdo                  : Lọc đồ, nâng theo giới hạn trang bị và luyện 3 viên đá.
               \\messages (hoặc \\msg)   : Bật theo dõi thông báo / log thời gian thực (real-time).
               \\oms (hoặc \\offmsg)     : Tắt chế độ theo dõi log real-time.
+              \\note [nội dung]        : Ghi chú vào file log phiên (hoặc xem vị trí file log).
               \\tasks                  : Mở Menu nhiệm vụ Auto 10 / 20.
               \\npc [id]               : Xem danh sách NPC hoặc mở menu của NPC trong bản đồ.
               \\choose <số> [input]    : Chọn option trong menu (hoặc gõ thẳng số 0, 1, 2...).
@@ -964,6 +1169,8 @@ public final class HeadlessCli {
             AccountSession s = manager.add(p);
             lastStates.put(p.id(), s.state());
             s.addNoticeListener(msg -> onNewNotice(s, msg));
+            s.addLogListener(msg -> onRecordNotice(s, msg));
+            recorder.registerAccount(s);
             if (pass.length > 0) secrets.put(p.id(), pass);
             selectSessionInternal(s);
 
@@ -1046,6 +1253,9 @@ public final class HeadlessCli {
             lastNotices.remove(id);
             everOnline.remove(id);
             onlineGenerations.remove(id);
+            loginCycleLogged.remove(id);
+            stallTrackers.remove(id);
+            recorder.removeAccount(id);
             if (selected == target) {
                 List<AccountSession> remain = manager.all();
                 selected = remain.isEmpty() ? null : remain.get(0);
@@ -1124,13 +1334,18 @@ public final class HeadlessCli {
             s.updateProfile(updated);
             try { store.save(updated); } catch (Exception ignored) {}
         }
+        boolean markedLogin = loginCycleLogged.add(s.profile().id());
         try {
             everOnline.put(s.profile().id(), false);
             manager.connect(s, pass);
-            out.printf("🚀 Đã bắt đầu kết nối '%s' (%s)... Đang xác thực và tải dữ liệu...%n",
-                s.profile().label(), s.profile().username());
+            if (markedLogin) {
+                out.printf("[%s] Đang đăng nhập%n", s.profile().label());
+                recorder.log(s, "Đang đăng nhập", true);
+            }
         } catch (Exception e) {
+            if (markedLogin) loginCycleLogged.remove(s.profile().id());
             out.printf("Lỗi đăng nhập: %s%n", e.getMessage());
+            recorder.log(s, "❌ Lỗi đăng nhập: " + e.getMessage(), true);
         }
     }
 
@@ -1191,7 +1406,6 @@ public final class HeadlessCli {
                 selected.updateProfile(updated);
                 try { store.save(updated); } catch (Exception ignored) {}
             }
-            out.printf("⏳ Đang vào nhân vật: %s...%n", targetName);
         } catch (Exception e) {
             out.printf("Lỗi chọn nhân vật: %s%n", e.getMessage());
         }

@@ -25,6 +25,7 @@ public final class HeadlessCliTests {
         testSelectAll();
         testCloneAccountAndSettings();
         testPasswordAndAutoCharacterLogin();
+        testSessionLogFileAndCleanTransitions();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -582,6 +583,151 @@ public final class HeadlessCliTests {
             } finally {
                 System.setOut(origOut);
                 manager2.close();
+            }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testSessionLogFileAndCleanTransitions() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-session-log-test");
+        Path logFile = root.resolve("session-log.txt");
+        try {
+            // 1. Ghi log phiên cũ để kiểm tra phiên mới phải xóa dữ liệu cũ & ghi đè
+            Files.writeString(logFile, "OLD_SESSION_STALE_DATA_SHOULD_BE_DELETED\n", StandardCharsets.UTF_8);
+
+            ProfileStore store = new ProfileStore(root);
+            Profile acc1 = new Profile(UUID.randomUUID(), "acc5", "lv20full4", "localhost", 14444, "lv20full4", true, 4, 0);
+            store.save(acc1);
+
+            ByteArrayOutputStream cliOutBytes = new ByteArrayOutputStream();
+            PrintStream cliOut = new PrintStream(cliOutBytes, true, StandardCharsets.UTF_8);
+
+            try (SessionManager manager = new SessionManager(root)) {
+                AccountSession s = manager.add(acc1);
+                HeadlessCli cli = new HeadlessCli(manager, store, root, cliOut, logFile);
+
+                // Xác nhận file log đã được ghi đè sạch ngay khi mở phiên mới
+                String initialContent = Files.readString(logFile, StandardCharsets.UTF_8);
+                check(!initialContent.contains("OLD_SESSION_STALE_DATA_SHOULD_BE_DELETED"),
+                    "Starting a new session overwrites previous session-log.txt");
+                check(initialContent.contains("acc5 (lv20full4)"),
+                    "Session log contains account header for acc5");
+
+                // 2. Bật ghi note bằng \note khi chưa bật \messages
+                var inputMethod = HeadlessCli.class.getDeclaredMethod("handleInput", String.class);
+                inputMethod.setAccessible(true);
+                inputMethod.invoke(cli, "\\note Kiem tra NVHN map 16");
+
+                // 3. Mô phỏng quá trình login nhiều bước + vào nhân vật + reconnect lặp lại 3 lần
+                Class<?> runType = Class.forName("pbe.AccountSession$Run");
+                var runCtor = runType.getDeclaredConstructor(long.class, Profile.class, char[].class);
+                runCtor.setAccessible(true);
+                Object run1 = runCtor.newInstance(1L, acc1, new char[0]);
+                var gameField = runType.getDeclaredField("game");
+                gameField.setAccessible(true);
+                GameState game1 = (GameState) gameField.get(run1);
+                game1.name = "lv20full4";
+                game1.map = "Sông Bang";
+                game1.zone = 0;
+                game1.characterReady = true;
+                game1.mapReady = true;
+
+                setField(s, "run", run1);
+                setField(s, "generation", 1L);
+
+                // Giả lập login cycle qua watchLoop state handler: QUEUED -> CONNECTING -> SYNCING -> ENTERING -> ONLINE (gen 1)
+                var isLoginPhase = HeadlessCli.class.getDeclaredMethod("isLoginPhase", AccountSession.Snapshot.class);
+                isLoginPhase.setAccessible(true);
+                var shouldPrint = HeadlessCli.class.getDeclaredMethod("shouldPrintTransition", AccountSession.Snapshot.class);
+                shouldPrint.setAccessible(true);
+                var printTrans = HeadlessCli.class.getDeclaredMethod("printStateTransition", AccountSession.class, AccountSession.Snapshot.class);
+                printTrans.setAccessible(true);
+                var loginCycleField = HeadlessCli.class.getDeclaredField("loginCycleLogged");
+                loginCycleField.setAccessible(true);
+                @SuppressWarnings("unchecked")
+                Set<UUID> loginCycle = (Set<UUID>) loginCycleField.get(cli);
+                var recorderField = HeadlessCli.class.getDeclaredField("recorder");
+                recorderField.setAccessible(true);
+                SessionLogRecorder recorder = (SessionLogRecorder) recorderField.get(cli);
+
+                // Lần đăng nhập đầu tiên: chỉ được phép phát sinh 1 dòng Đang đăng nhập + 1 dòng Đã vào nhân vật
+                for (AccountSession.State st : List.of(
+                        AccountSession.State.QUEUED,
+                        AccountSession.State.CONNECTING,
+                        AccountSession.State.HANDSHAKING,
+                        AccountSession.State.AUTHENTICATING,
+                        AccountSession.State.SYNCING,
+                        AccountSession.State.ENTERING)) {
+                    var snap = new AccountSession.Snapshot(acc1, 1L, st, "step", game1.view(), 0, 0, 0);
+                    check((boolean) isLoginPhase.invoke(null, snap), st + " is treated as login phase");
+                    check(!(boolean) shouldPrint.invoke(cli, snap), st + " intermediate transition is suppressed");
+                    if (loginCycle.add(acc1.id())) {
+                        cliOut.printf("[%s] Đang đăng nhập%n", acc1.label());
+                        recorder.log(s, "Đang đăng nhập", true);
+                    }
+                }
+                var onlineSnap1 = new AccountSession.Snapshot(acc1, 1L, AccountSession.State.ONLINE, "Đã vào lv20full4", game1.view(), 0, 0, 0);
+                check((boolean) shouldPrint.invoke(cli, onlineSnap1), "First ONLINE is shown");
+                printTrans.invoke(cli, s, onlineSnap1);
+
+                // Đang treo (KHÔNG bật \messages): gửi thông báo NVHN + lặp thông báo + world chat + server alert
+                s.dispatchNotice("[NVHN] Chọn 'Đi làm nhiệm vụ' tại Rikudou (Tiêu diệt 20 con tại Map 16)...");
+                s.dispatchNotice("Né");
+                s.dispatchNotice("Né");
+                s.dispatchNotice("Server: Hành trang không đủ chỗ");
+                // Mô phỏng chat thế giới (-21) qua onServerNotice không nên bị record, hoặc dispatchNotice(msg, false)
+                var dispatchPrivate = AccountSession.class.getDeclaredMethod("dispatchNotice", String.class, boolean.class);
+                dispatchPrivate.setAccessible(true);
+                dispatchPrivate.invoke(s, "RandomPlayer: rao ban acc", false);
+
+                // Mô phỏng reconnect 3 lần (RETRY_WAIT -> QUEUED -> RETRY_WAIT -> QUEUED -> CONNECTING -> ONLINE gen 2)
+                for (int retry = 1; retry <= 3; retry++) {
+                    var retrySnap = new AccountSession.Snapshot(acc1, 1L, AccountSession.State.RETRY_WAIT,
+                        "Server đóng kết nối · thử lại nhanh lần " + retry + "/4 sau 7s", game1.view(), 0, 0, 0);
+                    if (loginCycle.add(acc1.id())) {
+                        cliOut.printf("[%s] Đang đăng nhập%n", acc1.label());
+                        recorder.log(s, "Đang đăng nhập (reconnect: Server đóng kết nối)", true);
+                    }
+                    check(!(boolean) shouldPrint.invoke(cli, retrySnap), "RETRY_WAIT does not spam printStateTransition");
+                    var qSnap = new AccountSession.Snapshot(acc1, 1L + retry, AccountSession.State.QUEUED, "Chờ kết nối", game1.view(), 0, 0, 0);
+                    check(!loginCycle.add(acc1.id()), "Subsequent QUEUED during reconnect stays collapsed");
+                    check(!(boolean) shouldPrint.invoke(cli, qSnap), "Subsequent QUEUED is silent");
+                }
+                var onlineSnap2 = new AccountSession.Snapshot(acc1, 2L, AccountSession.State.ONLINE, "Đã vào lv20full4", game1.view(), 0, 0, 0);
+                check((boolean) shouldPrint.invoke(cli, onlineSnap2), "ONLINE after reconnect is shown");
+                printTrans.invoke(cli, s, onlineSnap2);
+
+                recorder.close();
+
+                String terminalText = cliOutBytes.toString(StandardCharsets.UTF_8);
+                int loginTerminalCount = terminalText.split("\\[acc5\\] Đang đăng nhập", -1).length - 1;
+                int onlineTerminalCount = terminalText.split("\\[acc5\\] Đã vào nhân vật", -1).length - 1;
+                check(loginTerminalCount == 2, "Terminal shows exactly 2 'Đang đăng nhập' lines (1 login + 1 reconnect cycle), got " + loginTerminalCount);
+                check(onlineTerminalCount == 2, "Terminal shows exactly 2 'Đã vào nhân vật' lines (1 login + 1 reconnect), got " + onlineTerminalCount);
+                check(!terminalText.contains("[NVHN] Chọn 'Đi làm nhiệm vụ'"), "Terminal stays clean from background notices when \\messages is OFF");
+
+                String fileText = Files.readString(logFile, StandardCharsets.UTF_8);
+                check(fileText.contains("Kiem tra NVHN map 16"), "Session log records user \\note");
+                check(fileText.contains("TÀI KHOẢN: acc5 (lv20full4)"), "Session log groups logs under account label and username");
+                int fileLoginCount = fileText.split("Đang đăng nhập", -1).length - 1;
+                int fileOnlineCount = fileText.split("Đã vào nhân vật", -1).length - 1;
+                check(fileLoginCount == 2, "Session log collapses login+reconnect into 2 'Đang đăng nhập' lines, got " + fileLoginCount);
+                check(fileOnlineCount == 2, "Session log records 2 'Đã vào nhân vật' lines, got " + fileOnlineCount);
+                check(fileText.contains("[NVHN] Chọn 'Đi làm nhiệm vụ' tại Rikudou"), "Session log records background NVHN notices when \\messages is OFF");
+                check(fileText.contains("Server: Hành trang không đủ chỗ"), "Session log records server notices when \\messages is OFF");
+                check(fileText.contains("Né (x2)"), "Session log collapses consecutive duplicate notices");
+                check(!fileText.contains("RandomPlayer: rao ban acc"), "Session log filters noisy public player chat");
+
+                // 4. Mở phiên mới lần nữa trên cùng file -> dữ liệu phiên cũ phải bị xóa sạch
+                cliOutBytes.reset();
+                HeadlessCli cli2 = new HeadlessCli(manager, store, root, cliOut, logFile);
+                String restartedText = Files.readString(logFile, StandardCharsets.UTF_8);
+                check(!restartedText.contains("Kiem tra NVHN map 16") && !restartedText.contains("[NVHN] Chọn 'Đi làm nhiệm vụ'"),
+                    "Restarting a new session wipes old session logs before recording new ones");
+                var r2Field = HeadlessCli.class.getDeclaredField("recorder");
+                r2Field.setAccessible(true);
+                ((SessionLogRecorder) r2Field.get(cli2)).close();
             }
         } finally {
             deleteRecursive(root);

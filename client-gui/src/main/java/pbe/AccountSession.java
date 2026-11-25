@@ -83,12 +83,21 @@ public final class AccountSession implements AutoCloseable {
     }
     public PacketLog log() { return log; }
     private final CopyOnWriteArrayList<Consumer<String>> noticeListeners = new CopyOnWriteArrayList<>();
+    private final CopyOnWriteArrayList<Consumer<String>> logListeners = new CopyOnWriteArrayList<>();
     public void addNoticeListener(Consumer<String> listener) { if (listener != null) noticeListeners.add(listener); }
     public void removeNoticeListener(Consumer<String> listener) { if (listener != null) noticeListeners.remove(listener); }
-    public void dispatchNotice(String message) {
+    public void addLogListener(Consumer<String> listener) { if (listener != null) logListeners.add(listener); }
+    public void removeLogListener(Consumer<String> listener) { if (listener != null) logListeners.remove(listener); }
+    public void dispatchNotice(String message) { dispatchNotice(message, true); }
+    private void dispatchNotice(String message, boolean recordToLog) {
         if (message == null) return;
         for (Consumer<String> l : noticeListeners) {
             try { l.accept(message); } catch (Throwable ignored) {}
+        }
+        if (recordToLog) {
+            for (Consumer<String> l : logListeners) {
+                try { l.accept(message); } catch (Throwable ignored) {}
+            }
         }
     }
     public synchronized State state() { return state; }
@@ -517,13 +526,13 @@ public final class AccountSession implements AutoCloseable {
         } else if (cmd == -23) {
             int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
             g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice);
+            dispatchNotice(g.notice, false);
             if (c.legacy != null) c.legacy.onServerNotice(g.notice);
         } else if (cmd == -22 || cmd == -21 || cmd == -20 || cmd == -19) {
             String sender = in.readUTF(), message = in.readUTF();
             GameState.end(in);
             g.notice = sender + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice);
+            dispatchNotice(g.notice, cmd == -22);
             if (c.legacy != null) c.legacy.onServerNotice(g.notice);
         } else if (cmd == -16 || cmd == -17) {
             g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;

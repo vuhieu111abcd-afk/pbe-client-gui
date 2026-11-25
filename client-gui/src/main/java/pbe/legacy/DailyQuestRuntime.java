@@ -1177,7 +1177,8 @@ public final class DailyQuestRuntime {
                 var cur = e.liveStats();
                 if (cur == null || cur.mapId() != homeMap) {
                     currentStep = String.format("Quay lại làng lưu tọa độ gốc (%d) để LTD", homeMap);
-                    e.notice(String.format("[NVHN] Đang quay lại làng lưu tọa độ gốc %d để khôi phục tọa độ...", homeMap));
+                    e.notice(String.format("[NVHN] Đang quay lại làng lưu tọa độ gốc %d để khôi phục tọa độ (savedHome=%d, custom=%d, savedFarm=%d)...",
+                            homeMap, savedHomeMap, customHomeVillage, savedFarmMap));
                     if (!travelToMapWithRevive(homeMap)) {
                         e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến làng gốc %d.", homeMap));
                     }
@@ -1194,8 +1195,11 @@ public final class DailyQuestRuntime {
 
             // 2. Quay lại map treo ban đầu (savedFarm)
             if (savedFarmMap > 0 && savedFarmMap != 27 && !CaveRuntime.isCaveMapId(savedFarmMap)) {
+                var preReturn = e.liveStats();
+                int preMap = preReturn != null ? preReturn.mapId() : -1;
                 currentStep = String.format("Quay lại map treo ban đầu: Map %d, Khu %d", savedFarmMap, savedFarmZone);
-                e.notice(String.format("[NVHN] Đang quay lại map treo %d, khu %d...", savedFarmMap, savedFarmZone));
+                e.notice(String.format("[NVHN] Đang quay lại map treo %d, khu %d (cur=%d, resumeMap=%d, cmd='%s')...",
+                        savedFarmMap, savedFarmZone, preMap, e.resumeMapId(), savedFarmCommand));
                 if (!travelToMapWithRevive(savedFarmMap)) {
                     e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến map treo %d.", savedFarmMap));
                 }
