@@ -58,6 +58,9 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile int resumeMapId=-1,resumeZone=-1;
     private volatile boolean resuming;
     private volatile boolean resumeComplete;
+    private volatile boolean periodicCaveChestEnabled;
+    private volatile int periodicCaveChestIntervalMinutes = 60;
+    private volatile long lastPeriodicCaveChestAttemptAt;
     private static final class LogicThreadGroup extends ThreadGroup {
         private volatile Consumer<String> handler;
         @SuppressWarnings("removal")
@@ -430,6 +433,10 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public boolean isResuming(){return resuming;}
     public boolean isResumeComplete(){return resumeComplete;}
+    public boolean periodicCaveChestEnabled(){return periodicCaveChestEnabled;}
+    public int periodicCaveChestIntervalMinutes(){return periodicCaveChestIntervalMinutes;}
+    public long lastPeriodicCaveChestAttemptAt(){return lastPeriodicCaveChestAttemptAt;}
+    public void setPeriodicCaveChestAttemptAt(long timestamp){lastPeriodicCaveChestAttemptAt=timestamp;try{saveExtras();}catch(Exception ignored){}}
     public boolean isDead() {
         if(!ready||closed)return false;
         try {
@@ -593,6 +600,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(cave!=null){
             if(cave.shouldResumeOnReconnect()&&!cave.isRunning()){cave.resumeAfterReconnect();}
             else{cave.checkSchedule();}
+            cave.checkPeriodicChestOpening();
         }
         if(dailyQuest!=null&&(cave==null||(!cave.isRunning()&&!cave.shouldResumeOnReconnect()))){
             if(dailyQuest.shouldResumeOnReconnect()&&!dailyQuest.isRunning()){dailyQuest.resumeAfterReconnect();}
@@ -646,12 +654,27 @@ public final class LegacyEngine implements AutoCloseable {
         String[] labels={"HP dưới (%)","MP dưới (%)","Cấp thức ăn","Cấp HP/MP nhặt","Cấp đá nhặt","Cấp luyện đá","Cấp trang bị nhặt"};
         TextField[] inputs=new TextField[numeric.length];
         for(int i=0;i<inputs.length;i++){inputs[i]=new TextField(labels[i],String.valueOf(field(null,"aL",numeric[i],int.class)),5,2);form.append(inputs[i]);}
+        ChoiceGroup caveChestFlag=new ChoiceGroup("Mở rương hang động định kỳ",2);
+        int chestIdx=caveChestFlag.append("Dùng rương hang động (mở khi > 5 ô trống)",null);
+        caveChestFlag.setSelectedIndex(chestIdx,periodicCaveChestEnabled);
+        form.append(caveChestFlag);
+        TextField caveChestInterval=new TextField("Chu kỳ mở rương hang động (phút)",String.valueOf(periodicCaveChestIntervalMinutes),5,2);
+        form.append(caveChestInterval);
         form.append("Reconnect được điều khiển tại Cài đặt hồ sơ của tài khoản. Các tùy chọn còn lại chạy bằng logic client gốc.");
         Command save=new Command("Lưu",4,0),cancel=new Command("Quay lại",2,0);form.addCommand(save);form.addCommand(cancel);
         form.setCommandListener((cmd,d)->{try{
             if(cmd==save){int[] values=new int[inputs.length];for(int i=0;i<values.length;i++){values[i]=Integer.parseInt(inputs[i].value);if(values[i]<0||values[i]>10000||(i<2&&values[i]>100))throw new IllegalArgumentException("Giá trị ngoài giới hạn: "+labels[i]);}
+                String rawInterval=caveChestInterval.value==null?"":caveChestInterval.value.trim();
+                int intervalMinutes=rawInterval.isEmpty()?60:Integer.parseInt(rawInterval);
+                if(intervalMinutes<1||intervalMinutes>1440)throw new IllegalArgumentException("Giá trị ngoài giới hạn: Chu kỳ mở rương hang động (1-1440 phút)");
                 for(int i=0;i<AUTO_FIELDS.length;i++)if(i!=14)set(null,"aL",AUTO_FIELDS[i],boolean.class,flags.isSelected(i>14?i-1:i));
-                for(int i=0;i<values.length;i++)set(null,"aL",numeric[i],int.class,values[i]);call(null,"x","b",void.class,new Class<?>[0]);notice("Đã lưu cài đặt Tự động");}
+                for(int i=0;i<values.length;i++)set(null,"aL",numeric[i],int.class,values[i]);call(null,"x","b",void.class,new Class<?>[0]);
+                boolean enablePeriodicChest=caveChestFlag.isSelected(0);
+                if(enablePeriodicChest&&!periodicCaveChestEnabled)lastPeriodicCaveChestAttemptAt=0L;
+                periodicCaveChestEnabled=enablePeriodicChest;
+                periodicCaveChestIntervalMinutes=intervalMinutes;
+                saveExtras();
+                notice("Đã lưu cài đặt Tự động");}
             rootMenuNow();
         }catch(Exception e){throw new IllegalArgumentException(e.getMessage(),e);}});display(form);
     }
@@ -1223,6 +1246,9 @@ public final class LegacyEngine implements AutoCloseable {
         p.setProperty("A.bool.b",String.valueOf(field(null,"A","b",boolean.class)));
         for(String key:List.of("a","b","e","f","g"))p.setProperty("ac."+key,String.valueOf(field(null,"ac",key,boolean.class)));
         p.setProperty("autoPkAmLevel",String.valueOf(autoPkAmLevel));
+        p.setProperty("periodicCaveChestEnabled",String.valueOf(periodicCaveChestEnabled));
+        p.setProperty("periodicCaveChestIntervalMinutes",String.valueOf(periodicCaveChestIntervalMinutes));
+        p.setProperty("lastPeriodicCaveChestAttemptAt",String.valueOf(lastPeriodicCaveChestAttemptAt));
         ByteArrayOutputStream out=new ByteArrayOutputStream();p.store(out,"Headless menu settings");record("GuiExtras",out.toByteArray());
     }
     private void loadExtras()throws Exception {
@@ -1231,6 +1257,9 @@ public final class LegacyEngine implements AutoCloseable {
         if(p.containsKey("A.bool.b"))set(null,"A","b",boolean.class,Boolean.parseBoolean(p.getProperty("A.bool.b")));
         for(String key:List.of("a","b","e","f","g"))if(p.containsKey("ac."+key))set(null,"ac",key,boolean.class,Boolean.parseBoolean(p.getProperty("ac."+key)));
         if(p.containsKey("autoPkAmLevel"))autoPkAmLevel=Integer.parseInt(p.getProperty("autoPkAmLevel"));
+        if(p.containsKey("periodicCaveChestEnabled"))periodicCaveChestEnabled=Boolean.parseBoolean(p.getProperty("periodicCaveChestEnabled"));
+        if(p.containsKey("periodicCaveChestIntervalMinutes"))periodicCaveChestIntervalMinutes=Math.max(1,Math.min(1440,Integer.parseInt(p.getProperty("periodicCaveChestIntervalMinutes"))));
+        if(p.containsKey("lastPeriodicCaveChestAttemptAt"))lastPeriodicCaveChestAttemptAt=Long.parseLong(p.getProperty("lastPeriodicCaveChestAttemptAt"));
     }
     public void flush() {
         try { saveExtras(); } catch(Exception ignored) {}

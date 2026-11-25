@@ -58,6 +58,9 @@ public final class CaveRuntime {
     private volatile Thread executionThread;
     private volatile long runStartTime = 0;
     private volatile int startMessageIndex = 0;
+    private final java.util.concurrent.atomic.AtomicBoolean openingChests = new java.util.concurrent.atomic.AtomicBoolean();
+    private volatile long lastPeriodicChestCheckAt = 0L;
+    private volatile Thread periodicChestThread;
 
     // State preserved during cave sequence
     private volatile int savedFarmMap = -1;
@@ -198,6 +201,11 @@ public final class CaveRuntime {
     }
 
     public synchronized void stop() {
+        Thread pt = periodicChestThread;
+        if (pt != null) {
+            pt.interrupt();
+            periodicChestThread = null;
+        }
         if (!running) return;
         running = false;
         if (executionThread != null) {
@@ -1374,11 +1382,59 @@ public final class CaveRuntime {
     }
 
     /**
+     * Kiểm tra định kỳ (theo Menu 15 "Tự động -> Dùng rương hang động", mặc định 60 phút):
+     * Nếu trong túi có rương hang động và đủ điều kiện rương còn > 5 ô trống thì tự động mở
+     * cho đến khi <= 5 ô trống rồi dừng, chờ chu kỳ tiếp theo mới mở tiếp.
+     */
+    public void checkPeriodicChestOpening() {
+        if (!e.periodicCaveChestEnabled() || e.isClosed() || !e.ready() || !e.isOnline()) return;
+        if (openingChests.get() || running || isWaitingChestReward) return;
+        long now = System.currentTimeMillis();
+        if (now - lastPeriodicChestCheckAt < 1000L) return;
+        lastPeriodicChestCheckAt = now;
+
+        long intervalMs = Math.max(1, e.periodicCaveChestIntervalMinutes()) * 60_000L;
+        long lastAttempt = e.lastPeriodicCaveChestAttemptAt();
+        if (lastAttempt > 0 && now - lastAttempt < intervalMs) return;
+
+        if (e.isDead()) return;
+        if (e.dailyQuest() != null && e.dailyQuest().isRunning()) return;
+        if (e.gear() != null && (e.gear().isBusyWithVillage() || e.gear().isPausingAuto())) return;
+        if (e.trade() != null && (e.trade().isTrading() || e.trade().isPausingAuto())) return;
+        var curScreen = e.screen();
+        if (curScreen != null && (curScreen.form() != null || curScreen.inputOwner() != null)) return;
+
+        int chests = countCaveChestsInBag();
+        if (chests <= 0) return;
+
+        Thread existing = periodicChestThread;
+        if (existing != null && existing.isAlive()) return;
+
+        e.setPeriodicCaveChestAttemptAt(now);
+        Thread t = new Thread(() -> {
+            try {
+                autoUseCaveChests();
+            } finally {
+                if (periodicChestThread == Thread.currentThread()) {
+                    periodicChestThread = null;
+                }
+            }
+        }, "pbe-periodic-cave-chest-" + now);
+        t.setDaemon(true);
+        t.setContextClassLoader(e.loader());
+        periodicChestThread = t;
+        t.start();
+    }
+
+    /**
      * Tự động sử dụng Rương hang động (Rương may mắn 272, Rương tinh xảo 282, Rương ma quái 647...)
      * Điều kiện: Chỉ sử dụng khi hành trang còn > 5 ô trống (freeSlots > 5).
      * Khi số ô trống <= 5, dừng lại ngay lập tức để tránh đầy túi.
      */
     public int autoUseCaveChests() {
+        if (!openingChests.compareAndSet(false, true)) {
+            return 0;
+        }
         int openedCount = 0;
         try {
             int initialChests = countCaveChestsInBag();
@@ -1392,8 +1448,12 @@ public final class CaveRuntime {
             int initFree = initBagCap - initBagUsed;
 
             if (initFree <= 5) {
-                e.notice(String.format("[HANG ĐỘNG] Hành trang chỉ còn %d ô trống (<= 5 ô trống, đã dùng %d/%d ô) -> Không mở %d rương để tránh đầy túi.",
-                        initFree, initBagUsed, initBagCap, initialChests));
+                e.setPeriodicCaveChestAttemptAt(System.currentTimeMillis());
+                String cooldownNote = e.periodicCaveChestEnabled()
+                        ? String.format(" Chờ %d phút sau sẽ kiểm tra mở tiếp.", e.periodicCaveChestIntervalMinutes())
+                        : "";
+                e.notice(String.format("[HANG ĐỘNG] Hành trang chỉ còn %d ô trống (<= 5 ô trống, đã dùng %d/%d ô) -> Không mở %d rương để tránh đầy túi.%s",
+                        initFree, initBagUsed, initBagCap, initialChests, cooldownNote));
                 return 0;
             }
 
@@ -1482,15 +1542,24 @@ public final class CaveRuntime {
             }
 
             int remainingChests = countCaveChestsInBag();
+            if (remainingChests > 0) {
+                e.setPeriodicCaveChestAttemptAt(System.currentTimeMillis());
+            }
             if (openedCount > 0) {
                 if (remainingChests == 0) {
                     e.notice(String.format("🎉 [HANG ĐỘNG] Đã mở thành công toàn bộ rương hang động (đã mở %d rương)!", openedCount));
                 } else {
-                    e.notice(String.format("🎁 [HANG ĐỘNG] Đã mở %d rương hang động. Còn lại: %d rương (hành trang còn <= 5 ô trống).", openedCount, remainingChests));
+                    String cooldownNote = e.periodicCaveChestEnabled()
+                            ? String.format(" Chờ %d phút sau mở tiếp.", e.periodicCaveChestIntervalMinutes())
+                            : "";
+                    e.notice(String.format("🎁 [HANG ĐỘNG] Đã mở %d rương hang động. Còn lại: %d rương (hành trang còn <= 5 ô trống).%s",
+                            openedCount, remainingChests, cooldownNote));
                 }
             }
         } catch (Throwable t) {
             e.notice("[HANG ĐỘNG] Lỗi trong quá trình tự động mở rương: " + t.getMessage());
+        } finally {
+            openingChests.set(false);
         }
         return openedCount;
     }

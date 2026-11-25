@@ -26,6 +26,7 @@ public final class CaveTests {
             testKanataClaimRewardFlow(tempDir);
             testKanataClaimRejectionAndBotLogFilter(tempDir);
             testAutoUseCaveChestsWithFreeSlotsCondition(tempDir);
+            testPeriodicCaveChestFromAutoMenu(tempDir.resolve("periodic-chest"));
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
         } finally {
@@ -499,6 +500,98 @@ public final class CaveTests {
             e.command("moruong").get(5, TimeUnit.SECONDS);
             Thread.sleep(400);
             check(cave.autoOpenChest(), "autoOpenChest setting is true by default");
+        }
+    }
+
+    private static void testPeriodicCaveChestFromAutoMenu(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            check(!e.periodicCaveChestEnabled(), "Periodic cave chest is OFF by default");
+            check(e.periodicCaveChestIntervalMinutes() == 60, "Default periodic chest interval is 60 minutes");
+
+            // Mở Menu 15 "Tự động" và bật "Dùng rương hang động"
+            e.rootMenu().get(5, TimeUnit.SECONDS);
+            int autoIdx = -1;
+            for (int i = 0; i < e.screen().options().size(); i++) {
+                if (e.screen().options().get(i).label().startsWith("Tự động")) {
+                    autoIdx = i;
+                    break;
+                }
+            }
+            check(autoIdx >= 0, "Root menu contains 'Tự động'");
+            e.choose(e.screen().revision(), autoIdx, "").get(5, TimeUnit.SECONDS);
+
+            Form autoForm = (Form) e.screen().form();
+            check(autoForm != null && "Tự động — cài đặt nhân vật".equals(autoForm.title), "Auto form opened from Menu");
+            check(((ChoiceGroup) autoForm.items.get(0)).values.size() == 28, "Original 28 choices preserved");
+            ChoiceGroup chestGroup = (ChoiceGroup) autoForm.items.get(8);
+            TextField chestIntervalField = (TextField) autoForm.items.get(9);
+            check(chestGroup.values.get(0).contains("Dùng rương hang động"), "Menu 15 contains cave chest toggle");
+            check("60".equals(chestIntervalField.value), "Menu 15 periodic interval defaults to 60 minutes");
+
+            Command saveCmd = autoForm.commands.stream().filter(c -> "Lưu".equals(c.label)).findFirst().orElseThrow();
+            e.formAction(e.screen().revision(), autoForm, saveCmd, () -> {
+                chestGroup.setSelectedIndex(0, true);
+                chestIntervalField.setString("60");
+            }).get(5, TimeUnit.SECONDS);
+            e.awaitIdle();
+
+            check(e.periodicCaveChestEnabled(), "Saving Menu 15 enables periodic cave chest");
+            check(e.periodicCaveChestIntervalMinutes() == 60, "Saving Menu 15 stores 60-minute interval");
+        }
+
+        // Reload engine -> cài đặt trong GuiExtras phải giữ nguyên
+        packets.clear();
+        notices.clear();
+        try (LegacyEngine e = new LegacyEngine(root, packets::add, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            check(e.periodicCaveChestEnabled(), "Periodic cave chest setting survives reconnect");
+            check(e.periodicCaveChestIntervalMinutes() == 60, "Periodic cave chest 60-minute interval survives reconnect");
+
+            var tickingField = LegacyEngine.class.getDeclaredField("ticking");
+            tickingField.setAccessible(true);
+            tickingField.set(e, true);
+
+            CaveRuntime cave = e.cave();
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            Object[] bag = (Object[]) java.lang.reflect.Array.newInstance(e.type("aS"), 30);
+            for (int i = 0; i < 25; i++) {
+                int itemId = (i == 0) ? 272 : 12; // 25 ô đã dùng -> còn 5 ô trống (<= 5)
+                String itemName = (i == 0) ? "Rương may mắn" : "Yên";
+                bag[i] = createTestItem(e, itemId, itemName, i, 1);
+            }
+            e.set(me, "aL", "a", bag.getClass(), bag);
+
+            // Đang <= 5 ô trống: gọi kiểm tra định kỳ -> dừng không mở, chờ 60 phút
+            cave.checkPeriodicChestOpening();
+            long deadline = System.currentTimeMillis() + 2000;
+            while (notices.stream().noneMatch(n -> n.contains("Chờ 60 phút sau")) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(30);
+            }
+            check(packets.stream().noneMatch(p -> p.command() == 11), "No chest opened while <= 5 free slots");
+            check(notices.stream().anyMatch(n -> n.contains("Chờ 60 phút sau")), "Cooldown wait notice logged when <= 5 free slots");
+            check(e.lastPeriodicCaveChestAttemptAt() > 0, "Attempt timestamp recorded to enforce 60-minute wait");
+
+            // Giải phóng 1 ô (6 ô trống) NHƯNG chưa đủ 60 phút -> chưa mở ngay
+            bag[24] = null;
+            e.set(me, "aL", "a", bag.getClass(), bag);
+            Thread.sleep(1050);
+            cave.checkPeriodicChestOpening();
+            Thread.sleep(250);
+            check(packets.stream().noneMatch(p -> p.command() == 11), "Does not re-open before 60 minutes elapse");
+
+            // Giả lập đã trôi qua 60 phút -> tự động mở rương tiếp
+            e.setPeriodicCaveChestAttemptAt(System.currentTimeMillis() - TimeUnit.MINUTES.toMillis(60) - 1000L);
+            Thread.sleep(1050);
+            cave.checkPeriodicChestOpening();
+            long openDeadline = System.currentTimeMillis() + 3000;
+            while (packets.stream().noneMatch(p -> p.command() == 11) && System.currentTimeMillis() < openDeadline) {
+                Thread.sleep(30);
+            }
+            check(packets.stream().anyMatch(p -> p.command() == 11), "Opens chest automatically once 60 minutes elapse and > 5 free slots");
         }
     }
 }
