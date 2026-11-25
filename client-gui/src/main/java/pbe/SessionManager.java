@@ -14,9 +14,11 @@ public final class SessionManager implements AutoCloseable {
     private long nextLoginAt;
     private final java.nio.file.Path dataRoot;
     private final boolean debug;
+    private final List<AutoCloseable> resources = new ArrayList<>();
     public SessionManager() { this(null); }
     public SessionManager(java.nio.file.Path root) { this(root, false); }
     public SessionManager(java.nio.file.Path root, boolean debug) { dataRoot=root; this.debug=debug; }
+    public synchronized void registerResource(AutoCloseable resource) { if (resource != null) resources.add(resource); }
     public boolean debug() { return debug; }
     public java.nio.file.Path dataRoot() { return dataRoot; }
     public synchronized AccountSession add(Profile p) {
@@ -58,5 +60,9 @@ public final class SessionManager implements AutoCloseable {
     }
     @Override public synchronized void close() {
         sessions.values().forEach(AccountSession::close); scheduler.shutdownNow();
+        for (AutoCloseable r : resources) {
+            try { r.close(); } catch (Throwable ignored) {}
+        }
+        resources.clear();
     }
 }

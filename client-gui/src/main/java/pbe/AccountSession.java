@@ -205,11 +205,14 @@ public final class AccountSession implements AutoCloseable {
             });
             while (!c.stopped) {
                 Protocol.Packet packet = Protocol.read(input, c.cipher);
+                List<PendingNotice> pendingNotices = new ArrayList<>(1);
+                LegacyEngine legacyRef;
                 synchronized (this) {
                     if (!current(c)) return;
                     received++; lastReceived = System.currentTimeMillis();
                     log.packet(c.generation, "←", packet);
-                    try { if(c.legacy!=null)c.legacy.receive(packet); receive(c, packet); }
+                    legacyRef = c.legacy;
+                    try { if(c.legacy!=null)c.legacy.receive(packet); receive(c, packet, pendingNotices); }
                     catch (IOException | RuntimeException e) {
                         String reason = "Không tương thích payload " + packet.command() + "/" + packet.sub()
                             + " (" + e.getClass().getSimpleName() + ")";
@@ -220,6 +223,12 @@ public final class AccountSession implements AutoCloseable {
                             if (packet.command() >= 7 && packet.command() <= 22) c.game.inventoryReady = false;
                             log.event(c.generation, reason + " · bỏ qua frame này, không suy đoán dữ liệu");
                         }
+                    }
+                }
+                for (PendingNotice n : pendingNotices) {
+                    dispatchNotice(n.message(), n.recordToLog());
+                    if (legacyRef != null && !legacyRef.isClosed()) {
+                        legacyRef.onServerNotice(n.message());
                     }
                 }
             }
@@ -441,7 +450,9 @@ public final class AccountSession implements AutoCloseable {
         return run == null ? Double.NaN : run.game.experiencePercent(total);
     }
 
-    private void receive(Run c, Protocol.Packet packet) throws IOException {
+    private record PendingNotice(String message, boolean recordToLog) {}
+
+    private void receive(Run c, Protocol.Packet packet, List<PendingNotice> pendingNotices) throws IOException {
         DataInputStream in = packet.reader();
         int cmd = packet.command(), sub = Protocol.grouped(cmd) ? in.readByte() : 256;
         GameState g = c.game;
@@ -519,21 +530,18 @@ public final class AccountSession implements AutoCloseable {
             if (cmd == -25 && in.available() > 0) message += ": " + in.readUTF();
             g.notice = message;
             log.event(c.generation, "Server: " + message);
-            dispatchNotice("Server: " + message);
-            if (c.legacy != null) c.legacy.onServerNotice("Server: " + message);
+            pendingNotices.add(new PendingNotice("Server: " + message, true));
             if (state == State.AUTHENTICATING && cmd == -26) fail(c, message, false);
             else if (cmd == -26) c.itemPending = false;
         } else if (cmd == -23) {
             int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
             g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice, false);
-            if (c.legacy != null) c.legacy.onServerNotice(g.notice);
+            pendingNotices.add(new PendingNotice(g.notice, false));
         } else if (cmd == -22 || cmd == -21 || cmd == -20 || cmd == -19) {
             String sender = in.readUTF(), message = in.readUTF();
             GameState.end(in);
             g.notice = sender + ": " + message; log.event(c.generation, g.notice);
-            dispatchNotice(g.notice, cmd == -22);
-            if (c.legacy != null) c.legacy.onServerNotice(g.notice);
+            pendingNotices.add(new PendingNotice(g.notice, cmd == -22));
         } else if (cmd == -16 || cmd == -17) {
             g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;
             setState(State.ENTERING, "Đang chuyển bản đồ");

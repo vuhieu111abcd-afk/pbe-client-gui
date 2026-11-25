@@ -76,14 +76,50 @@ public final class SessionLogRecorder implements AutoCloseable {
         }
     }
 
+    private static final class AccountRenderEntry {
+        final AccountSession session;
+        final String fallbackLabel;
+        final String fallbackUsername;
+        final List<String> lines;
+        final int droppedCount;
+
+        AccountRenderEntry(AccountEntry entry) {
+            this.session = entry.session;
+            this.fallbackLabel = entry.label;
+            this.fallbackUsername = entry.username;
+            this.droppedCount = entry.droppedCount;
+            List<String> copy = new ArrayList<>(entry.head.size() + entry.tail.size());
+            for (LogLine l : entry.head) copy.add(l.format());
+            for (LogLine l : entry.tail) copy.add(l.format());
+            this.lines = List.copyOf(copy);
+        }
+    }
+
+    private static final class RenderSnapshot {
+        final List<String> notes;
+        final List<String> diagnosticLines;
+        final List<AccountRenderEntry> accounts;
+
+        RenderSnapshot(List<String> notes, List<String> diagnosticLines, List<AccountRenderEntry> accounts) {
+            this.notes = notes;
+            this.diagnosticLines = diagnosticLines;
+            this.accounts = accounts;
+        }
+    }
+
     private final Path logFile;
     private final String startedAt;
     private final List<String> sessionNotes = new ArrayList<>();
     private final Deque<LogLine> diagnostics = new ArrayDeque<>();
     private LogLine lastDiagnostic = null;
     private final Map<UUID, AccountEntry> accounts = new LinkedHashMap<>();
+    // Guards only in-memory buffers/flags; never invoke external sessions, engines, or file I/O while holding lock.
     private final Object lock = new Object();
+    // Serializes snapshot rendering and atomic file writes outside `lock`.
+    private final Object ioLock = new Object();
+    private final Thread flusher;
     private boolean dirty = true;
+    private boolean flushRequested = false;
     private long lastFlushAt = 0L;
     private boolean closed = false;
 
@@ -98,6 +134,14 @@ public final class SessionLogRecorder implements AutoCloseable {
             }
         }
         flushNow();
+        if (logFile != null) {
+            Thread t = new Thread(this::flushLoop, "pbe-session-log-flusher");
+            t.setDaemon(true);
+            t.start();
+            this.flusher = t;
+        } else {
+            this.flusher = null;
+        }
     }
 
     public Path logFile() {
@@ -113,27 +157,31 @@ public final class SessionLogRecorder implements AutoCloseable {
     public void registerAccount(AccountSession session) {
         if (session == null) return;
         synchronized (lock) {
+            if (closed) return;
             Profile p = session.profile();
             AccountEntry existing = accounts.get(p.id());
             if (existing == null) {
                 accounts.put(p.id(), new AccountEntry(session));
                 dirty = true;
+                flushRequested = true;
             } else {
                 existing.label = p.label();
                 existing.username = p.username();
             }
+            lock.notifyAll();
         }
-        flushIfDirty(true);
     }
 
     public void removeAccount(UUID id) {
         if (id == null) return;
         synchronized (lock) {
+            if (closed) return;
             if (accounts.remove(id) != null) {
                 dirty = true;
+                flushRequested = true;
+                lock.notifyAll();
             }
         }
-        flushIfDirty(true);
     }
 
     public void addNote(String note, Collection<AccountSession> targets) {
@@ -141,6 +189,7 @@ public final class SessionLogRecorder implements AutoCloseable {
         if (clean.isEmpty()) return;
         String now = TIME_FMT.format(ZonedDateTime.now(VN_ZONE));
         synchronized (lock) {
+            if (closed) return;
             sessionNotes.add("[" + now + "] " + clean);
             if (targets != null) {
                 for (AccountSession s : targets) {
@@ -150,6 +199,8 @@ public final class SessionLogRecorder implements AutoCloseable {
                 }
             }
             dirty = true;
+            flushRequested = true;
+            lock.notifyAll();
         }
         flushNow();
     }
@@ -167,8 +218,9 @@ public final class SessionLogRecorder implements AutoCloseable {
             entry.username = p.username();
             entry.append(now, clean);
             dirty = true;
+            if (immediate) flushRequested = true;
+            lock.notifyAll();
         }
-        flushIfDirty(immediate);
     }
 
     public void logSystemDiagnostic(String line) {
@@ -188,32 +240,79 @@ public final class SessionLogRecorder implements AutoCloseable {
                 }
             }
             dirty = true;
+            lock.notifyAll();
         }
-        flushIfDirty(false);
     }
 
     public void flushIfDirty() {
-        flushIfDirty(false);
-    }
-
-    private void flushIfDirty(boolean immediate) {
         if (logFile == null) return;
         long now = System.currentTimeMillis();
         synchronized (lock) {
-            if (!dirty) return;
-            if (!immediate && now - lastFlushAt < FLUSH_INTERVAL_MS) return;
+            if (closed || !dirty) return;
+            if (!flushRequested && now - lastFlushAt >= FLUSH_INTERVAL_MS) {
+                flushRequested = true;
+                lock.notifyAll();
+            }
         }
-        flushNow();
+    }
+
+    private void flushLoop() {
+        while (true) {
+            synchronized (lock) {
+                while (!closed) {
+                    long now = System.currentTimeMillis();
+                    if (flushRequested || (dirty && now - lastFlushAt >= FLUSH_INTERVAL_MS)) {
+                        break;
+                    }
+                    long waitMs = dirty ? Math.max(50L, FLUSH_INTERVAL_MS - (now - lastFlushAt)) : 5000L;
+                    try {
+                        lock.wait(waitMs);
+                    } catch (InterruptedException e) {
+                        if (closed) return;
+                    }
+                }
+                if (closed) return;
+            }
+            try {
+                flushNow();
+            } catch (Throwable ignored) {}
+        }
     }
 
     public void flushNow() {
+        flushInternal(false);
+    }
+
+    private void flushInternal(boolean allowWhenClosed) {
         if (logFile == null) return;
-        String content;
-        synchronized (lock) {
-            content = renderLocked();
-            dirty = false;
-            lastFlushAt = System.currentTimeMillis();
+        synchronized (ioLock) {
+            RenderSnapshot snapshot;
+            synchronized (lock) {
+                if (closed && !allowWhenClosed) return;
+                snapshot = captureSnapshotLocked();
+                dirty = false;
+                flushRequested = false;
+                lastFlushAt = System.currentTimeMillis();
+            }
+            String content = render(snapshot);
+            writeAtomically(content);
         }
+    }
+
+    private RenderSnapshot captureSnapshotLocked() {
+        List<String> notesCopy = List.copyOf(sessionNotes);
+        List<String> diagCopy = new ArrayList<>(diagnostics.size());
+        for (LogLine line : diagnostics) {
+            diagCopy.add(line.format());
+        }
+        List<AccountRenderEntry> accountCopies = new ArrayList<>(accounts.size());
+        for (AccountEntry entry : accounts.values()) {
+            accountCopies.add(new AccountRenderEntry(entry));
+        }
+        return new RenderSnapshot(notesCopy, List.copyOf(diagCopy), List.copyOf(accountCopies));
+    }
+
+    private void writeAtomically(String content) {
         try {
             Path parent = logFile.toAbsolutePath().getParent();
             if (parent != null) Files.createDirectories(parent);
@@ -233,66 +332,72 @@ public final class SessionLogRecorder implements AutoCloseable {
         }
     }
 
-    private String renderLocked() {
+    private String render(RenderSnapshot snapshot) {
         StringBuilder sb = new StringBuilder(4096);
         String updatedAt = DT_FMT.format(Instant.now().atZone(VN_ZONE));
         sb.append("================================================================================\n");
         sb.append("PBE HEADLESS SESSION LOG\n");
         sb.append("Bắt đầu phiên : ").append(startedAt).append(" (Asia/Bangkok)\n");
         sb.append("Cập nhật cuối : ").append(updatedAt).append('\n');
-        sb.append("Số tài khoản  : ").append(accounts.size()).append('\n');
-        if (sessionNotes.isEmpty()) {
+        sb.append("Số tài khoản  : ").append(snapshot.accounts.size()).append('\n');
+        if (snapshot.notes.isEmpty()) {
             sb.append("Ghi chú phiên : (Chưa có — dùng '\\note <nội dung>' khi cần)\n");
         } else {
             sb.append("Ghi chú phiên :\n");
-            for (String note : sessionNotes) {
+            for (String note : snapshot.notes) {
                 sb.append("  - ").append(note).append('\n');
             }
         }
         sb.append("================================================================================\n");
 
-        if (!diagnostics.isEmpty()) {
+        if (!snapshot.diagnosticLines.isEmpty()) {
             sb.append("\n=== [CHẨN ĐOÁN LEGACY / HỆ THỐNG] ===\n");
-            for (LogLine line : diagnostics) {
-                sb.append(line.format()).append('\n');
+            for (String line : snapshot.diagnosticLines) {
+                sb.append(line).append('\n');
             }
         }
 
-        if (accounts.isEmpty()) {
+        if (snapshot.accounts.isEmpty()) {
             sb.append("\n(Chưa có tài khoản nào trong phiên này.)\n");
             return sb.toString();
         }
 
-        for (AccountEntry entry : accounts.values()) {
+        for (AccountRenderEntry entry : snapshot.accounts) {
             sb.append('\n').append(formatAccountHeader(entry)).append('\n');
-            if (entry.head.isEmpty() && entry.tail.isEmpty()) {
+            if (entry.lines.isEmpty()) {
                 sb.append("(Chưa phát sinh log)\n");
                 continue;
             }
-            for (LogLine line : entry.head) {
-                sb.append(line.format()).append('\n');
+            int limitHead = Math.min(MAX_HEAD_LINES, entry.lines.size());
+            for (int i = 0; i < limitHead; i++) {
+                sb.append(entry.lines.get(i)).append('\n');
             }
             if (entry.droppedCount > 0) {
                 sb.append("... (đã cắt bớt ").append(entry.droppedCount).append(" dòng giữa phiên) ...\n");
             }
-            for (LogLine line : entry.tail) {
-                sb.append(line.format()).append('\n');
+            for (int i = limitHead; i < entry.lines.size(); i++) {
+                sb.append(entry.lines.get(i)).append('\n');
             }
         }
         return sb.toString();
     }
 
-    private static String formatAccountHeader(AccountEntry entry) {
-        AccountSession.Snapshot snap = entry.session.snapshot();
-        Profile p = snap.profile();
-        String label = p != null ? p.label() : entry.label;
-        String username = p != null ? p.username() : entry.username;
-        String state = snap.state().name();
+    private static String formatAccountHeader(AccountRenderEntry entry) {
+        String label = entry.fallbackLabel;
+        String username = entry.fallbackUsername;
+        String state = "UNKNOWN";
         String charName = "—";
         String mapText = "—";
         String autoText = "—";
 
         try {
+            AccountSession.Snapshot snap = entry.session.snapshot();
+            Profile p = snap.profile();
+            if (p != null) {
+                label = p.label();
+                username = p.username();
+            }
+            state = snap.state().name();
             var engine = entry.session.legacy();
             var live = (engine != null && engine.ready()) ? engine.liveStats() : null;
             if (live != null && !live.name().isEmpty()) {
@@ -323,9 +428,20 @@ public final class SessionLogRecorder implements AutoCloseable {
     @Override
     public void close() {
         synchronized (lock) {
+            if (closed) return;
             closed = true;
             dirty = true;
+            flushRequested = true;
+            lock.notifyAll();
         }
-        flushNow();
+        if (flusher != null) {
+            flusher.interrupt();
+            try {
+                flusher.join(1500);
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+            }
+        }
+        flushInternal(true);
     }
 }

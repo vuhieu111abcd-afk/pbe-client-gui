@@ -139,6 +139,7 @@ public final class HeadlessCli {
         this.reader = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8));
         this.out = out;
         this.recorder = new SessionLogRecorder(logFile, manager.all());
+        this.manager.registerResource(this.recorder);
         resolveMyPublicIpAsync();
         for (AccountSession s : manager.all()) {
             lastStates.put(s.profile().id(), s.state());

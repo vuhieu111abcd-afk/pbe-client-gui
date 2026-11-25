@@ -26,6 +26,7 @@ public final class HeadlessCliTests {
         testCloneAccountAndSettings();
         testPasswordAndAutoCharacterLogin();
         testSessionLogFileAndCleanTransitions();
+        testConcurrentReceiveAndFlushNeverDeadlocks();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -728,6 +729,84 @@ public final class HeadlessCliTests {
                 var r2Field = HeadlessCli.class.getDeclaredField("recorder");
                 r2Field.setAccessible(true);
                 ((SessionLogRecorder) r2Field.get(cli2)).close();
+            }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testConcurrentReceiveAndFlushNeverDeadlocks() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-deadlock-test-");
+        Path logFile = root.resolve("session-log.txt");
+        try {
+            ProfileStore store = new ProfileStore(root);
+            List<Profile> profiles = List.of(
+                new Profile(UUID.randomUUID(), "acc6", "user6", "localhost", 14444, "char6", true, 4, 0),
+                new Profile(UUID.randomUUID(), "acc5", "user5", "localhost", 14444, "char5", true, 4, 0,
+                    SocksProxy.parse("127.0.0.1:1080"), "pass"),
+                new Profile(UUID.randomUUID(), "acc1", "user1", "localhost", 14444, "char1", true, 4, 0)
+            );
+            for (Profile p : profiles) store.save(p);
+
+            PrintStream silentOut = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
+            try (SessionManager manager = new SessionManager(root)) {
+                List<AccountSession> sessions = new ArrayList<>();
+                for (Profile p : profiles) sessions.add(manager.add(p));
+                HeadlessCli cli = new HeadlessCli(manager, store, root, silentOut, logFile);
+
+                var recorderField = HeadlessCli.class.getDeclaredField("recorder");
+                recorderField.setAccessible(true);
+                SessionLogRecorder recorder = (SessionLogRecorder) recorderField.get(cli);
+
+                var inputMethod = HeadlessCli.class.getDeclaredMethod("handleInput", String.class);
+                inputMethod.setAccessible(true);
+
+                ExecutorService pool = Executors.newFixedThreadPool(4);
+                CountDownLatch start = new CountDownLatch(1);
+                List<Future<?>> futures = new ArrayList<>();
+
+                // Thread 1: hammer dispatchNotice WHILE holding session monitor (the classic lock-inversion hazard)
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < 400; i++) {
+                        AccountSession s = sessions.get(i % sessions.size());
+                        synchronized (s) {
+                            s.dispatchNotice("Server: Hành trang " + i);
+                        }
+                    }
+                    return null;
+                }));
+
+                // Thread 2: hammer flushNow() + flushIfDirty() which reads session.snapshot() across all accounts
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < 200; i++) {
+                        recorder.flushIfDirty();
+                        recorder.flushNow();
+                    }
+                    return null;
+                }));
+
+                // Thread 3: hammer `acc` (handleAccountsList) concurrently
+                futures.add(pool.submit(() -> {
+                    start.await();
+                    for (int i = 0; i < 200; i++) {
+                        inputMethod.invoke(cli, "acc");
+                    }
+                    return null;
+                }));
+
+                start.countDown();
+                for (Future<?> f : futures) {
+                    f.get(8, TimeUnit.SECONDS);
+                }
+                pool.shutdownNow();
+                recorder.close();
+
+                String text = Files.readString(logFile, StandardCharsets.UTF_8);
+                check(text.contains("TÀI KHOẢN: acc5 (user5)"), "Concurrent stress run preserves acc5 section");
+                check(text.contains("Server: Hành trang 399") || text.contains("Server: Hành trang"),
+                    "Concurrent stress run records notices without deadlock");
             }
         } finally {
             deleteRecursive(root);
