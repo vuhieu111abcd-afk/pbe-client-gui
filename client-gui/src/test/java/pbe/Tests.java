@@ -5,6 +5,7 @@ import java.net.*;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BooleanSupplier;
 import java.awt.Color;
 import java.awt.Font;
@@ -19,7 +20,7 @@ public final class Tests {
         assertions++; if (!value) throw new AssertionError(message);
     }
     public static void main(String[] args) throws Exception {
-        codec(); profiles(); logs(); debugGui(); isolation();
+        codec(); profiles(); logs(); debugGui(); isolation(); templateCachingAndConcurrentSync();
         System.out.println("PASS · " + assertions + " assertions · codec, settings, redaction, concurrent sessions, lifecycle");
     }
     private static void codec() throws Exception {
@@ -156,6 +157,55 @@ public final class Tests {
             check(server.errors.isEmpty(),"Fixture server protocol validation: "+server.errors);
         }
     }
+    private static void templateCachingAndConcurrentSync() throws Exception {
+        Path root = Files.createTempDirectory("pbe-template-cache-test");
+        String prevCacheDir = System.getProperty("pbe.cache.dir");
+        System.setProperty("pbe.cache.dir", root.toString());
+        try (FixtureServer server = new FixtureServer(); SessionManager manager = new SessionManager()) {
+            AccountSession first = manager.add(profile("alpha", server.port()));
+            manager.connect(first, "fixture-secret".toCharArray());
+            await(() -> first.snapshot().state() == AccountSession.State.CHARACTERS, "First session syncs templates");
+            first.selectCharacter(first.snapshot().generation(), "alpha");
+            await(() -> first.snapshot().state() == AccountSession.State.ONLINE, "First session enters ONLINE");
+            check(server.templateRequests.get() == 4, "First session downloads all 4 templates once");
+            check(first.snapshot().game().templates() == 1, "First session loads item templates");
+            check(first.experiencePercent(150) == 2.5, "First session loads experience table");
+
+            // Connect 5 more accounts in parallel with the same server version -> must hit cache cleanly with 0 network template requests
+            List<AccountSession> batch = new ArrayList<>();
+            for (int i = 0; i < 5; i++) {
+                String name = "batch" + i;
+                AccountSession s = manager.add(new Profile(UUID.randomUUID(), name, name, "127.0.0.1", server.port(), name, true, 4, 0));
+                batch.add(s);
+                manager.connect(s, "fixture-secret".toCharArray());
+            }
+            await(() -> batch.stream().allMatch(s -> s.snapshot().state() == AccountSession.State.ONLINE),
+                "All 5 subsequent parallel sessions reuse cached templates and enter ONLINE quickly");
+            check(server.templateRequests.get() == 4, "Cached logins make 0 extra wire template requests, got " + server.templateRequests.get());
+            check(batch.get(0).snapshot().game().templates() == 1 && batch.get(0).experiencePercent(150) == 2.5,
+                "Cached session populates GameState templates and experienceRequirements");
+
+            // Server version bump invalidates old cache automatically
+            server.templateVersion = 2;
+            AccountSession updated = manager.add(profile("beta", server.port()));
+            manager.connect(updated, "fixture-secret".toCharArray());
+            await(() -> updated.snapshot().state() == AccountSession.State.CHARACTERS, "Version bump re-syncs from server");
+            check(server.templateRequests.get() == 8, "Version bump triggers fresh 4-template download");
+
+            // Server -26 rejection during SYNCING fails immediately with server message instead of timing out at 40s
+            server.rejectOnSyncForUser = "syncdeny";
+            AccountSession syncRejected = manager.add(profile("syncdeny", server.port()));
+            manager.connect(syncRejected, "fixture-secret".toCharArray());
+            await(() -> syncRejected.snapshot().state() == AccountSession.State.ATTENTION
+                    && syncRejected.snapshot().status().contains("Giới hạn IP"),
+                "Server -26 rejection during SYNCING surfaces immediately");
+            check(server.errors.isEmpty(), "Template cache fixture validation: " + server.errors);
+        } finally {
+            if (prevCacheDir == null) System.clearProperty("pbe.cache.dir");
+            else System.setProperty("pbe.cache.dir", prevCacheDir);
+            delete(root);
+        }
+    }
     private static Profile profile(String name,int port) {
         return new Profile(UUID.randomUUID(),name,name,"127.0.0.1",port,"",false,0,0);
     }
@@ -188,6 +238,9 @@ public final class Tests {
         final List<String> chats = new CopyOnWriteArrayList<>();
         final List<Socket> clients = new CopyOnWriteArrayList<>();
         final ExecutorService pool = Executors.newCachedThreadPool();
+        final AtomicInteger templateRequests = new AtomicInteger();
+        volatile byte templateVersion = 1;
+        volatile String rejectOnSyncForUser = "";
         volatile boolean closed;
         FixtureServer() throws IOException {
             pool.submit(() -> { while (!closed) try {
@@ -219,11 +272,18 @@ public final class Tests {
                         body.readUTF(); body.readUTF(); body.readUTF(); body.readByte(); GameState.end(body);
                         response=username.equals("denied")
                             ? Protocol.packet(-26,o -> o.writeUTF("Sai thông tin đăng nhập"))
-                            : Protocol.sub(-28,-123,o -> o.write(new byte[]{1,1,1,1}));
-                    } else if(packet.command()==-28 && sub>=-122 && sub<=-119) response=templates(sub);
+                            : Protocol.sub(-28,-123,o -> o.write(new byte[]{templateVersion,templateVersion,templateVersion,templateVersion}));
+                    } else if(packet.command()==-28 && sub>=-122 && sub<=-119) {
+                        templateRequests.incrementAndGet();
+                        response=templates(sub, templateVersion);
+                    }
                     else if(packet.command()==-28 && sub==-101) {
-                        final String name=username;
-                        response=Protocol.sub(-28,-126,o -> {o.writeByte(1);o.writeByte(0);o.writeUTF(name);o.writeUTF("Kiếm");o.writeByte(10);for(int i=0;i<4;i++)o.writeShort(0);});
+                        if(username.equals(rejectOnSyncForUser)) {
+                            response=Protocol.packet(-26,o -> o.writeUTF("Giới hạn IP đăng nhập"));
+                        } else {
+                            final String name=username;
+                            response=Protocol.sub(-28,-126,o -> {o.writeByte(1);o.writeByte(0);o.writeUTF(name);o.writeUTF("Kiếm");o.writeByte(10);for(int i=0;i<4;i++)o.writeShort(0);});
+                        }
                     } else if(packet.command()==-28 && sub==-126) {
                         if(!body.readUTF().equals(username)) throw new IOException("Wrong character");
                         Protocol.write(out,cipher,me(username),true);
@@ -241,9 +301,9 @@ public final class Tests {
             } catch(EOFException | SocketException expected) {}
             catch(Exception e) {errors.add(e.getClass().getSimpleName()+": "+e.getMessage());}
         }
-        static Protocol.Packet templates(int sub) throws IOException {
+        static Protocol.Packet templates(int sub, byte version) throws IOException {
             return Protocol.sub(-28,sub,o -> {
-                o.writeByte(1);
+                o.writeByte(version);
                 if(sub==-122){for(int i=0;i<5;i++)o.writeInt(0);o.writeByte(0);o.writeByte(2);o.writeLong(100);o.writeLong(2000);}
                 if(sub==-121){o.writeByte(1);o.writeUTF("Làng");o.writeByte(0);o.writeShort(0);}
                 if(sub==-119){o.writeByte(0);o.writeShort(1);o.writeByte(16);o.writeByte(2);o.writeUTF("Bình HP");o.writeUTF("Hồi HP");o.writeByte(1);o.writeShort(0);o.writeShort(0);o.writeBoolean(false);}

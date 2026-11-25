@@ -3,6 +3,7 @@ package pbe;
 import java.io.*;
 import pbe.legacy.LegacyEngine;
 import java.net.*;
+import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.Consumer;
@@ -284,7 +285,11 @@ public final class AccountSession implements AutoCloseable {
         long now = System.currentTimeMillis();
         boolean waiting = state == State.HANDSHAKING || state == State.AUTHENTICATING || state == State.SYNCING || state == State.ENTERING;
         if (c.writingSince > 0 && now - c.writingSince > 15_000) fail(c, "Gửi dữ liệu quá thời hạn", true);
-        else if (waiting && now - c.phaseSince > 40_000) fail(c, "Quá thời hạn ở bước " + state.label, false);
+        else if (waiting && now - c.phaseSince > 40_000) {
+            String subDetail = (status != null && !status.isBlank()) ? " (" + status + ")" : "";
+            String serverHint = (c.game.notice != null && !c.game.notice.isBlank()) ? " · Server: " + c.game.notice : "";
+            fail(c, "Quá thời hạn ở bước " + state.label + subDetail + serverHint, true);
+        }
     }
     private void enqueue(Run c, Action action) throws IOException {
         if (c.stopped) return;
@@ -310,8 +315,12 @@ public final class AccountSession implements AutoCloseable {
         String lower = reason.toLowerCase(Locale.ROOT);
         if (lower.contains("bảo trì") || lower.contains("bao tri")) return false;
         return lower.contains("mật khẩu") || lower.contains("mat khau")
+            || lower.contains("không chính xác") || lower.contains("khong chinh xac")
+            || lower.contains("sai thông tin") || lower.contains("sai thong tin")
+            || lower.contains("phiên bản") || lower.contains("phien ban")
             || lower.contains("không tồn tại") || lower.contains("khong ton tai")
-            || lower.contains("bị khóa") || lower.contains("bi khoa");
+            || lower.contains("bị khóa") || lower.contains("bi khoa")
+            || lower.contains("bị khoá");
     }
     private void fail(Run c, String reason, boolean recoverable) {
         if (!current(c)) return;
@@ -461,24 +470,48 @@ public final class AccountSession implements AutoCloseable {
             for (int id = -122; id <= -119; id++) c.versions.put(id, in.readUnsignedByte());
             c.pending.addAll(c.versions.keySet());
             setState(State.SYNCING, "Tải data / map / skill / item");
+            int cachedCount = 0;
             for (int id = -122; id <= -119; id++) {
-                final int request = id; enqueue(c, game -> Protocol.sub(-28, request, out -> {}));
+                byte[] cached = loadCachedTemplate(c.profile, id, c.versions.get(id));
+                if (cached != null) {
+                    try {
+                        DataInputStream cachedIn = new DataInputStream(new ByteArrayInputStream(cached, 1, cached.length - 1));
+                        applyTemplatePayload(g, id, cachedIn);
+                        if (c.legacy != null) c.legacy.receive(new Protocol.Packet(-28, cached));
+                        c.pending.remove(id);
+                        cachedCount++;
+                    } catch (IOException | RuntimeException corrupt) {
+                        deleteCachedTemplate(c.profile, id);
+                    }
+                }
+            }
+            for (int id = -122; id <= -119; id++) {
+                if (c.pending.contains(id)) {
+                    final int request = id;
+                    enqueue(c, game -> Protocol.sub(-28, request, out -> {}));
+                }
+            }
+            if (c.pending.isEmpty()) {
+                c.phaseSince = System.currentTimeMillis();
+                status = "Đã nạp cache 4/4 nhóm dữ liệu · chờ danh sách nhân vật";
+                enqueue(c, game -> Protocol.sub(-28, -101, out -> {}));
+            } else if (cachedCount > 0) {
+                status = "Đã nạp cache " + cachedCount + "/4 · đang tải phần còn lại";
             }
         } else if (cmd == -28 && sub >= -122 && sub <= -119 && state == State.SYNCING) {
             if (!c.pending.contains(sub)) return;
             in.mark(packet.size());
             int version = in.readUnsignedByte(); in.reset();
             if (version != c.versions.get(sub)) throw new IOException("Data version mismatch");
-            switch (sub) {
-                case -122 -> g.readExperienceRequirements(in);
-                case -121 -> g.readMaps(in);
-                case -120 -> g.readSkills(in);
-                case -119 -> g.readItems(in);
-                default -> throw new IOException("Unknown data category");
-            }
+            applyTemplatePayload(g, sub, in);
+            saveCachedTemplate(c.profile, sub, packet.bytes());
             c.pending.remove(sub); c.phaseSince = System.currentTimeMillis();
-            status = "Đã nhận " + (4 - c.pending.size()) + "/4 nhóm dữ liệu";
-            if (c.pending.isEmpty()) enqueue(c, game -> Protocol.sub(-28, -101, out -> {}));
+            if (c.pending.isEmpty()) {
+                status = "Đã nhận 4/4 nhóm dữ liệu · chờ danh sách nhân vật";
+                enqueue(c, game -> Protocol.sub(-28, -101, out -> {}));
+            } else {
+                status = "Đã nhận " + (4 - c.pending.size()) + "/4 nhóm dữ liệu";
+            }
         } else if (cmd == -28 && sub == -126) {
             g.readCharacters(in); releasePermit(c);
             setState(State.CHARACTERS, g.characters.isEmpty() ? "Chưa có nhân vật" : "Chọn nhân vật để vào game");
@@ -531,8 +564,11 @@ public final class AccountSession implements AutoCloseable {
             g.notice = message;
             log.event(c.generation, "Server: " + message);
             pendingNotices.add(new PendingNotice("Server: " + message, true));
-            if (state == State.AUTHENTICATING && cmd == -26) fail(c, message, false);
-            else if (cmd == -26) c.itemPending = false;
+            if (cmd == -26 && (state == State.HANDSHAKING || state == State.AUTHENTICATING || state == State.SYNCING)) {
+                fail(c, message, !isFatalAuthError(message));
+            } else if (cmd == -26) {
+                c.itemPending = false;
+            }
         } else if (cmd == -23) {
             int characterId = in.readInt(); String message = in.readUTF(); GameState.end(in);
             g.notice = "Nhân vật #" + characterId + ": " + message; log.event(c.generation, g.notice);
@@ -624,5 +660,70 @@ public final class AccountSession implements AutoCloseable {
     public synchronized void reloadSettings() {
         Run current = run;
         if (current != null && current.legacy != null) current.legacy.reloadRecords();
+    }
+
+    private static void applyTemplatePayload(GameState g, int sub, DataInputStream in) throws IOException {
+        switch (sub) {
+            case -122 -> g.readExperienceRequirements(in);
+            case -121 -> g.readMaps(in);
+            case -120 -> g.readSkills(in);
+            case -119 -> g.readItems(in);
+            default -> throw new IOException("Unknown data category");
+        }
+    }
+
+    private Path templateCachePath(Profile p, int sub) {
+        if (p == null) return null;
+        Path base = dataRoot != null ? dataRoot.resolve("template-cache")
+            : (System.getProperty("pbe.cache.dir") != null ? Path.of(System.getProperty("pbe.cache.dir")) : null);
+        if (base == null) return null;
+        String safeHost = p.host().toLowerCase(Locale.ROOT).replaceAll("[^a-z0-9._-]", "_");
+        String file = safeHost + "_" + p.port() + "_s" + p.serverId() + "_sub" + (-sub) + ".bin";
+        return base.resolve(file);
+    }
+
+    private byte[] loadCachedTemplate(Profile p, int sub, int expectedVersion) {
+        Path path = templateCachePath(p, sub);
+        if (path == null) return null;
+        try {
+            if (!Files.isRegularFile(path)) return null;
+            long size = Files.size(path);
+            if (size < 2 || size > Protocol.MAX_FRAME) return null;
+            byte[] bytes = Files.readAllBytes(path);
+            if (bytes.length < 2 || bytes[0] != (byte) sub || (bytes[1] & 0xFF) != expectedVersion) {
+                return null;
+            }
+            return bytes;
+        } catch (IOException e) {
+            return null;
+        }
+    }
+
+    private void saveCachedTemplate(Profile p, int sub, byte[] rawBytes) {
+        Path path = templateCachePath(p, sub);
+        if (path == null || rawBytes == null || rawBytes.length < 2) return;
+        Path tmp = null;
+        try {
+            Files.createDirectories(path.getParent());
+            tmp = Files.createTempFile(path.getParent(), path.getFileName().toString() + ".", ".tmp");
+            Files.write(tmp, rawBytes);
+            try {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE);
+            } catch (IOException fallback) {
+                Files.move(tmp, path, StandardCopyOption.REPLACE_EXISTING);
+            }
+        } catch (IOException ignored) {
+        } finally {
+            if (tmp != null) {
+                try { Files.deleteIfExists(tmp); } catch (IOException ignored) {}
+            }
+        }
+    }
+
+    private void deleteCachedTemplate(Profile p, int sub) {
+        Path path = templateCachePath(p, sub);
+        if (path != null) {
+            try { Files.deleteIfExists(path); } catch (IOException ignored) {}
+        }
     }
 }

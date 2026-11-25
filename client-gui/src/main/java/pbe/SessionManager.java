@@ -7,10 +7,10 @@ import java.util.concurrent.*;
 
 public final class SessionManager implements AutoCloseable {
     private final Map<UUID, AccountSession> sessions = new LinkedHashMap<>();
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(2, r -> {
+    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4, r -> {
         Thread t = new Thread(r, "pbe-scheduler"); t.setDaemon(true); return t;
     });
-    private final Semaphore gate = new Semaphore(2, true);
+    private final Semaphore gate = new Semaphore(8, true);
     private long nextLoginAt;
     private final java.nio.file.Path dataRoot;
     private final boolean debug;
@@ -34,7 +34,7 @@ public final class SessionManager implements AutoCloseable {
                 throw new IllegalStateException("Tài khoản này đang hoạt động ở một hồ sơ khác trên server");
         long now = System.currentTimeMillis(), startAt = Math.max(now, nextLoginAt);
         s.connect(password, startAt - now);
-        nextLoginAt = startAt + 1200;
+        nextLoginAt = startAt + 200;
     }
     public synchronized int cloneSettings(UUID sourceId, UUID targetId) throws IOException {
         if (sourceId.equals(targetId)) return 0;

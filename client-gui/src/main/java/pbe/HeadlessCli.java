@@ -155,6 +155,7 @@ public final class HeadlessCli {
         System.setProperty("java.awt.headless", "true");
         boolean debug = Arrays.stream(args).anyMatch(a -> a.equals("debug") || a.equals("--debug"));
         PrintStream terminalOut = System.out;
+        PrintStream terminalErr = System.err;
 
         Path root = Path.of(System.getProperty("pbe.data", Path.of(System.getProperty("user.home"), ".pbe-client").toString()));
         Path logFile = Path.of(System.getProperty("pbe.session.log", "session-log.txt")).toAbsolutePath();
@@ -164,6 +165,7 @@ public final class HeadlessCli {
 
         HeadlessCli cli = new HeadlessCli(manager, store, root, terminalOut, logFile);
         System.setOut(createLegacySystemOutStream(cli.recorder, debug ? terminalOut : null));
+        System.setErr(createLegacySystemOutStream(cli.recorder, debug ? terminalErr : null));
 
         Runtime.getRuntime().addShutdownHook(new Thread(() -> {
             try { cli.recorder.close(); } catch (Exception ignored) {}
@@ -174,6 +176,8 @@ public final class HeadlessCli {
             cli.run();
         } finally {
             try { cli.recorder.close(); } catch (Exception ignored) {}
+            System.setOut(terminalOut);
+            System.setErr(terminalErr);
         }
     }
 
@@ -215,7 +219,10 @@ public final class HeadlessCli {
                 if (buf.size() == 0) return;
                 String line = buf.toString(StandardCharsets.UTF_8).trim();
                 buf.reset();
-                if (line.isEmpty() || line.startsWith("GET UPDATE_")) return;
+                if (line.isEmpty() || line.startsWith("GET UPDATE_")
+                        || line.startsWith("at ")
+                        || line.contains("cD.a(short, byte, byte)")
+                        || line.contains("ArrayIndexOutOfBoundsException: 0 >= 0")) return;
                 if (line.contains("[goMap]") || line.contains("[RESUME]")
                         || line.contains("Không thể") || line.contains("Không đủ")
                         || line.contains("Hiếu chiến") || line.contains("APSAT")

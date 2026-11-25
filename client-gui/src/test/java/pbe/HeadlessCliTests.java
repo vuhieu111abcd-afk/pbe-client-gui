@@ -27,6 +27,7 @@ public final class HeadlessCliTests {
         testPasswordAndAutoCharacterLogin();
         testSessionLogFileAndCleanTransitions();
         testConcurrentReceiveAndFlushNeverDeadlocks();
+        testLegacyStderrNoiseSuppressed();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
     }
 
@@ -808,6 +809,31 @@ public final class HeadlessCliTests {
                 check(text.contains("Server: Hành trang 399") || text.contains("Server: Hành trang"),
                     "Concurrent stress run records notices without deadlock");
             }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testLegacyStderrNoiseSuppressed() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-stderr-filter-");
+        Path logFile = root.resolve("session-log.txt");
+        try (SessionLogRecorder recorder = new SessionLogRecorder(logFile, List.of())) {
+            var factory = HeadlessCli.class.getDeclaredMethod("createLegacySystemOutStream", SessionLogRecorder.class, PrintStream.class);
+            factory.setAccessible(true);
+            PrintStream errStream = (PrintStream) factory.invoke(null, recorder, null);
+            errStream.println("GET UPDATE_ITEM 32 bytes");
+            errStream.println("java.lang.NullPointerException: Cannot invoke \"cD.a(short, byte, byte)\" because \"<local8>.b\" is null");
+            errStream.println("\tat bH.a(Unknown Source)");
+            errStream.println("[goMap] Map=Thung lũng Taira(ID:16)");
+            errStream.println("java.lang.IllegalStateException: unexpected fatal state");
+            recorder.close();
+
+            String logText = Files.readString(logFile, StandardCharsets.UTF_8);
+            check(!logText.contains("GET UPDATE_ITEM"), "Noise GET UPDATE_ITEM excluded from diagnostics");
+            check(!logText.contains("cD.a(short, byte, byte)"), "Cosmetic pet NPE cD.a excluded from diagnostics");
+            check(!logText.contains("at bH.a"), "Stack frame lines excluded from diagnostics");
+            check(logText.contains("[goMap] Map=Thung lũng Taira(ID:16)"), "Useful [goMap] diagnostic kept");
+            check(logText.contains("IllegalStateException: unexpected fatal state"), "Genuine Exception line kept in diagnostics");
         } finally {
             deleteRecursive(root);
         }
