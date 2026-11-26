@@ -800,20 +800,14 @@ public final class TradeRuntime {
             if (targetMap >= 0 && curMap != targetMap) {
                 try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "gm" + targetMap); } catch (Throwable ignored) {}
             }
+            int effectiveZone = targetZone;
             if (targetZone >= 0 && curMap == targetMap && curZone != targetZone) {
                 try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "k" + targetZone); } catch (Throwable ignored) {}
             }
             if ("auto50 on".equalsIgnoreCase(cmd) || "auto50".equalsIgnoreCase(cmd) || "as50".equalsIgnoreCase(cmd)) {
                 e.startAuto50();
             } else {
-                e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, cmd);
-                Object task = activeTask();
-                if (task != null && targetMap >= 0 && targetZone >= 0) {
-                    try {
-                        e.set(task, "c", "a", int.class, targetMap);
-                        e.set(task, "c", "b", int.class, targetZone);
-                    } catch (Throwable ignored) {}
-                }
+                e.invokeLegacyAutoCommand(cmd, targetMap, effectiveZone, false);
             }
             e.notice("[Giao dịch] Đã bật lại auto (" + cmd + ") tại Map " + (targetMap >= 0 ? targetMap : curMap) + " Khu " + (targetZone >= 0 ? targetZone : curZone));
         } catch (Throwable ignored) {}

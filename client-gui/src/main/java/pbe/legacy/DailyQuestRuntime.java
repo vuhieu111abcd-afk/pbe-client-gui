@@ -746,39 +746,28 @@ public final class DailyQuestRuntime {
                     continue;
                 }
 
-                // Chuyển Khu 18
+                // Chuyển Khu 18 (thử 3 lần, thất bại thì giữ khu hiện tại để đánh tiếp)
                 int targetZone = questZone;
                 currentStep = "Đổi sang Khu " + targetZone;
                 e.notice(String.format("[NVHN] Đã đến map %d. Đang chuyển sang khu %d...", qMap, targetZone));
 
-                for (int attempt = 1; attempt <= 3 && running && !e.isClosed(); attempt++) {
-                    var zNow = e.liveStats();
-                    if (zNow != null && zNow.zone() == targetZone) break;
-                    try { e.legacyCommand("k" + targetZone); } catch (Throwable ignored) {}
-                    long zoneDeadline = System.currentTimeMillis() + 10000;
-                    while (running && !e.isClosed() && System.currentTimeMillis() < zoneDeadline) {
-                        Thread.sleep(500);
-                        var zCur = e.liveStats();
-                        if (zCur != null && zCur.zone() == targetZone) break;
-                    }
-                    var zCur = e.liveStats();
-                    if (zCur != null && zCur.zone() == targetZone) break;
-                }
+                int effectiveZone = switchToQuestZoneOrFallback(qMap, targetZone, "Nhận map NVHN", () -> running && !e.isClosed());
                 Thread.sleep(500);
 
                 // Đọc ID quái bm.d -> Bật tsx <id> khóa duy nhất quái NV -> Lưu map nvhn & Layer 2 Active
                 currentStep = String.format("Tàn sát %s (%d/%d) tại Map %d", monsterName, qDone, qTarget, qMap);
                 currentQuestMap = qMap;
-                currentQuestZone = targetZone;
+                currentQuestZone = effectiveZone;
                 isFarmingQuest = true;
 
                 // Native Remap aL.R = true
                 try { e.set(null, "aL", "R", boolean.class, true); } catch (Throwable ignored) {}
 
-                startFarmingMonster(qMonster, qMap, targetZone);
+                startFarmingMonster(qMonster, qMap, effectiveZone);
 
                 // VÒNG LẶP TÀN SÁT (của tầng 2 quyết định hoạt động)
                 boolean questMobCompleted = false;
+                boolean needZoneRetryAfterDeath = false;
                 long deadline = System.currentTimeMillis() + TimeUnit.MINUTES.toMillis(20);
                 while (running && !e.isClosed() && System.currentTimeMillis() < deadline) {
                     Thread.sleep(1000);
@@ -800,21 +789,31 @@ public final class DailyQuestRuntime {
                         continue;
                     }
 
-                    // Hoạt động 1: Quái đánh chết -> Tự hồi sinh (Remap aL.R = true tự chạy bộ ra lại qMap K18)
+                    // Hoạt động 1: Quái đánh chết -> Tự hồi sinh (Remap aL.R = true tự chạy bộ ra lại qMap)
                     if (e.isDead()) {
+                        needZoneRetryAfterDeath = true;
                         e.reviveIfDead();
                         continue;
                     }
 
-                    // Watchdog: Đảm bảo tàn sát quái NV đang bật khi đã đứng ở qMap
+                    // Watchdog: Đảm bảo sau chết/Remap vẫn thử chuyển khu mục tiêu; nếu thất bại thì giữ khu hiện tại
                     var live = e.liveStats();
-                    if (live != null && live.mapId() == qMap && !e.isDead() && live.hp() > 0) {
-                        try {
-                            Object activeTask = e.field(null, "A", "a", e.type("c"));
-                            if (activeTask == null) {
-                                startFarmingMonster(qMonster, qMap, targetZone);
-                            }
-                        } catch (Throwable ignored) {}
+                    if (live != null && live.mapId() != qMap) {
+                        needZoneRetryAfterDeath = true;
+                    } else if (live != null && live.mapId() == qMap && !e.isDead() && live.hp() > 0) {
+                        if (needZoneRetryAfterDeath) {
+                            needZoneRetryAfterDeath = false;
+                            int afterDeathZone = switchToQuestZoneOrFallback(qMap, targetZone, "Sau chết/Remap", () -> running && !e.isClosed());
+                            currentQuestZone = afterDeathZone;
+                            startFarmingMonster(qMonster, qMap, afterDeathZone);
+                        } else {
+                            try {
+                                Object activeTask = e.field(null, "A", "a", e.type("c"));
+                                if (activeTask == null) {
+                                    startFarmingMonster(qMonster, qMap, currentQuestZone >= 0 ? currentQuestZone : targetZone);
+                                }
+                            } catch (Throwable ignored) {}
+                        }
                     }
 
                     // Hoạt động 2: Hành trang đầy <= 5 ô trống -> Về Kojin (Map 10, K20) dọn túi
@@ -851,10 +850,11 @@ public final class DailyQuestRuntime {
                             travelToMapWithRevive(qMap);
                         }
                         if (running && !e.isClosed()) {
-                            e.legacyCommand("k" + targetZone);
-                            Thread.sleep(500);
+                            int effectiveAfterKojin = switchToQuestZoneOrFallback(qMap, targetZone, "Quay lại từ Làng Kojin", () -> running && !e.isClosed());
+                            currentQuestZone = effectiveAfterKojin;
+                            Thread.sleep(300);
                             try { e.set(null, "aL", "R", boolean.class, true); } catch (Throwable ignored) {}
-                            startFarmingMonster(qMonster, qMap, targetZone);
+                            startFarmingMonster(qMonster, qMap, effectiveAfterKojin);
                         }
                     }
                 }
@@ -1205,17 +1205,22 @@ public final class DailyQuestRuntime {
                 }
                 if (e.isClosed()) return;
                 if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
+                    int restoreZone = savedFarmZone;
                     if (savedFarmZone >= 0 && e.liveStats().zone() != savedFarmZone) {
-                        e.legacyCommand("k" + savedFarmZone);
-                        e.waitForLocation(savedFarmMap, savedFarmZone);
-                        Thread.sleep(1000);
+                        restoreZone = switchToQuestZoneOrFallback(savedFarmMap, savedFarmZone, "Quay lại bãi treo",
+                                () -> (running || pendingReturnToFarm) && !e.isClosed());
+                        Thread.sleep(500);
                     }
                     Thread.sleep(500);
                     String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";
+                    final int finalZone = restoreZone;
+                    final boolean fallbackApplied = savedFarmZone >= 0 && finalZone >= 0 && finalZone != savedFarmZone;
                     e.resumeLocation(savedFarmMap, savedFarmZone);
-                    e.command(restoreCmd);
+                    e.resumeAutoTask(restoreCmd);
+                    e.submit(() -> e.invokeLegacyAutoCommand(restoreCmd, savedFarmMap, finalZone, fallbackApplied))
+                            .get(10, TimeUnit.SECONDS);
                     e.notice(String.format("[NVHN] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
-                            restoreCmd, savedFarmMap, savedFarmZone));
+                            restoreCmd, savedFarmMap, finalZone));
                 } else {
                     e.notice(String.format("[NVHN] Không thể quay lại map treo %d.", savedFarmMap));
                 }
@@ -1878,32 +1883,46 @@ public final class DailyQuestRuntime {
         }
     }
 
+    private int switchToQuestZoneOrFallback(int expectedMap, int preferredZone, String context,
+                                            java.util.function.BooleanSupplier keepRunning) throws InterruptedException {
+        if (preferredZone < 0) return -1;
+        if (e.switchZoneWithRetry(expectedMap, preferredZone, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs, keepRunning)) {
+            return preferredZone;
+        }
+        int curMap = e.currentMapIdDirect();
+        int curZone = e.currentZoneDirect();
+        if (curZone >= 0 && (curMap < 0 || curMap == expectedMap)) {
+            e.notice(String.format("[NVHN] %s: chuyển khu %d thất bại sau 3 lần thử -> giữ khu hiện tại %d (task.b=%d) để đánh tiếp!",
+                    context, preferredZone, curZone, curZone));
+            try {
+                Object activeTask = e.field(null, "A", "a", e.type("c"));
+                if (activeTask != null) {
+                    e.set(activeTask, "c", "b", int.class, curZone);
+                    e.call(null, "c", "i", void.class, new Class<?>[0]);
+                }
+            } catch (Throwable ignored) {}
+            return curZone;
+        }
+        return preferredZone;
+    }
+
     private void startFarmingMonster(int monsterId, int mapId, int zone) {
         try {
             // Luôn lưu lệnh khóa theo ID template quái (tsx <id>) để không bao giờ bị tụt về 'Tàn sát all' khi quái chưa kịp hồi sinh
             savedNvhnCommand = "tsx " + monsterId;
             e.notice(String.format("[NVHN] Khóa mục tiêu quái nhiệm vụ theo ID bm.d=%d tại Map %d Khu %d: 'tsx %d'...",
                     monsterId, mapId, zone, monsterId));
-            e.legacyCommand("tsx " + monsterId);
             saveSettings();
-            Thread.sleep(250);
-
-            // Đảm bảo khóa chính xác template ID quái, map và khu trên engine
             CompletableFuture<Boolean> future = new CompletableFuture<>();
             e.submit(() -> {
                 try {
-                    Object res = e.call(null, "A", "a", boolean.class, new Class<?>[]{int.class, int.class}, monsterId, mapId);
-                    Object task = e.field(null, "A", "a", e.type("c"));
-                    if (task != null && zone >= 0) {
-                        try { e.set(task, "c", "b", int.class, zone); } catch (Throwable ignored) {}
-                    }
-                    future.complete(Boolean.TRUE.equals(res));
+                    future.complete(e.invokeLegacyAutoCommand("tsx" + monsterId, mapId, zone, false));
                 } catch (Throwable t) {
                     future.complete(false);
                 }
             });
             try {
-                future.get(2, TimeUnit.SECONDS);
+                future.get(5, TimeUnit.SECONDS);
             } catch (Throwable ignored) {}
         } catch (Throwable t) {
             e.notice("[NVHN] Lỗi bật tàn sát: " + t.getMessage());

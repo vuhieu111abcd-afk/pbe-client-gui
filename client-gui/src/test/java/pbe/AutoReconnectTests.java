@@ -274,9 +274,33 @@ public final class AutoReconnectTests {
             lifecycle(root.resolve("lifecycle"));
             multiDisconnectPkScenario(root.resolve("multi-disconnect"));
             fiveMinuteMaintenanceRetryScenario(root.resolve("five-min-retry"));
+            tsxResumeAndZoneFallbackScenario(root.resolve("tsx-zone-fallback"));
         } finally {
             try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}
         }
         System.out.println("PASS · "+checks+" auto reconnect assertions");
+    }
+
+    private static void tsxResumeAndZoneFallbackScenario(Path root) throws Exception {
+        Files.createDirectories(root);
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, s -> {})) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            location(e, 67, 0);
+            for (String fName : new String[]{"zoneSwitchWaitMs", "zoneSwitchRetryDelayMs"}) {
+                var fld = LegacyEngine.class.getDeclaredField(fName);
+                fld.setAccessible(true);
+                fld.setLong(e, fName.equals("zoneSwitchWaitMs") ? 60L : 25L);
+            }
+            e.resumeAutoTask("tsx 45");
+            e.resumeLocation(67, 18);
+            restore(e);
+            Object task = legacyGet(e, null, "A", "a", e.type("c"));
+            check(task != null && e.type("v").isInstance(task), "tsx 45 resume restores farming task");
+            check((Integer) legacyGet(e, task, "v", "f", int.class) == 45, "Resumed tsx 45 locks monster template id 45 (never Bù nhìn 0)");
+            check((Integer) legacyGet(e, task, "c", "a", int.class) == 67, "Resumed tsx 45 restores map 67 (never X=-)");
+            check((Integer) legacyGet(e, task, "c", "b", int.class) == 0, "Failed zone switch during resume assigns task.c.b=0 (currentZone) instead of stalling at zone 18");
+            check(e.resumeZone() == 18, "Preferred resumeZone 18 remains preserved for future remaps");
+            check(e.messages().stream().anyMatch(m -> m.contains("Chuyển khu thất bại sang khu 18")), "Resume zone fallback logs failure");
+        }
     }
 }

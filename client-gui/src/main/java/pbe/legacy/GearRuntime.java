@@ -1824,7 +1824,7 @@ public final class GearRuntime {
         String c=cmd.trim().toLowerCase(Locale.ROOT);
         return c.equals("auto50")||c.equals("auto50 on")||c.equals("as50")||c.equals("cd50");
     }
-    private void resumeAuto(String cmd){
+    private void resumeAuto(String cmd,int targetMap,int targetZone,boolean fallbackApplied){
         if(cmd==null||cmd.isEmpty())cmd="ts";
         if(isAuto50Command(cmd)){
             try{
@@ -1834,7 +1834,7 @@ public final class GearRuntime {
                 e.notice("Đập đồ riêng: lỗi khi khởi động lại Auto50: "+t.getMessage());
             }
         }
-        try{e.call(null,"A","f",boolean.class,new Class<?>[]{String.class},cmd);}catch(Exception ignored){}
+        try{e.invokeLegacyAutoCommand(cmd,targetMap,targetZone,fallbackApplied);}catch(Exception ignored){}
     }
     private void syncUnequippedBodyItems(Object me){
         if(me==null||unequippedBodyItems.isEmpty())return;
@@ -2362,9 +2362,11 @@ public final class GearRuntime {
             String cmd=farmCommand;
             if(cmd==null||cmd.isEmpty())cmd=e.resumeTaskCommand();
             if(cmd==null||cmd.isEmpty())cmd="ts";
+            int effectiveZone=zoneGivenUp?zone:(farmZone>=0?farmZone:zone);
+            if(farmZone>=0)e.resumeLocation(map,farmZone);
             e.notice("[Đập đồ riêng] Đã về tới Map "+map+" Khu "+zone+", khôi phục lệnh auto: "+cmd);
             e.notice("Đập đồ riêng: đã về bãi map "+map+" khu "+zone+", bật lại "+cmd);
-            resumeAuto(cmd);
+            resumeAuto(cmd,map,effectiveZone,zoneGivenUp);
             farmMap=-1;
             farmZone=-1;
             farmCommand="";
@@ -2493,7 +2495,7 @@ public final class GearRuntime {
                     resetZoneSwitch();
                     try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                     e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
-                    resumeAuto(cmd);
+                    resumeAuto(cmd,-1,-1,false);
                     return false;
                 }
             }
@@ -2556,7 +2558,7 @@ public final class GearRuntime {
                 resetZoneSwitch();
                 try{e.call(null,"a","j",void.class,new Class<?>[0]);}catch(Throwable ignored){}
                 e.notice("[Đập đồ riêng] Hoàn tất xử lý tại làng (các món chưa tải được chỉ số tạm bỏ qua 5p). Kích hoạt lệnh auto ("+cmd+") để tiếp tục auto...");
-                resumeAuto(cmd);
+                resumeAuto(cmd,-1,-1,false);
                 return false;
             }
         }

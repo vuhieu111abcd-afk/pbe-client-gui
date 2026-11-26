@@ -26,12 +26,15 @@ public final class Bridge {
     public static void revive(boolean waitForParty)throws Exception {
         LegacyEngine e=engine();
         if(e.gear()!=null)e.gear().onNativeRevive();
+        if(e.beforeNativeRevive(waitForParty))return;
         try {
             e.call(null,"c","pbeOriginalRevive",void.class,new Class<?>[]{boolean.class},waitForParty);
         } catch(java.lang.reflect.InvocationTargetException error) {
             if(!waitForParty||!(error.getCause() instanceof NullPointerException))throw error;
             // Party actors can arrive before their school data. Skip optional party healing in that case.
             e.call(null,"c","pbeOriginalRevive",void.class,new Class<?>[]{boolean.class},false);
+        } finally {
+            e.afterNativeRevive();
         }
     }
     public static void pkNegativeTick(Object task)throws Exception {

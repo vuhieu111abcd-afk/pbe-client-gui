@@ -1134,14 +1134,24 @@ public final class CaveRuntime {
 
             // 3. Đổi khu và bật lại lệnh auto ban đầu
             if (getMapId() == savedFarmMap) {
+                int effectiveZone = savedFarmZone;
                 if (savedFarmZone >= 0) {
-                    e.legacyCommand("k" + savedFarmZone);
-                    e.waitForLocation(savedFarmMap, savedFarmZone);
+                    if (!e.switchZoneWithRetry(savedFarmMap, savedFarmZone, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs, () -> !e.isClosed())) {
+                        int curZone = e.currentZoneDirect();
+                        if (curZone >= 0) {
+                            effectiveZone = curZone;
+                            e.notice(String.format("[HANG ĐỘNG] Chuyển khu %d thất bại sau 3 lần thử -> tiếp tục auto tại khu hiện tại %d!",
+                                    savedFarmZone, curZone));
+                        }
+                    }
                 }
                 Thread.sleep(500);
-                e.command(savedFarmCommand);
+                final int restoreZone = effectiveZone;
+                final boolean fallbackApplied = savedFarmZone >= 0 && restoreZone != savedFarmZone;
+                e.resumeLocation(savedFarmMap, savedFarmZone);
+                e.submit(() -> e.invokeLegacyAutoCommand(savedFarmCommand, savedFarmMap, restoreZone, fallbackApplied)).get(10, TimeUnit.SECONDS);
                 e.notice(String.format("[HANG ĐỘNG] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
-                        savedFarmCommand, savedFarmMap, savedFarmZone));
+                        savedFarmCommand, savedFarmMap, restoreZone));
             } else {
                 e.notice(String.format("[HANG ĐỘNG] Không thể quay lại map treo %d.", savedFarmMap));
             }
