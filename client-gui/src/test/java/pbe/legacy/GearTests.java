@@ -2357,11 +2357,11 @@ public final class GearTests {
                         "Receiver moves to rendezvous coordinates (240,360)");
                 });
 
-                // 43G: Sender ticks at Cột khu -> selects p_party1 (ID 5001) and sends Trade Invite (-30:-105)
+                // 43G: Sender ticks at Cột khu -> selects p_party1 (ID 5001) and sends Trade Invite (opcode 43)
                 sent.clear();
                 tick(e);
-                check(sent.stream().anyMatch(p -> p.command() == -30 && p.sub() == -105),
-                    "Sender sends Trade Invite (-30:-105) to p_party1");
+                check(sent.stream().anyMatch(p -> p.command() == 43),
+                    "Sender sends Trade Invite (opcode 43) to p_party1");
                 check(e.trade().state() == TradeRuntime.State.SENDER_WAIT_TRADE_OPEN,
                     "Sender waits for Trade UI to open");
 
@@ -2457,6 +2457,9 @@ public final class GearTests {
                 check("acc1".equals(rejIn.readUTF()) && "reject".equals(rejIn.readUTF()),
                     "Receiver now replies 'reject' once worn[2] already has a valid 4+2 shirt");
             }
+
+            // Test 44: Full 'chodo' test flow (both lv1 seller -> manual buyer lock-first, and reverse receiver flow)
+            testChodoFlow(root, errors);
 
             // Test Kojin Reconnect at Zone != 20 (workflow.svg Nodes 198 -> 200 -> 204 / 207):
             // 1) Bag already free (> 5 slots, no village work) -> immediately sets returningToFarm to savedActive without deadlocking!
@@ -2731,6 +2734,226 @@ public final class GearTests {
             }
 
             check(errors.isEmpty(),"No decoder failures in forge protocol fixtures");
+        }
+    }
+
+    private static void testChodoFlow(Path root, List<String> errors) throws Exception {
+        List<Protocol.Packet> sent = new CopyOnWriteArrayList<>();
+        try (LegacyEngine seller = new LegacyEngine(root.resolve("ChodoSeller"), sent::add, s -> {}, errors::add);
+             LegacyEngine buyer = new LegacyEngine(root.resolve("ChodoBuyer"), new CopyOnWriteArrayList<Protocol.Packet>()::add, s -> {}, errors::add)) {
+            seller.initialize().get();
+            buyer.initialize().get();
+            seller.trade().setTimingsForTest(200L, 120L, 15000L);
+            seller.trade().setChodoTimingsForTest(0L, 0L, 0L);
+
+            run(seller, () -> {
+                seller.set(null, "cG", "a", short.class, (short) 10); // Làng Kojin
+                seller.set(null, "cG", "b", byte.class, (byte) 0);
+                Object me = me(seller);
+                seller.set(me, "aL", "a", String.class, "acc_lv1");
+                seller.set(me, "aL", "h", int.class, 1001);
+                seller.set(me, "aL", "i", int.class, 1);
+                seller.set(me, "aL", "n", int.class, 1); // Lv 1!
+                seller.set(me, "aL", "q", int.class, 100);
+                seller.set(me, "aL", "a", int.class, 100);
+                seller.set(me, "aL", "b", int.class, 100);
+                Object school = make(seller, "bd");
+                seller.set(school, "bd", "a", int.class, 1);
+                seller.set(me, "aL", "a", seller.type("bd"), school);
+
+                Object[] bag = array(seller, 36);
+                Object[] worn = array(seller, 16);
+                seller.set(me, "aL", "a", bag.getClass(), bag);
+                seller.set(me, "aL", "c", worn.getClass(), worn);
+
+                // Bag[0]: locked 4+2 -> must NOT be offered
+                Object lockedItem = item(seller, 158, 2, 0, 100);
+                goodArmor(seller, lockedItem);
+                seller.set(lockedItem, "aS", "a", boolean.class, true);
+                bag[0] = lockedItem;
+
+                // Bag[1]: unlocked uninspected item (aS.c=false) -> triggers opcode 42 inspect
+                Object uninspected = item(seller, 130, 8, 1, 50);
+                seller.set(uninspected, "aS", "a", boolean.class, false);
+                seller.set(uninspected, "aS", "c", boolean.class, false);
+                bag[1] = uninspected;
+
+                // Bag[2]: unlocked 4+2 Lv30 shirt (id 158) -> surplus on Lv 1 char!
+                Object surplus = item(seller, 158, 2, 2, 100);
+                goodArmor(seller, surplus);
+                seller.set(surplus, "aS", "a", boolean.class, false);
+                bag[2] = surplus;
+
+                // Populate Friends (bP.f) & Enemies (bP.i)
+                @SuppressWarnings("unchecked")
+                Vector<Object> vFriend = (Vector<Object>) seller.field(null, "bP", "f", seller.type("cv"));
+                vFriend.clear();
+                vFriend.add(seller.type("aR").getConstructor(String.class, byte.class).newInstance("ban_a", (byte) 0));
+                @SuppressWarnings("unchecked")
+                Vector<Object> vEnemy = (Vector<Object>) seller.field(null, "bP", "i", seller.type("cv"));
+                vEnemy.clear();
+                vEnemy.add(seller.type("aR").getConstructor(String.class, byte.class).newInstance("thu_b", (byte) 0));
+            });
+
+            // 1. Send 'chodo' command -> inspects Bag[1] (cmd 42), refreshes friends/enemies (-85, -84), PMs both
+            sent.clear();
+            seller.command("chodo").get(5, TimeUnit.SECONDS);
+            long deadline = System.currentTimeMillis() + 3000L;
+            while (System.currentTimeMillis() < deadline
+                    && sent.stream().filter(p -> p.command() == -22).count() < 2) {
+                Thread.sleep(25);
+            }
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes()[0] == 3 && p.bytes()[1] == 1),
+                "chodo inspects unlocked uninspected bag[1] via opcode 42");
+            check(sent.stream().anyMatch(p -> p.command() == -30 && p.sub() == -85),
+                "chodo requests friend list (-30:-85)");
+            check(sent.stream().anyMatch(p -> p.command() == -30 && p.sub() == -84),
+                "chodo requests enemy list (-30:-84)");
+            List<Protocol.Packet> chodoPms = sent.stream().filter(p -> p.command() == -22).toList();
+            check(chodoPms.size() == 2, "chodo broadcasts PM to both friend and enemy");
+            Set<String> pmTargets = new HashSet<>();
+            for (Protocol.Packet pm : chodoPms) {
+                var in = pm.reader();
+                pmTargets.add(in.readUTF());
+                String txt = in.readUTF();
+                check("bán đồ dcs id158 quan tâm ib".equals(txt), "chodo PM text matches required format: " + txt);
+            }
+            check(pmTargets.equals(Set.of("ban_a", "thu_b")), "chodo sends PM to all friends and enemies");
+
+            // 2. Enemy thu_b replies with map-zone-x:y -> seller switches to SENDER_TRAVEL_TO_BUYER -> map 37 zone 18 -> tele (220,345) -> invite (43)
+            sent.clear();
+            receive(seller, Protocol.packet(-22, o -> {
+                o.writeUTF("thu_b");
+                o.writeUTF("t cần mua đồ dcs id(158) giao dịch tại 37-18-220:345");
+            }));
+            check(seller.trade().state() == TradeRuntime.State.SENDER_TRAVEL_TO_BUYER
+                || seller.trade().state() == TradeRuntime.State.SENDER_WAIT_PARTNER_ARRIVE,
+                "Seller enters travel/arrive flow after receiving buyer PM");
+
+            // Simulate seller arriving at Map 37 Khu 18 where thu_b (ID 6002) is standing at (220,345)
+            run(seller, () -> {
+                seller.set(null, "cG", "a", short.class, (short) 37);
+                seller.set(null, "cG", "b", byte.class, (byte) 18);
+                @SuppressWarnings("unchecked")
+                Vector<Object> vChar = (Vector<Object>) seller.field(null, "bP", "j", seller.type("cv"));
+                vChar.clear();
+                Object target = make(seller, "aL");
+                seller.set(target, "aL", "a", String.class, "thu_b");
+                seller.set(target, "aL", "h", int.class, 6002);
+                seller.set(target, "aL", "a", int.class, 220);
+                seller.set(target, "aL", "b", int.class, 345);
+                vChar.add(target);
+            });
+            long arriveDeadline = System.currentTimeMillis() + 4000L;
+            while (System.currentTimeMillis() < arriveDeadline
+                    && seller.trade().state() != TradeRuntime.State.SENDER_WAIT_PARTNER_ARRIVE) {
+                Thread.sleep(25);
+            }
+            check(seller.trade().state() == TradeRuntime.State.SENDER_WAIT_PARTNER_ARRIVE,
+                "Seller transitions to SENDER_WAIT_PARTNER_ARRIVE at Map 37 Khu 18");
+            run(seller, () -> {
+                Object me = me(seller);
+                check((Integer) seller.field(me, "aL", "a", int.class) == 220
+                    && (Integer) seller.field(me, "aL", "b", int.class) == 345,
+                    "Seller teleports to exact buyer coordinates (220,345)");
+            });
+
+            sent.clear();
+            tick(seller);
+            check(sent.stream().anyMatch(p -> p.command() == 43),
+                "Seller selects buyer charId and sends Trade Invite (opcode 43)");
+            check(seller.trade().state() == TradeRuntime.State.SENDER_WAIT_TRADE_OPEN,
+                "Seller waits for trade UI open");
+
+            // 3. Trade opens (cmd 37) -> chodo seller waits in WAIT_PARTNER_LOCK_FIRST until buyer locks first!
+            sent.clear();
+            receive(seller, Protocol.packet(37, o -> o.writeUTF("thu_b")));
+            check(seller.trade().state() == TradeRuntime.State.WAIT_PARTNER_LOCK_FIRST,
+                "chodo seller waits for buyer to lock trade first before placing item");
+            check(sent.stream().noneMatch(p -> p.command() == 45),
+                "Seller does NOT send opcode 45 before buyer locks");
+
+            // Buyer locks first (cmd 45) -> Seller immediately puts bag[2] (id 158) into tray and locks -> enters WAIT_5S_BEFORE_CONFIRM!
+            sent.clear();
+            receive(seller, Protocol.packet(45, o -> { o.writeInt(0); o.writeByte(0); }));
+            check(sent.stream().anyMatch(p -> p.command() == 45 && p.size() == 6 && p.bytes()[4] == 1 && p.bytes()[5] == 2),
+                "After buyer locks first, chodo seller puts bag[2] (id 158) and sends opcode 45");
+            check(seller.trade().state() == TradeRuntime.State.WAIT_5S_BEFORE_CONFIRM,
+                "Seller enters WAIT_5S_BEFORE_CONFIRM after both sides lock");
+            check(sent.stream().noneMatch(p -> p.command() == 46),
+                "Seller does NOT confirm (opcode 46) before 5s wait elapses");
+
+            Thread.sleep(150);
+            tick(seller);
+            check(sent.stream().anyMatch(p -> p.command() == 46),
+                "Seller confirms trade (opcode 46) after lock wait timer");
+            receive(seller, Protocol.packet(58, o -> o.writeInt(0)));
+            check(seller.trade().state() == TradeRuntime.State.IDLE,
+                "Seller returns to IDLE on trade completion (opcode 58)");
+            run(seller, () -> {
+                Object[] bag = (Object[]) seller.field(me(seller), "aL", "a", seller.type("[LaS;"));
+                check(bag[2] == null && bag[0] != null, "Only traded id158 was removed; locked item stayed untouched");
+            });
+
+            // 4. Reverse direction ('nhando'): buyer receives "bán đồ dcs id158 quan tâm ib" -> replies coords, locks first, accepts trade!
+            List<Protocol.Packet> bSent = new CopyOnWriteArrayList<>();
+            try (LegacyEngine revBuyer = new LegacyEngine(root.resolve("ChodoRevBuyer"), bSent::add, s -> {}, errors::add)) {
+                revBuyer.initialize().get();
+                revBuyer.trade().setTimingsForTest(200L, 120L, 15000L);
+                revBuyer.command("nhando").get(5, TimeUnit.SECONDS);
+                run(revBuyer, () -> {
+                    revBuyer.set(null, "cG", "a", short.class, (short) 37);
+                    revBuyer.set(null, "cG", "b", byte.class, (byte) 18);
+                    Object rMe = me(revBuyer);
+                    revBuyer.set(rMe, "aL", "a", String.class, "thu_b");
+                    revBuyer.set(rMe, "aL", "h", int.class, 6002);
+                    revBuyer.set(rMe, "aL", "i", int.class, 1);
+                    revBuyer.set(rMe, "aL", "n", int.class, 35);
+                    revBuyer.set(rMe, "aL", "q", int.class, 500);
+                    revBuyer.set(rMe, "aL", "a", int.class, 220);
+                    revBuyer.set(rMe, "aL", "b", int.class, 345);
+                    Object rSchool = make(revBuyer, "bd");
+                    revBuyer.set(rSchool, "bd", "a", int.class, 1);
+                    revBuyer.set(rMe, "aL", "a", revBuyer.type("bd"), rSchool);
+                    revBuyer.set(rMe, "aL", "a", revBuyer.type("[LaS;"), array(revBuyer, 36));
+                    revBuyer.set(rMe, "aL", "c", revBuyer.type("[LaS;"), array(revBuyer, 16));
+                });
+
+                bSent.clear();
+                receive(revBuyer, Protocol.packet(-22, o -> {
+                    o.writeUTF("acc_lv1");
+                    o.writeUTF("bán đồ dcs id158 quan tâm ib");
+                }));
+                List<Protocol.Packet> rep = bSent.stream().filter(p -> p.command() == -22).toList();
+                check(rep.size() == 1, "Reverse receiver replies PM to chodo offer");
+                var rIn = rep.get(0).reader();
+                check("acc_lv1".equals(rIn.readUTF())
+                    && "t cần mua đồ dcs id158 giao dịch tại 37-18-220:345".equals(rIn.readUTF()),
+                    "Reverse receiver formats exact buy coordinates PM");
+                check(revBuyer.trade().state() == TradeRuntime.State.RECEIVER_WAIT_INVITE,
+                    "Reverse receiver enters RECEIVER_WAIT_INVITE");
+
+                bSent.clear();
+                receive(revBuyer, Protocol.packet(43, o -> o.writeInt(1001)));
+                check(bSent.stream().anyMatch(p -> p.command() == 44), "Reverse receiver accepts trade invite (opcode 44)");
+                bSent.clear();
+                receive(revBuyer, Protocol.packet(37, o -> o.writeUTF("acc_lv1")));
+                check(bSent.stream().anyMatch(p -> p.command() == 45 && p.bytes()[4] == 0),
+                    "Reverse receiver locks trade first (opcode 45 with 0 items)");
+                receive(revBuyer, Protocol.packet(45, o -> {
+                    o.writeInt(0); o.writeByte(1);
+                    o.writeShort(158); o.writeByte(0); o.writeBoolean(false); o.writeShort(1);
+                }));
+                check(revBuyer.trade().state() == TradeRuntime.State.WAIT_5S_BEFORE_CONFIRM,
+                    "Reverse receiver enters 5s confirm wait after seller places id158 and locks");
+                Thread.sleep(150);
+                tick(revBuyer);
+                check(bSent.stream().anyMatch(p -> p.command() == 46),
+                    "Reverse receiver confirms trade (opcode 46)");
+                receive(revBuyer, Protocol.packet(58, o -> o.writeInt(0)));
+                check(revBuyer.trade().state() == TradeRuntime.State.IDLE,
+                    "Reverse receiver completes trade and returns to IDLE");
+            }
         }
     }
     private static Object field(Object o,String name)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}

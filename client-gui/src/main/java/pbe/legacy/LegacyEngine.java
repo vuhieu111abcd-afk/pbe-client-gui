@@ -1118,6 +1118,11 @@ public final class LegacyEngine implements AutoCloseable {
         if(command.equals("giaodich")||command.equals("gd")){trade.settings();return;}
         if(command.equals("giaodich on")||command.equals("gd on")){trade.configure(true,true,true);return;}
         if(command.equals("giaodich off")||command.equals("gd off")){trade.configure(false,false,false);return;}
+        if(command.equals("chodo")){trade.startManualChodoTest(false);return;}
+        if(command.equals("chodo any")){trade.startManualChodoTest(true);return;}
+        if(command.equals("chodo off")||command.equals("chodo stop")){trade.stopManualChodoTest();return;}
+        if(command.equals("nhando")){trade.enableChodoReceiveTest(false);return;}
+        if(command.equals("nhando any")){trade.enableChodoReceiveTest(true);return;}
         if(command.equals("as50")){
             boolean wasRunning=auto50Running();
             auto50().toggle();

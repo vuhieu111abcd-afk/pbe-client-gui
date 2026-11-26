@@ -729,7 +729,7 @@ public final class HeadlessCli {
             "nv49", "nv53", "nv55", "gm", "k", "nm", "npc", "layall", "catall",
             "lay", "cat", "autopk", "att", "anv", "boss", "aboss", "ask",
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
-            "s", "pt", "gd", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
+            "s", "pt", "gd", "chodo", "nhando", "nhan", "ltd", "locdo", "hsl", "ak", "dck",
             "ta", "kts", "ait", "dcvt", "avt", "dvt", "x", "pkam", "nvhn", "cave", "a",
             "nhanthuong", "claimchest", "moruong", "usechest", "openchest",
             "atpk", "atn", "atb", "v", "t", "cn", "sn", "cy", "clv",
