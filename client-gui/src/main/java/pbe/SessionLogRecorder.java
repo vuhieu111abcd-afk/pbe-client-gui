@@ -399,7 +399,8 @@ public final class SessionLogRecorder implements AutoCloseable {
             }
             state = snap.state().name();
             var engine = entry.session.legacy();
-            var live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+            var live = (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline())
+                ? engine.liveStats() : null;
             if (live != null && !live.name().isEmpty()) {
                 charName = live.name() + " (Lv " + live.level() + ")";
                 mapText = (live.map().isEmpty() ? "Map" : live.map()) + " [ID:" + live.mapId()
@@ -411,7 +412,7 @@ public final class SessionLogRecorder implements AutoCloseable {
                     mapText = snap.game().map() + " [Khu:" + snap.game().zone() + "]";
                 }
             }
-            if (autoText.equals("—") && engine != null && engine.ready()) {
+            if (autoText.equals("—") && snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline()) {
                 autoText = engine.activity();
             }
         } catch (Throwable ignored) {}

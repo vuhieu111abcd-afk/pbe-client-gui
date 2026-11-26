@@ -344,6 +344,8 @@ public final class HeadlessCli {
                                     ? "Đang đăng nhập"
                                     : "Đang đăng nhập (reconnect: " + reason + ")", true);
                                 reprintPrompt = true;
+                            } else if (snap.state() == AccountSession.State.RETRY_WAIT) {
+                                recorder.log(session, "Thử kết nối lại: " + snap.status(), false);
                             } else if (shouldPrintTransition(snap)) {
                                 out.println();
                                 printStateTransition(session, snap);
@@ -467,7 +469,7 @@ public final class HeadlessCli {
                     lastScreenRevision = engine.screen().revision();
                 }
                 GameState.View g = snap.game();
-                LegacyEngine.LiveStats live = (engine != null && engine.ready()) ? engine.liveStats() : null;
+                LegacyEngine.LiveStats live = (engine != null && engine.ready() && engine.isOnline()) ? engine.liveStats() : null;
                 String charName = (live != null && !live.name().isEmpty()) ? live.name() : g.name();
                 String mapName = (live != null && !live.map().isEmpty()) ? live.map() : g.map();
                 int mapId = live != null ? live.mapId() : -1;

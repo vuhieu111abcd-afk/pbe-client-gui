@@ -24,7 +24,7 @@ public final class AccountSession implements AutoCloseable {
         final long generation;
         final Profile profile;
         final char[] password;
-        final BlockingQueue<Action> outgoing = new ArrayBlockingQueue<>(256);
+        final BlockingQueue<Action> outgoing = new ArrayBlockingQueue<>(1024);
         final GameState game = new GameState();
         final Set<Integer> pending = new HashSet<>();
         final Map<Integer,Integer> versions = new HashMap<>();
@@ -62,6 +62,12 @@ public final class AccountSession implements AutoCloseable {
     private int resumeMapId=-1,resumeZone=-1;
     private long lastAuto50Reconnect;
     private String auto50Character="";
+    volatile long loginGateTimeoutMs = 30_000L;
+    volatile long engineInitTimeoutMs = 30_000L;
+    volatile long queuedTimeoutMs = 70_000L;
+    volatile long connectingTimeoutMs = 25_000L;
+    volatile long handshakeTimeoutMs = 40_000L;
+    volatile long watchdogIntervalMs = 1_000L;
     public AccountSession(Profile profile, ScheduledExecutorService scheduler, Semaphore loginGate) {
         this(profile,scheduler,loginGate,null);
     }
@@ -127,9 +133,15 @@ public final class AccountSession implements AutoCloseable {
         Run next = new Run(++generation, profile, password);
         run = next; sent = received = lastReceived = 0;
         setState(State.QUEUED, "Chờ lượt kết nối");
+        next.phaseSince = System.currentTimeMillis() + Math.max(0L, delayMillis);
         next.reader = daemon("pbe-read-" + profile.id(), () -> {
             try { if (delayMillis > 0) Thread.sleep(delayMillis); network(next); }
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+            catch (Throwable error) {
+                synchronized (this) {
+                    if (current(next)) fail(next, "Lỗi luồng kết nối (" + error.getClass().getSimpleName() + ")", state != State.AUTHENTICATING);
+                }
+            }
         });
         next.reader.start();
     }
@@ -145,16 +157,23 @@ public final class AccountSession implements AutoCloseable {
     private void network(Run c) {
         ScheduledFuture<?> watch = null;
         try {
-            loginGate.acquire();
+            synchronized (this) {
+                if (!current(c)) return;
+                c.phaseSince = System.currentTimeMillis();
+            }
+            watch = scheduler.scheduleAtFixedRate(() -> watchdog(c), watchdogIntervalMs, watchdogIntervalMs, TimeUnit.MILLISECONDS);
+            if (!loginGate.tryAcquire(loginGateTimeoutMs, TimeUnit.MILLISECONDS)) {
+                throw new IOException("Hàng chờ kết nối đang bận, thử lại sau");
+            }
             synchronized(this){if(!current(c)){loginGate.release();return;}c.permit=true;}
             if (dataRoot != null) {
                 LegacyEngine engine;
                 synchronized(this) {
                     if(!current(c))return;
                     c.legacy=new LegacyEngine(dataRoot.resolve("client-settings").resolve(c.profile.id().toString()),
-                        packet -> { if(Boolean.getBoolean("pbe.legacy.passive"))return; synchronized(this) { if(current(c))try {enqueue(c,game->packet);}catch(IOException e){fail(c,"Hàng đợi logic đầy",false);} } },
+                        packet -> { if(Boolean.getBoolean("pbe.legacy.passive"))return; synchronized(this) { if(current(c))try {enqueue(c,game->packet);}catch(IOException e){fail(c,"Hàng đợi logic đầy",true);} } },
                         message -> { log.event(c.generation,message); dispatchNotice(message); },
-                        message -> { synchronized(this){if(current(c))fail(c,message,false);} });
+                        message -> { synchronized(this){if(current(c))fail(c,message,true);} });
                     engine = c.legacy;
                     engine.auto50Reconnect(()->scheduler.execute(()->restartAuto50(c)),resumeAuto50);
                     engine.gearReconnect(()->scheduler.execute(()->restartGearSync(c)));
@@ -163,7 +182,7 @@ public final class AccountSession implements AutoCloseable {
                     engine.resumeLocation(resumeMapId,resumeZone);
                     engine.scheduledReconnect(()->scheduler.execute(()->scheduledReconnect(c)));
                 }
-                try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(20,TimeUnit.SECONDS); }
+                try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(engineInitTimeoutMs,TimeUnit.MILLISECONDS); }
                 catch(ExecutionException|TimeoutException e){throw new IOException("Không khởi tạo được logic client",e);}
             }
             synchronized (this) {
@@ -178,7 +197,6 @@ public final class AccountSession implements AutoCloseable {
             DataInputStream input = new DataInputStream(new BufferedInputStream(c.socket.getInputStream()));
             DataOutputStream output = new DataOutputStream(new BufferedOutputStream(c.socket.getOutputStream()));
             synchronized (this) { if (!current(c)) return; setState(State.HANDSHAKING, "Đang nhận khóa của phiên"); }
-            watch = scheduler.scheduleAtFixedRate(() -> watchdog(c), 1, 1, TimeUnit.SECONDS);
             Protocol.Packet hello = Protocol.packet(-27, out -> {});
             Protocol.write(output, null, hello); log.packet(c.generation, "→", hello);
             Protocol.Packet key = Protocol.read(input, null); log.packet(c.generation, "←", key);
@@ -214,6 +232,9 @@ public final class AccountSession implements AutoCloseable {
                     log.packet(c.generation, "←", packet);
                     legacyRef = c.legacy;
                     try { if(c.legacy!=null)c.legacy.receive(packet); receive(c, packet, pendingNotices); }
+                    catch (LinkageError | pbe.legacy.Bridge.EngineClosed e) {
+                        fail(c, "Lỗi logic xử lý gói tin (" + e.getClass().getSimpleName() + ")", true);
+                    }
                     catch (IOException | RuntimeException e) {
                         String reason = "Không tương thích payload " + packet.command() + "/" + packet.sub()
                             + " (" + e.getClass().getSimpleName() + ")";
@@ -239,6 +260,10 @@ public final class AccountSession implements AutoCloseable {
             synchronized (this) {
                 if (current(c)) fail(c, networkError(e), state != State.AUTHENTICATING);
             }
+        } catch (Throwable error) {
+            synchronized (this) {
+                if (current(c)) fail(c, "Lỗi kết nối (" + error.getClass().getSimpleName() + ")", state != State.AUTHENTICATING);
+            }
         } finally {
             if (watch != null) watch.cancel(false);
             Arrays.fill(c.password, '\0');
@@ -253,6 +278,8 @@ public final class AccountSession implements AutoCloseable {
         if (e instanceof SocketTimeoutException) return "Kết nối quá thời hạn";
         if (e instanceof EOFException) return "Server đóng kết nối";
         if (e instanceof ConnectException) return "Không kết nối được server";
+        String msg = e.getMessage();
+        if (msg != null && (msg.startsWith("Không khởi tạo được") || msg.startsWith("Hàng chờ kết nối"))) return msg;
         return "Kết nối bị ngắt (" + e.getClass().getSimpleName() + ")";
     }
     private void writeLoop(Run c, DataOutputStream out) {
@@ -283,9 +310,18 @@ public final class AccountSession implements AutoCloseable {
     private synchronized void watchdog(Run c) {
         if (!current(c)) return;
         long now = System.currentTimeMillis();
-        boolean waiting = state == State.HANDSHAKING || state == State.AUTHENTICATING || state == State.SYNCING || state == State.ENTERING;
-        if (c.writingSince > 0 && now - c.writingSince > 15_000) fail(c, "Gửi dữ liệu quá thời hạn", true);
-        else if (waiting && now - c.phaseSince > 40_000) {
+        long elapsed = now - c.phaseSince;
+        if (c.writingSince > 0 && now - c.writingSince > 15_000) {
+            fail(c, "Gửi dữ liệu quá thời hạn", true);
+            return;
+        }
+        long limitMs = switch (state) {
+            case QUEUED -> queuedTimeoutMs;
+            case CONNECTING -> connectingTimeoutMs;
+            case HANDSHAKING, AUTHENTICATING, SYNCING, ENTERING -> handshakeTimeoutMs;
+            default -> -1L;
+        };
+        if (limitMs > 0 && elapsed > limitMs) {
             String subDetail = (status != null && !status.isBlank()) ? " (" + status + ")" : "";
             String serverHint = (c.game.notice != null && !c.game.notice.isBlank()) ? " · Server: " + c.game.notice : "";
             fail(c, "Quá thời hạn ở bước " + state.label + subDetail + serverHint, true);

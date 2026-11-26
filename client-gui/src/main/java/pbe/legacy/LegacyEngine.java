@@ -64,6 +64,7 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile long lastPeriodicCaveChestAttemptAt;
     private static final String[] COMPACT_PREFIXES = {"tsnx", "tsx", "tsn", "ts", "gm", "nm", "kts", "k"};
     private static final Pattern EXPLICIT_MONSTER_PATTERN = Pattern.compile("^(tsnx|tsx)(\\d+)$", Pattern.CASE_INSENSITIVE);
+    private static final int LOGIC_QUEUE_CAPACITY = 4096;
     private static final Pattern ZONE_COOLDOWN_PATTERN = Pattern.compile("(\\d+)\\s*(?:giây|s\\b)", Pattern.CASE_INSENSITIVE);
     volatile long positiveHpStuckDeadMs = 3_000L;
     volatile long partyReviveWaitTimeoutMs = 3_000L;
@@ -116,10 +117,10 @@ public final class LegacyEngine implements AutoCloseable {
             public InputStream getResourceAsStream(String name){byte[] b=BUNDLE.get(name);return b==null?super.getResourceAsStream(name):new ByteArrayInputStream(b);}
         };
         Bridge.engines.put(loader,this);
-        worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(512),r->{
+        worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(LOGIC_QUEUE_CAPACITY),r->{
             Thread t=new Thread(group,r,"pbe-logic-events");t.setDaemon(true);t.setContextClassLoader(loader);return t;
         });
-        receiver=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(512),r->{
+        receiver=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(LOGIC_QUEUE_CAPACITY),r->{
             Thread t=new Thread(group,r,"pbe-logic-receive");t.setDaemon(true);t.setContextClassLoader(loader);return t;
         });
     }
@@ -143,6 +144,8 @@ public final class LegacyEngine implements AutoCloseable {
             controller=call(null,"bH","a",type("bH"),new Class<?>[0]);
             // Keep all image effects off; geometry and original automation remain available.
             call(null,"A","a",void.class,new Class<?>[]{boolean.class},true);
+            // Initialize map geometry class under engine loader before publishing ready=true to outside observers.
+            type("cG");
             loadExtras();gear=new GearRuntime(this);trade=new TradeRuntime(this);dailyQuest=new DailyQuestRuntime(this);cave=new CaveRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
         });
     }
@@ -150,7 +153,7 @@ public final class LegacyEngine implements AutoCloseable {
         CompletableFuture<Void> result=new CompletableFuture<>();
         if(closed){result.completeExceptionally(new IllegalStateException("Phiên đã đóng"));return result;}
         try {worker.execute(()->{try{if(closed)throw new IllegalStateException("Phiên đã đóng");settingFailure=null;work.run();if(settingFailure!=null)throw settingFailure;refreshInput();refreshState();result.complete(null);}
-            catch(Throwable e){Throwable cause=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;events.accept("Menu/lệnh: "+cause.getClass().getSimpleName()+": "+Objects.toString(cause.getMessage(),""));result.completeExceptionally(cause);}});}
+            catch(Throwable e){Throwable cause=e instanceof InvocationTargetException&&e.getCause()!=null?e.getCause():e;if(!closed&&!(cause instanceof Bridge.EngineClosed)){events.accept("Menu/lệnh: "+cause.getClass().getSimpleName()+": "+Objects.toString(cause.getMessage(),""));}result.completeExceptionally(cause);}});}
         catch(RejectedExecutionException e){result.completeExceptionally(e);}
         return result;
     }
@@ -196,68 +199,94 @@ public final class LegacyEngine implements AutoCloseable {
         Object task=field(null,"A","a",type("c"));activity=describeTask(task);
         Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
     }
+    private <T> T withEngineClassLoader(java.util.function.Supplier<T> work) {
+        Thread thread = Thread.currentThread();
+        ClassLoader previous = thread.getContextClassLoader();
+        if (previous == loader) {
+            return work.get();
+        }
+        thread.setContextClassLoader(loader);
+        try {
+            return work.get();
+        } finally {
+            thread.setContextClassLoader(previous);
+        }
+    }
+    private void startGroupThread(String name, Runnable task) {
+        Thread thread = new Thread(group, task, name);
+        thread.setDaemon(true);
+        thread.setContextClassLoader(loader);
+        thread.start();
+    }
     public LiveStats liveStats() {
         if(!ready||closed)return null;
-        checkAutoPkAmLevel();
-        try {
-            Object task=field(null,"A","a",type("c"));
-            String act=describeTask(task);
-            activity=act;
-            Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
-            if(me==null)return null;
-            String name=Objects.toString(field(me,"aL","a",String.class),"");
-            if(!name.isEmpty())characterName=name;
-            String clan=Objects.toString(field(me,"aL","b",String.class),"");
-            Object nClass=field(me,"aL","a",type("bd"));
-            String school=nClass!=null?Objects.toString(field(nClass,"bd","a",String.class),""):"";
-            int level=(Integer)field(me,"aL","n",int.class);
-            long exp=(Long)field(me,"aL","b",long.class);
-            int hp=(Integer)field(me,"aL","q",int.class);
-            int maxHp=(Integer)field(me,"aL","s",int.class);
-            int mp=(Integer)field(me,"aL","o",int.class);
-            int maxMp=(Integer)field(me,"aL","p",int.class);
-            int coin=(Integer)field(me,"aL","V",int.class);
-            int yen=(Integer)field(me,"aL","X",int.class);
-            int gold=(Integer)field(me,"aL","Y",int.class);
-            int x=(Integer)field(me,"aL","a",int.class);
-            int y=(Integer)field(me,"aL","b",int.class);
-            String map=Objects.toString(field(null,"cG","b",String.class),"");
-            int mapId=(Short)field(null,"cG","a",short.class);
-            int zone=(Byte)field(null,"cG","b",byte.class);
-            Object[] rawBag=(Object[])field(me,"aL","a",type("[LaS;"));
-            int bagCapacity=rawBag!=null?rawBag.length:0;
-            List<LiveItem> bag=new ArrayList<>();
-            if(rawBag!=null){
-                for(int i=0;i<rawBag.length;i++){
-                    Object item=rawBag[i];
-                    if(item==null)continue;
-                    Object tpl=field(item,"aS","a",type("aV"));
-                    int itemId=tpl!=null?(Short)field(tpl,"aV","a",short.class):-1;
-                    String itemName=tpl!=null?Objects.toString(field(tpl,"aV","a",String.class),"Vật phẩm #"+itemId):"Vật phẩm";
-                    int qty=Math.max(1,(Integer)field(item,"aS","d",int.class));
-                    boolean locked=(Boolean)field(item,"aS","a",boolean.class);
-                    int upgrade=(Integer)field(item,"aS","f",int.class);
-                    bag.add(new LiveItem(i,itemId,itemName,qty,locked,upgrade));
+        return withEngineClassLoader(() -> {
+            if(!ready||closed)return null;
+            checkAutoPkAmLevel();
+            try {
+                Object task=field(null,"A","a",type("c"));
+                String act=describeTask(task);
+                activity=act;
+                Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+                if(me==null)return null;
+                String name=Objects.toString(field(me,"aL","a",String.class),"");
+                if(!name.isEmpty())characterName=name;
+                String clan=Objects.toString(field(me,"aL","b",String.class),"");
+                Object nClass=field(me,"aL","a",type("bd"));
+                String school=nClass!=null?Objects.toString(field(nClass,"bd","a",String.class),""):"";
+                int level=(Integer)field(me,"aL","n",int.class);
+                long exp=(Long)field(me,"aL","b",long.class);
+                int hp=(Integer)field(me,"aL","q",int.class);
+                int maxHp=(Integer)field(me,"aL","s",int.class);
+                int mp=(Integer)field(me,"aL","o",int.class);
+                int maxMp=(Integer)field(me,"aL","p",int.class);
+                int coin=(Integer)field(me,"aL","V",int.class);
+                int yen=(Integer)field(me,"aL","X",int.class);
+                int gold=(Integer)field(me,"aL","Y",int.class);
+                int x=(Integer)field(me,"aL","a",int.class);
+                int y=(Integer)field(me,"aL","b",int.class);
+                String map=Objects.toString(field(null,"cG","b",String.class),"");
+                int mapId=(Short)field(null,"cG","a",short.class);
+                int zone=(Byte)field(null,"cG","b",byte.class);
+                Object[] rawBag=(Object[])field(me,"aL","a",type("[LaS;"));
+                int bagCapacity=rawBag!=null?rawBag.length:0;
+                List<LiveItem> bag=new ArrayList<>();
+                if(rawBag!=null){
+                    for(int i=0;i<rawBag.length;i++){
+                        Object item=rawBag[i];
+                        if(item==null)continue;
+                        Object tpl=field(item,"aS","a",type("aV"));
+                        int itemId=tpl!=null?(Short)field(tpl,"aV","a",short.class):-1;
+                        String itemName=tpl!=null?Objects.toString(field(tpl,"aV","a",String.class),"Vật phẩm #"+itemId):"Vật phẩm";
+                        int qty=Math.max(1,(Integer)field(item,"aS","d",int.class));
+                        boolean locked=(Boolean)field(item,"aS","a",boolean.class);
+                        int upgrade=(Integer)field(item,"aS","f",int.class);
+                        bag.add(new LiveItem(i,itemId,itemName,qty,locked,upgrade));
+                    }
                 }
+                return new LiveStats(name,clan,school,level,exp,hp,maxHp,mp,maxMp,coin,yen,gold,map,mapId,zone,x,y,bag.size(),bagCapacity,act,List.copyOf(bag));
+            }catch(Exception|Bridge.EngineClosed e){
+                return null;
             }
-            return new LiveStats(name,clan,school,level,exp,hp,maxHp,mp,maxMp,coin,yen,gold,map,mapId,zone,x,y,bag.size(),bagCapacity,act,List.copyOf(bag));
-        }catch(Exception e){
-            return null;
-        }
+        });
     }
     public String activity(){
         if(ready&&!closed){
-            try{
-                if(trade!=null&&trade.isPausingAuto()){
-                    activity="Đang giao dịch chia sẻ trang bị";
-                } else if(gear!=null&&gear.isPausingAuto()){
-                    activity=gear.isReturningToVillage()?"Đang về làng dọn đồ/đập đồ":
-                             (gear.isReturningToFarm()?"Đang quay lại bãi quái":"Đang xử lý tại làng");
-                } else {
-                    Object task=field(null,"A","a",type("c"));
-                    activity=describeTask(task);
-                }
-            }catch(Exception ignored){}
+            withEngineClassLoader(() -> {
+                if(!ready||closed)return null;
+                try{
+                    if(trade!=null&&trade.isPausingAuto()){
+                        activity="Đang giao dịch chia sẻ trang bị";
+                    } else if(gear!=null&&gear.isPausingAuto()){
+                        activity=gear.isReturningToVillage()?"Đang về làng dọn đồ/đập đồ":
+                                 (gear.isReturningToFarm()?"Đang quay lại bãi quái":"Đang xử lý tại làng");
+                    } else {
+                        Object task=field(null,"A","a",type("c"));
+                        activity=describeTask(task);
+                    }
+                }catch(Exception|Bridge.EngineClosed ignored){}
+                return null;
+            });
         }
         return activity;
     }
@@ -329,12 +358,15 @@ public final class LegacyEngine implements AutoCloseable {
         if(map<0)return false;
         if(map==10||map==17||map==22||map==32||map==38||map==43||map==48
             ||map==1||map==27||map==72||map==24||map==31)return true;
-        try{
-            return (Boolean)call(null,"cG","a",boolean.class,new Class<?>[]{int.class},map)
-                ||(Boolean)call(null,"cG","c",boolean.class,new Class<?>[]{int.class},map);
-        }catch(Exception e){
-            return false;
-        }
+        if(closed)return false;
+        return withEngineClassLoader(() -> {
+            try{
+                return (Boolean)call(null,"cG","a",boolean.class,new Class<?>[]{int.class},map)
+                    ||(Boolean)call(null,"cG","c",boolean.class,new Class<?>[]{int.class},map);
+            }catch(Exception|Bridge.EngineClosed e){
+                return false;
+            }
+        });
     }
     public String autoTaskCommand(){
         // Native PK temporarily owns A.a; the farming task is still stored in s.b.
@@ -1059,40 +1091,40 @@ public final class LegacyEngine implements AutoCloseable {
             if(sub.equals("member")||sub.equals("mem")){if(cave!=null)cave.setLeader(false);return;}
             if(sub.equals("claim")||sub.equals("nhanthuong")){
                 if(cave!=null){
-                    new Thread(()->{
+                    startGroupThread("manual-claim-chest",()->{
                         try {
                             notice("[HANG ĐỘNG] Bắt đầu nhận thưởng tại NPC Kanata...");
                             cave.talkKanataClaimChest(true);
                         }catch(Throwable t){
                             notice("[HANG ĐỘNG] Lỗi nhận thưởng: "+t.getMessage());
                         }
-                    },"manual-claim-chest").start();
+                    });
                     return;
                 }
             }
             if(sub.equals("moruong")||sub.equals("usechest")||sub.equals("openchest")){
                 if(cave!=null){
-                    new Thread(()->{
+                    startGroupThread("manual-open-chest",()->{
                         try {
                             cave.autoUseCaveChests();
                         }catch(Throwable t){
                             notice("[HANG ĐỘNG] Lỗi mở rương: "+t.getMessage());
                         }
-                    },"manual-open-chest").start();
+                    });
                     return;
                 }
             }
         }
         if(command.equals("nhanthuong")||command.equals("claimchest")||command.equals("nhanthuonghd")){
             if(cave!=null){
-                new Thread(()->{
+                startGroupThread("manual-claim-chest",()->{
                     try {
                         notice("[HANG ĐỘNG] Bắt đầu nhận thưởng tại NPC Kanata...");
                         cave.talkKanataClaimChest(true);
                     }catch(Throwable t){
                         notice("[HANG ĐỘNG] Lỗi nhận thưởng: "+t.getMessage());
                     }
-                },"manual-claim-chest").start();
+                });
                 return;
             } else {
                 notice("[HANG ĐỘNG] Cave module chưa khởi tạo!");
@@ -1101,13 +1133,13 @@ public final class LegacyEngine implements AutoCloseable {
         }
         if(command.equals("moruong")||command.equals("usechest")||command.equals("openchest")){
             if(cave!=null){
-                new Thread(()->{
+                startGroupThread("manual-open-chest",()->{
                     try {
                         cave.autoUseCaveChests();
                     }catch(Throwable t){
                         notice("[HANG ĐỘNG] Lỗi mở rương: "+t.getMessage());
                     }
-                },"manual-open-chest").start();
+                });
                 return;
             } else {
                 notice("[HANG ĐỘNG] Cave module chưa khởi tạo!");
@@ -1116,13 +1148,14 @@ public final class LegacyEngine implements AutoCloseable {
         }
         if(command.equals("dapdo")){gear.settings();return;}
         if(command.equals("giaodich")||command.equals("gd")){trade.settings();return;}
-        if(command.equals("giaodich on")||command.equals("gd on")){trade.configure(true,true,true);return;}
-        if(command.equals("giaodich off")||command.equals("gd off")){trade.configure(false,false,false);return;}
+        if(command.equals("giaodich on")||command.equals("gd on")){trade.configure(true);return;}
+        if(command.equals("giaodich off")||command.equals("gd off")){trade.configure(false);return;}
         if(command.equals("chodo")){trade.startManualChodoTest(false);return;}
         if(command.equals("chodo any")){trade.startManualChodoTest(true);return;}
         if(command.equals("chodo off")||command.equals("chodo stop")){trade.stopManualChodoTest();return;}
         if(command.equals("nhando")){trade.enableChodoReceiveTest(false);return;}
         if(command.equals("nhando any")){trade.enableChodoReceiveTest(true);return;}
+        if(command.equals("nhando off")||command.equals("nhando stop")){trade.stopManualChodoTest();return;}
         if(command.equals("as50")){
             boolean wasRunning=auto50Running();
             auto50().toggle();
@@ -1337,7 +1370,8 @@ public final class LegacyEngine implements AutoCloseable {
                 if(dailyQuest!=null)dailyQuest.received(pkt);
                 if(cave!=null)cave.received(pkt);
                 if(System.currentTimeMillis()-stateAt>1000 || (packet.command()==-30&&packet.sub()==-127))refreshState();
-            }catch(Exception|LinkageError e){fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
+            }catch(Bridge.EngineClosed ignored){if(!closed)fatal.accept("Logic phiên bị đóng bất ngờ");}
+            catch(Exception|LinkageError e){if(!closed)fatal.accept("Logic không đọc được opcode "+packet.command()+"/"+packet.sub()+" ("+e.getClass().getSimpleName()+")");}
             finally{pendingBytes.addAndGet(-packet.size());}
         }); }catch(RejectedExecutionException e){pendingBytes.addAndGet(-packet.size());if(!closed)fatal.accept("Hàng đợi nhận của logic client đầy");}
     }
@@ -1356,6 +1390,7 @@ public final class LegacyEngine implements AutoCloseable {
             try{set(null,"s","b",type("c"),null);}catch(Throwable ignored){}
             try{set(null,"cG","c",boolean.class,false);}catch(Throwable ignored){}
         }
+        if(trade!=null)trade.onOnline();
         if(resumeAuto50||!resumeTaskCommand.isEmpty()||(cave!=null&&cave.shouldResumeOnReconnect())||(dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect()))resumeAutomation();
         }));}catch(RejectedExecutionException e){if(!closed)fatal.accept("Không khởi động được logic phiên");}
     }

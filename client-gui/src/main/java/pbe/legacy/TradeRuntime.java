@@ -5,12 +5,13 @@ import java.io.*;
 import java.lang.reflect.Array;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.regex.*;
 import javax.microedition.lcdui.*;
 
 /**
- * Tự động giao dịch chia sẻ trang bị dư đủ dòng (4 dòng thường + 2 dòng kích ẩn, không khóa)
- * cho người chơi đang thiếu trong cùng khu up.
+ * Tự động cho/nhận trang bị dư đủ dòng (4 dòng thường + 2 dòng kích ẩn, không khóa)
+ * qua danh sách Bạn bè & Thù địch đang online (Menu 18).
  */
 public final class TradeRuntime {
     public enum State {
@@ -20,6 +21,7 @@ public final class TradeRuntime {
         SENDER_WAIT_PARTNER_ARRIVE,
         SENDER_WAIT_TRADE_OPEN,
         WAIT_PARTNER_LOCK_FIRST,
+        SENDER_WAIT_NEXT_COORDS,
         RECEIVER_WAIT_INVITE,
         RECEIVER_WAIT_TRADE_OPEN,
         WAIT_BOTH_LOCKED,
@@ -32,14 +34,48 @@ public final class TradeRuntime {
 
     private record TemplateMeta(int id, int kind, int level, int gender, int sys, String name) {}
 
+    private record PendingWinner(String winnerName, int itemId, Object itemRef, long chosenAt) {}
+
+    private record QueuedTradeJob(String partnerName, int itemId, int mapId, int zoneId, int x, int y, long enqueuedAt) {}
+
+    private record WantedRequest(String senderName, OfferInfo offer, long sentAt) {}
+
+    private static final class ActiveOffer {
+        final int itemId;
+        final Object itemRef;
+        final Set<String> sentTo = ConcurrentHashMap.newKeySet();
+        final Set<String> needers = ConcurrentHashMap.newKeySet();
+        final long sentAt;
+        final long collectDeadline;
+
+        ActiveOffer(int itemId, Object itemRef, Collection<String> targets, long sentAt, long collectDeadline) {
+            this.itemId = itemId;
+            this.itemRef = itemRef;
+            this.sentTo.addAll(targets);
+            this.sentAt = sentAt;
+            this.collectDeadline = collectDeadline;
+        }
+    }
+
     private static final String RECORD = "TradeSettings";
     private static final Map<Integer, TemplateMeta> KNOWN_TEMPLATES = new ConcurrentHashMap<>();
+
     private static final Pattern OFFER_ID_PATTERN = Pattern.compile("\\((\\d+)\\)");
     private static final Pattern CHODO_OFFER_PATTERN = Pattern.compile(
         "(?i)(?:b[aá]n|cho)\\s*(?:đ[oồ]|do).*?\\bid\\s*\\(?\\s*(\\d+)\\s*\\)?"
     );
+    private static final Pattern I_NEED_PATTERN = Pattern.compile(
+        "(?i)\\bi\\s*need\\s*(?:id\\s*\\(?\\s*(\\d+)\\s*\\)?|(\\d+))"
+    );
+    private static final Pattern CONGRATS_PATTERN = Pattern.compile(
+        "(?i)xin\\s*ch[uú]c\\s*m[uừ]ng(?:\\s*id\\s*\\(?\\s*(\\d+)\\s*\\)?)?"
+    );
+    private static final Pattern GOOD_LUCK_PATTERN = Pattern.compile("(?i)^good\\s*luck\\b");
+    private static final Pattern KOJIN_FALLBACK_PATTERN = Pattern.compile(
+        "(?i)(?:kojin|10\\s*-\\s*20).*?\\bid\\s*\\(?\\s*(\\d+)\\s*\\)?"
+    );
     private static final Pattern CHODO_BUY_PATTERN = Pattern.compile(
-        "(?i)c[aầ]n\\s*mua.*?(?:id\\s*\\(?\\s*(\\d+)\\s*\\)?).*?(?:t[aạ]i|giao\\s*d[iị]ch\\s*t[aạ]i)?\\s*(-?\\d+)\\s*[-\\s]+(-?\\d+)\\s*[-\\s]+(-?\\d+)\\s*[:,]\\s*(-?\\d+)"
+        "(?i)(?:c[aầ]n\\s*mua.*?)?\\bid\\s*\\(?\\s*(\\d+)\\s*\\)?[^\\d]{0,40}?(\\d+)\\s*[-\\s]+(\\d+)\\s*[-\\s]+(\\d+)\\s*[:,]\\s*(\\d+)"
     );
     private static final Pattern COORD_PATTERN = Pattern.compile(
         "(?i)to[aạ]\\s*đ[oộ]\\s*giao\\s*d[iị]ch\\s*:\\s*map\\s*(-?\\d+)\\s*khu\\s*(-?\\d+)\\s*\\(\\s*(-?\\d+)\\s*,\\s*(-?\\d+)\\s*\\)"
@@ -56,53 +92,67 @@ public final class TradeRuntime {
     private volatile int partnerCharId = -1;
     private volatile Object activeOfferItem;
     private volatile int activeOfferSlot = -1;
+    private volatile int chodoTargetItemId = -1;
+    private volatile int activeReceiverItemId = -1;
     private volatile int rendezvousMap = -1;
     private volatile int rendezvousZone = -1;
     private volatile int rendezvousX = -1;
     private volatile int rendezvousY = -1;
     private volatile long stateStartedAt;
     private volatile long bothLockedAt;
-    private volatile long collectWindowMs = 2500L;
+    private volatile boolean kojinFallbackTried;
+    private volatile boolean receiverTravelingToKojin;
+
+    // Configurable timings (overridden in unit tests)
+    private volatile long collectWindowMs = 3500L;
     private volatile long lockWaitMs = 5050L;
     private volatile long tradeTimeoutMs = 20000L;
+    private volatile long receiverWaitInviteTimeoutMs = 180_000L;
+    private volatile long partnerArriveTimeoutMs = 15_000L;
+    private volatile long kojinArriveTimeoutMs = 60_000L;
+    private volatile long winnerCoordTimeoutMs = 20_000L;
+    private volatile long nextWinnerWaitMs = 6_000L;
+    private volatile long unwantedReofferCooldownMs = 120_000L;
+    private volatile long reofferAfterCancelDelayMs = 2_000L;
+    private volatile long friendRefreshIntervalMs = 20_000L;
+    private volatile long chodoInspectWaitMs = 3500L;
+    private volatile long chodoFriendWaitMs = 1500L;
+    private volatile long chodoPmDelayMs = 250L;
 
-    // Saved farming auto state while paused for trading
+    // Saved farming auto state (Level 2 savedActive / Level 1 savedFarm)
     private volatile boolean pausedAutoForTrade;
     private volatile int savedFarmMap = -1;
     private volatile int savedFarmZone = -1;
     private volatile String savedFarmCommand = "";
 
-    // Receiver pending acceptance state
-    private volatile String pendingAcceptedSender;
-    private volatile OfferInfo pendingAcceptedOffer;
-    private volatile long pendingAcceptedAt;
+    // Sender & Receiver multi-item tracking
+    private final Map<Integer, ActiveOffer> activeOffers = new ConcurrentHashMap<>();
+    private final Map<Integer, PendingWinner> pendingWinners = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<QueuedTradeJob> pendingSellerQueue = new ConcurrentLinkedQueue<>();
+    private final Map<Integer, Long> itemReofferNotBefore = new ConcurrentHashMap<>();
+    private final Map<Object, Set<String>> messagedOnlinePerItem = new IdentityHashMap<>();
+    private final Map<Integer, WantedRequest> wantedRequests = new ConcurrentHashMap<>();
+    private final ConcurrentLinkedQueue<Integer> pendingReceiverWins = new ConcurrentLinkedQueue<>();
     private volatile Object[] stagedPartnerItems;
 
-    // Sender per-item broadcast tracking
-    private static final class SurplusOfferState {
-        final Set<String> messagedPlayers = new LinkedHashSet<>();
-        final Set<String> acceptors = new LinkedHashSet<>();
-        final Set<String> rejectors = new LinkedHashSet<>();
-        long firstOfferSentAt;
-        long lastOfferSentAt;
-    }
+    // Friend/Enemy refresh & online tracking
+    private volatile long lastFriendRefreshRequestedAt;
+    private volatile long lastScanAt;
+    private volatile long nextAutoInspectAt;
+    private volatile Set<String> lastOnlineSnapshot = Set.of();
 
-    private final Map<Object, SurplusOfferState> surplusStates = new IdentityHashMap<>();
-    private int lastBroadcastMap = -1;
-    private int lastBroadcastZone = -1;
-    private long nextTick;
-    private final java.util.concurrent.atomic.AtomicBoolean inTick = new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile Thread pauseTicker;
+    // Background ticker & worker threads
+    private final AtomicBoolean inTick = new AtomicBoolean();
+    private volatile Thread tradeTicker;
+    private volatile Thread activeWorker;
+
+    // Manual chodo / nhando test mode flags
     private volatile boolean chodoActive;
+    private volatile boolean chodoSellerActive;
     private volatile boolean chodoAllowAny;
     private volatile boolean chodoPendingLockWaitPartner;
-    private volatile int chodoTargetItemId = -1;
     private final Set<Integer> chodoOfferedIds = ConcurrentHashMap.newKeySet();
-    private volatile Thread chodoWorker;
-    private volatile long chodoInspectWaitMs = 3500L;
-    private volatile long chodoFriendWaitMs = 1500L;
-    private volatile long chodoPmDelayMs = 250L;
-    private volatile long nextAutoInspectAt;
+
     private final Object tradeLock = new Object();
 
     TradeRuntime(LegacyEngine e) throws Exception {
@@ -118,6 +168,10 @@ public final class TradeRuntime {
                 }
             } catch (Exception ignored) {}
         }
+        if (enabled) {
+            giveEnabled = true;
+            receiveEnabled = true;
+        }
     }
 
     public boolean enabled() { return enabled; }
@@ -125,11 +179,27 @@ public final class TradeRuntime {
     public boolean receiveEnabled() { return enabled && receiveEnabled; }
     public State state() { return state; }
     public String partnerName() { return partnerName; }
+    public boolean chodoActive() { return chodoActive; }
+    public int queuedTradesCount() { return pendingSellerQueue.size(); }
 
     public void setTimingsForTest(long collectMs, long lockMs, long timeoutMs) {
         this.collectWindowMs = Math.max(0L, collectMs);
         this.lockWaitMs = Math.max(0L, lockMs);
         this.tradeTimeoutMs = Math.max(1000L, timeoutMs);
+        this.partnerArriveTimeoutMs = Math.max(1000L, timeoutMs);
+        this.kojinArriveTimeoutMs = Math.max(1000L, timeoutMs);
+        this.chodoFriendWaitMs = 0L;
+        this.chodoPmDelayMs = 0L;
+        this.reofferAfterCancelDelayMs = 0L;
+    }
+
+    public void setReceiverWaitTimeoutForTest(long waitMs) {
+        this.receiverWaitInviteTimeoutMs = Math.max(100L, waitMs);
+    }
+
+    public void setWinnerCoordTimeoutForTest(long coordMs, long nextWaitMs) {
+        this.winnerCoordTimeoutMs = Math.max(100L, coordMs);
+        this.nextWinnerWaitMs = Math.max(0L, nextWaitMs);
     }
 
     public void setChodoTimingsForTest(long inspectWaitMs, long friendWaitMs, long pmDelayMs) {
@@ -138,8 +208,6 @@ public final class TradeRuntime {
         this.chodoPmDelayMs = Math.max(0L, pmDelayMs);
     }
 
-    public boolean chodoActive() { return chodoActive; }
-
     public boolean isTrading() {
         return state != State.IDLE && state != State.COLLECTING_REPLIES;
     }
@@ -147,42 +215,49 @@ public final class TradeRuntime {
     public boolean isPausingAuto() {
         if (!enabled) return false;
         if (pausedAutoForTrade || isTrading()) {
-            if (!e.closed) ensurePauseTicker();
+            if (!e.closed) ensureBackgroundTicker();
             return true;
         }
         return false;
     }
 
-    private void ensurePauseTicker() {
-        if (!e.isOnline()) return;
-        Thread cur = pauseTicker;
+    void onOnline() {
+        if (enabled && !e.closed) {
+            ensureBackgroundTicker();
+        }
+    }
+
+    private void ensureBackgroundTicker() {
+        if (!e.isOnline() || !enabled || e.closed) return;
+        Thread cur = tradeTicker;
         if (cur != null && cur.isAlive()) return;
         synchronized (this) {
-            if (!e.isOnline()) return;
-            if (pauseTicker != null && pauseTicker.isAlive()) return;
-            pauseTicker = new Thread(e.group(), () -> {
-                while (!e.closed && enabled && isPausingAuto()) {
+            if (!e.isOnline() || !enabled || e.closed) return;
+            if (tradeTicker != null && tradeTicker.isAlive()) return;
+            tradeTicker = new Thread(e.group(), () -> {
+                while (!e.closed && enabled && e.isOnline()) {
                     try {
                         tick();
                     } catch (Throwable ignored) {}
                     try {
-                        Thread.sleep(200);
+                        long sleepMs = (pausedAutoForTrade || isTrading() || !activeOffers.isEmpty()) ? 150L : 400L;
+                        Thread.sleep(sleepMs);
                     } catch (InterruptedException ex) {
                         break;
                     }
                 }
-            }, "pbe-trade-pause-ticker");
-            pauseTicker.setDaemon(true);
-            pauseTicker.setContextClassLoader(e.loader());
-            pauseTicker.start();
+            }, "pbe-trade-ticker");
+            tradeTicker.setDaemon(true);
+            tradeTicker.setContextClassLoader(e.loader());
+            tradeTicker.start();
         }
     }
 
     void close() {
-        Thread t = pauseTicker;
+        Thread t = tradeTicker;
         if (t != null) t.interrupt();
-        Thread cw = chodoWorker;
-        if (cw != null) cw.interrupt();
+        Thread w = activeWorker;
+        if (w != null) w.interrupt();
     }
 
     private void saveSettings() throws Exception {
@@ -196,38 +271,42 @@ public final class TradeRuntime {
         e.record(RECORD, bytes.toByteArray());
     }
 
+    public void configure(boolean on) throws Exception {
+        configure(on, on, on);
+    }
+
     public void configure(boolean on, boolean give, boolean receive) throws Exception {
-        this.enabled = on && (give || receive);
-        this.giveEnabled = give && this.enabled;
-        this.receiveEnabled = receive && this.enabled;
+        boolean active = on && (give || receive);
+        this.enabled = active;
+        this.giveEnabled = active;
+        this.receiveEnabled = active;
         if (!this.enabled) {
-            cancelActiveTrade("Đã tắt menu Giao dịch");
-            surplusStates.clear();
+            cancelActiveTrade("Đã tắt Menu Giao dịch");
+            clearTradeQueues();
+            Thread t = tradeTicker;
+            if (t != null) t.interrupt();
+        } else {
+            ensureBackgroundTicker();
         }
         saveSettings();
         e.notice(this.enabled
-            ? ("Giao dịch: đã bật [Cho đồ dư 4+2: " + (this.giveEnabled ? "Bật" : "Tắt")
-                + ", Nhận đồ thiếu: " + (this.receiveEnabled ? "Bật" : "Tắt") + "]")
-            : "Giao dịch: đã tắt");
+            ? "Giao dịch (Menu 18): ĐÃ BẬT — luôn lắng nghe cho/nhận đồ Bạn bè & Thù địch"
+            : "Giao dịch (Menu 18): ĐÃ TẮT");
     }
 
     public void settings() {
         Form f = new Form("Giao dịch · Chia sẻ trang bị");
         ChoiceGroup modes = new ChoiceGroup("Chế độ hoạt động", 2, new String[]{
-            "Bật tự động giao dịch trang bị",
-            "Tự nhắn tin cho đồ dư (đủ 4 dòng thường + 2 kích ẩn, không khóa)",
-            "Tự nhận đồ còn thiếu khi có người trong khu nhắn"
+            "Bật tự động cho/nhận đồ (Bạn bè & Thù địch)"
         }, null);
         modes.setSelectedIndex(0, enabled);
-        modes.setSelectedIndex(1, giveEnabled);
-        modes.setSelectedIndex(2, receiveEnabled);
         f.append(modes);
 
-        f.append("Quy trình hoạt động:\n"
-            + "1. Khi nhặt được trang bị không khóa đủ 4 dòng thường + 2 dòng kích ẩn mà nhân vật không cần dùng, bot tự nhắn tin riêng cho toàn bộ người chơi trong khu up (và nhắn luôn cho người mới vào khu nếu đồ chưa ai lấy).\n"
-            + "2. Người chơi bật tính năng này nếu đang thiếu món đó sẽ tự động rep 'accept', nếu không cần sẽ rep 'reject'.\n"
-            + "3. Ưu tiên chọn người nhận: (1) Cùng nhóm (ngẫu nhiên nếu nhiều người) -> (2) Bạn bè / Thù địch -> (3) Người khác.\n"
-            + "4. Cả 2 tạm tắt auto, hẹn gặp cạnh Cột khu (NPC 13), mời giao dịch -> đặt đồ không khóa -> cả 2 bấm Khóa -> chờ đủ 5 giây -> bấm Đồng ý -> tự bật lại auto ở đúng Map & Khu đã lưu.");
+        f.append("Quy trình tự động (bật 1 nút — chạy nền & an toàn):\n"
+            + "1. Khi có đồ đủ option 1 (>= 4 dòng) + option 2 (>= 2 dòng kích ẩn, không tính kích cấp độ), không khóa và mình không dùng (KHÔNG ở Hang động), bot nhắn cho Bạn bè/Thù địch đang online: \"bán đồ dcs id<id> quan tâm ib\".\n"
+            + "2. Người thiếu/đồ chưa đủ chỉ số tự động trả lời \"i need id<id>\" (vẫn auto bình thường).\n"
+            + "3. Người cho chọn ngẫu nhiên 1 người nhắn \"xin chúc mừng id<id>\", các người còn lại nhận \"good luck\" và tiếp tục auto.\n"
+            + "4. Người trúng dừng auto chạy ra Cột khu (NPC 13) gửi tọa độ và chờ tối đa 3 phút. Nếu nhiều món cùng lúc, người cho giao dịch lần lượt từng người (hoặc hẹn về Làng Kojin Map 10 Khu 20 nếu không sang map được). Nếu không thấy đối tác sẽ tự hủy và rao lại món đồ.");
 
         Command save = new Command("Lưu", 4, 0), back = new Command("Quay lại", 2, 0);
         f.addCommand(save);
@@ -235,14 +314,8 @@ public final class TradeRuntime {
         f.setCommandListener((c, d) -> {
             try {
                 if (c == save) {
-                    boolean master = modes.isSelected(0);
-                    boolean give = modes.isSelected(1);
-                    boolean rec = modes.isSelected(2);
-                    if (master && !give && !rec) {
-                        give = true;
-                        rec = true;
-                    }
-                    configure(master, give, rec);
+                    boolean on = modes.isSelected(0);
+                    configure(on);
                 }
                 e.rootMenu();
             } catch (Exception ex) {
@@ -250,6 +323,17 @@ public final class TradeRuntime {
             }
         });
         e.display(f);
+    }
+
+    private void clearTradeQueues() {
+        activeOffers.clear();
+        pendingWinners.clear();
+        pendingSellerQueue.clear();
+        itemReofferNotBefore.clear();
+        messagedOnlinePerItem.clear();
+        wantedRequests.clear();
+        pendingReceiverWins.clear();
+        chodoOfferedIds.clear();
     }
 
     // --- Reflection helpers ---
@@ -312,9 +396,8 @@ public final class TradeRuntime {
         } catch (Throwable ignored) {}
     }
 
-    /**
-     * Kiểm tra vũ khí (kind == 1) có đúng môn phái / hệ của nhân vật hay không.
-     */
+    // --- Gear Compatibility & Surplus/Need Detection ---
+
     boolean isWeaponForMySchool(Object me, int itemId, int itemSys, String itemName) throws Exception {
         Object school = get(me, "aL", "a", e.type("bd"));
         int cls = school == null ? 0 : number(school, "bd", "a");
@@ -363,7 +446,7 @@ public final class TradeRuntime {
 
     /**
      * Kiểm tra nhân vật có đang CẦN món đồ này để mặc hay không.
-     * Nếu trả về false cho một món đồ 4+2 không khóa trong túi -> đó là đồ dư để đem giao dịch.
+     * Nếu trả về false cho một món đồ 4+2 không khóa trong túi -> đó là đồ dư để đem cho.
      */
     public boolean needsItemInBag(Object me, Object item) throws Exception {
         if (me == null || item == null || template(item) == null) return false;
@@ -397,7 +480,6 @@ public final class TradeRuntime {
             }
         }
 
-        // Nếu đang chưa mặc hoặc mặc đồ yếu hơn, kiểm tra xem trong túi có món khác cùng loại tốt hơn hẳn (hoặc bằng nhưng đứng trước) không
         Object[] bag = items(me, "a");
         if (bag != null) {
             int mySlot = gear.exactBagSlot(me, item);
@@ -427,17 +509,14 @@ public final class TradeRuntime {
         if (gear == null || gear.isBaitItem(me, item)) return false;
         int k = kind(item);
         if (k < 0 || k > 9) return false;
-        // Phải là đồ KHÔNG KHÓA
-        if (flag(item, "aS", "a")) return false;
-        // Đã kiểm tra chỉ số và đủ 4 dòng thường + 2 dòng kích ẩn
+        if (flag(item, "aS", "a")) return false; // Phải không khóa
         if (!flag(item, "aS", "c") || !gear.hasSufficientOptions(item)) return false;
         registerTemplateMeta(item);
-        // Bản thân không cần dùng món này
         return !needsItemInBag(me, item);
     }
 
     /**
-     * Kiểm tra phía người nhận (Receiver) có đang thiếu món đồ được nhắn trong tin nhắn không.
+     * Kiểm tra phía người nhận (Receiver): món này mình chưa có trên người hoặc món trên người chưa đủ chỉ số (hoặc cấp thấp hơn).
      */
     public boolean needsOfferedItem(Object me, OfferInfo offer) throws Exception {
         if (me == null || offer == null) return false;
@@ -475,11 +554,6 @@ public final class TradeRuntime {
         return true;
     }
 
-    public String formatOfferMessage(Object item) {
-        registerTemplateMeta(item);
-        return "Mình có " + displayItemName(item);
-    }
-
     public OfferInfo parseOfferMessage(String text) {
         if (text == null) return null;
         String trimmed = text.trim();
@@ -490,6 +564,9 @@ public final class TradeRuntime {
                 int itemId = Integer.parseInt(chodoMatcher.group(1));
                 OfferInfo fromTpl = resolveOfferById(itemId, trimmed);
                 if (fromTpl != null) return fromTpl;
+                if (chodoAllowAny) {
+                    return new OfferInfo(itemId, -1, 1, 2, 0, "Trang bị (" + itemId + ")");
+                }
             } catch (NumberFormatException ignored) {}
         }
         if (!lower.startsWith("mình có ") && !lower.startsWith("minh co ") && !lower.startsWith("t có ") && !lower.startsWith("t co ")) {
@@ -505,8 +582,10 @@ public final class TradeRuntime {
         if (itemId >= 0) {
             OfferInfo fromTpl = resolveOfferById(itemId, trimmed);
             if (fromTpl != null) return fromTpl;
+            if (chodoAllowAny) {
+                return new OfferInfo(itemId, -1, 1, 2, 0, "Trang bị (" + itemId + ")");
+            }
         }
-        // Fallback: tìm theo tên trong KNOWN_TEMPLATES
         for (TemplateMeta meta : KNOWN_TEMPLATES.values()) {
             String baseName = meta.name.replaceAll("\\s*\\(\\d+\\)$", "").trim().toLowerCase(Locale.ROOT);
             if (!baseName.isEmpty() && lower.contains(baseName)) {
@@ -580,27 +659,7 @@ public final class TradeRuntime {
         return 0;
     }
 
-    // --- Zone, Party, Friend & Enemy Lookup ---
-
-    @SuppressWarnings("unchecked")
-    List<String> playersInZone() {
-        List<String> names = new ArrayList<>();
-        try {
-            Object me = player();
-            String myName = me != null ? Objects.toString(get(me, "aL", "a", String.class), "") : "";
-            Vector<Object> vChar = (Vector<Object>) get(null, "bP", "j", e.type("cv"));
-            if (vChar != null) {
-                for (Object ch : vChar.toArray()) {
-                    if (ch == null) continue;
-                    String n = Objects.toString(get(ch, "aL", "a", String.class), "").trim();
-                    if (!n.isEmpty() && !n.equals(myName) && !names.contains(n)) {
-                        names.add(n);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return names;
-    }
+    // --- Zone, Online Friend & Enemy Lookup ---
 
     @SuppressWarnings("unchecked")
     Object findCharInZone(String name) {
@@ -619,27 +678,6 @@ public final class TradeRuntime {
             }
         } catch (Throwable ignored) {}
         return null;
-    }
-
-    @SuppressWarnings("unchecked")
-    List<String> collectFriendsAndEnemies() {
-        Set<String> result = new LinkedHashSet<>();
-        try {
-            Object me = player();
-            String myName = me != null ? Objects.toString(get(me, "aL", "a", String.class), "").trim() : "";
-            for (String fieldName : new String[]{"f", "h", "i"}) {
-                Vector<Object> vec = (Vector<Object>) get(null, "bP", fieldName, e.type("cv"));
-                if (vec == null) continue;
-                for (Object entry : vec.toArray()) {
-                    if (entry == null) continue;
-                    String n = Objects.toString(get(entry, "aR", "a", String.class), "").trim();
-                    if (!n.isEmpty() && !n.equalsIgnoreCase(myName)) {
-                        result.add(n);
-                    }
-                }
-            }
-        } catch (Throwable ignored) {}
-        return List.copyOf(result);
     }
 
     @SuppressWarnings("unchecked")
@@ -666,79 +704,29 @@ public final class TradeRuntime {
         }
     }
 
+    /**
+     * Thu thập danh sách Bạn bè (bP.f) và Thù địch (bP.i) ĐANG ONLINE (aR.a thuộc 1..3, bỏ 0 offline & 4 lời mời chờ).
+     */
     @SuppressWarnings("unchecked")
-    public boolean isPartyMember(String playerName) {
-        if (playerName == null || playerName.isEmpty()) return false;
+    public List<String> collectOnlineFriendsAndEnemies() {
+        Set<String> result = new LinkedHashSet<>();
         try {
-            Vector<Object> vParty = (Vector<Object>) get(null, "bP", "d", e.type("cv"));
-            if (vParty != null) {
-                for (Object member : vParty.toArray()) {
-                    if (member == null) continue;
-                    String n = Objects.toString(get(member, "bf", "a", String.class), "").trim();
-                    if (playerName.equals(n)) return true;
-                }
-            }
-        } catch (Throwable ignored) {}
-        return false;
-    }
-
-    @SuppressWarnings("unchecked")
-    public boolean isFriendOrEnemy(String playerName) {
-        if (playerName == null || playerName.isEmpty()) return false;
-        try {
-            for (String fieldName : new String[]{"f", "h", "i"}) {
+            Object me = player();
+            String myName = me != null ? Objects.toString(get(me, "aL", "a", String.class), "").trim() : "";
+            for (String fieldName : new String[]{"f", "i"}) {
                 Vector<Object> vec = (Vector<Object>) get(null, "bP", fieldName, e.type("cv"));
-                if (vec != null) {
-                    for (Object entry : vec.toArray()) {
-                        if (entry == null) continue;
-                        String n = Objects.toString(get(entry, "aR", "a", String.class), "").trim();
-                        if (playerName.equals(n)) return true;
+                if (vec == null) continue;
+                for (Object entry : vec.toArray()) {
+                    if (entry == null) continue;
+                    String n = Objects.toString(get(entry, "aR", "a", String.class), "").trim();
+                    byte status = (Byte) get(entry, "aR", "a", byte.class);
+                    if (!n.isEmpty() && !n.equalsIgnoreCase(myName) && status >= 1 && status <= 3) {
+                        result.add(n);
                     }
                 }
             }
-            if ((Boolean) e.call(null, "K", "a", boolean.class, new Class<?>[]{String.class}, playerName)) {
-                return true;
-            }
         } catch (Throwable ignored) {}
-        return false;
-    }
-
-    /**
-     * Chọn người nhận theo đúng thứ tự ưu tiên:
-     * 1. Cùng nhóm (nếu nhiều người cùng nhóm accept -> chọn ngẫu nhiên 1 người)
-     * 2. Bạn bè hoặc Thù địch (ngẫu nhiên nếu nhiều người)
-     * 3. Người chơi khác ngoài danh sách bạn bè/thù địch/nhóm
-     */
-    public String selectRecipient(Collection<String> acceptors) {
-        if (acceptors == null || acceptors.isEmpty()) return null;
-        List<String> inZone = playersInZone();
-        List<String> pool = new ArrayList<>();
-        for (String acc : acceptors) {
-            if (acc != null && !acc.isBlank() && (inZone.isEmpty() || inZone.contains(acc))) {
-                pool.add(acc);
-            }
-        }
-        if (pool.isEmpty()) return null;
-
-        List<String> tier1Party = new ArrayList<>();
-        List<String> tier2FriendEnemy = new ArrayList<>();
-        List<String> tier3Others = new ArrayList<>();
-
-        for (String candidate : pool) {
-            if (isPartyMember(candidate)) {
-                tier1Party.add(candidate);
-            } else if (isFriendOrEnemy(candidate)) {
-                tier2FriendEnemy.add(candidate);
-            } else {
-                tier3Others.add(candidate);
-            }
-        }
-
-        List<String> chosenTier = !tier1Party.isEmpty()
-            ? tier1Party
-            : (!tier2FriendEnemy.isEmpty() ? tier2FriendEnemy : tier3Others);
-        int idx = ThreadLocalRandom.current().nextInt(chosenTier.size());
-        return chosenTier.get(idx);
+        return List.copyOf(result);
     }
 
     // --- Safe Spot (Cột khu - NPC 13) & Movement ---
@@ -792,7 +780,31 @@ public final class TradeRuntime {
         e.call(service(), "bK", "a", void.class, new Class<?>[]{String.class, String.class}, toPlayer, message);
     }
 
-    // --- Pause & Resume Farming Auto ---
+    // --- Cave & Busy Exclusion Gates ---
+
+    private boolean isCaveBlocked(int curMap) {
+        if (e.cave() != null && (e.cave().isRunning() || e.cave().shouldResumeOnReconnect())) {
+            return true;
+        }
+        return CaveRuntime.isCaveMapId(curMap);
+    }
+
+    private boolean isBusyOtherWork(Object me) {
+        try {
+            int curMap = (Short) get(null, "cG", "a", short.class);
+            if (isCaveBlocked(curMap)) return true;
+            if (e.dailyQuest() != null && e.dailyQuest().isRunning()) return true;
+            if (e.gear() != null && (e.gear().isBusyWithVillage() || e.gear().isPausingAuto())) return true;
+            if (e.isPkNegativeActive()) return true;
+            if (me != null) {
+                boolean dead = (Boolean) e.call(null, "c", "a", boolean.class, new Class<?>[]{e.type("aL")}, me);
+                if (dead || number(me, "aL", "q") <= 0) return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    // --- Pause & Resume Farming Auto (2-Layer savedActive) ---
 
     private void saveAndPauseAuto(String reason) {
         try {
@@ -804,21 +816,33 @@ public final class TradeRuntime {
                 try { isAuto50 = e.type("Auto50Task").isInstance(task); } catch (Throwable ignored) {}
             }
             if (!pausedAutoForTrade) {
-                savedFarmMap = curMap >= 0 ? curMap : e.resumeMapId();
-                savedFarmZone = curZone >= 0 ? curZone : (e.resumeZone() >= 0 ? e.resumeZone() : 20);
+                String cmd;
                 if (isAuto50) {
-                    savedFarmCommand = "auto50 on";
+                    cmd = "auto50 on";
                 } else {
-                    String cmd = e.autoTaskCommand();
-                    if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
-                    else if (!e.resumeTaskCommand().isEmpty()) savedFarmCommand = e.resumeTaskCommand();
-                    else if (task != null) savedFarmCommand = "ts";
-                    else savedFarmCommand = "";
+                    String activeCmd = e.autoTaskCommand();
+                    if (activeCmd != null && !activeCmd.isEmpty()) cmd = activeCmd;
+                    else if (task != null) cmd = "ts";
+                    else if (!e.savedActiveCommand().isEmpty() && (e.dailyQuest() != null && e.dailyQuest().isInProgress())) {
+                        cmd = e.savedActiveCommand();
+                    } else {
+                        cmd = "";
+                    }
                 }
-                if (savedFarmMap >= 0 && savedFarmZone >= 0) {
+                int targetMap = curMap;
+                int targetZone = curZone;
+                if (!cmd.isEmpty() && (targetMap < 0 || e.isVillage(targetMap) || CaveRuntime.isCaveMapId(targetMap))) {
+                    int activeMap = e.savedActiveMap();
+                    if (activeMap >= 0 && !e.isVillage(activeMap) && !CaveRuntime.isCaveMapId(activeMap)) {
+                        targetMap = activeMap;
+                        targetZone = e.savedActiveZone() >= 0 ? e.savedActiveZone() : 20;
+                    }
+                }
+                savedFarmMap = targetMap;
+                savedFarmZone = targetZone >= 0 ? targetZone : 20;
+                savedFarmCommand = cmd;
+                if (savedFarmMap >= 0 && savedFarmZone >= 0 && !savedFarmCommand.isEmpty() && !e.isVillage(savedFarmMap)) {
                     e.resumeLocation(savedFarmMap, savedFarmZone);
-                }
-                if (!savedFarmCommand.isEmpty()) {
                     e.resumeAutoTask(savedFarmCommand);
                 }
             }
@@ -828,13 +852,12 @@ public final class TradeRuntime {
             }
             try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "p"); } catch (Throwable ignored) {}
             try { e.set(null, "A", "a", e.type("c"), null); } catch (Throwable ignored) {}
-            ensurePauseTicker();
+            ensureBackgroundTicker();
             e.notice("[Giao dịch] Tạm dừng auto tại Map " + savedFarmMap + " Khu " + savedFarmZone + " để " + reason);
         } catch (Throwable ignored) {}
     }
 
-    private void finishTradeAndResumeAuto() {
-        state = State.IDLE;
+    private void resetCurrentTradeFields() {
         isSender = false;
         partnerName = "";
         partnerCharId = -1;
@@ -842,45 +865,254 @@ public final class TradeRuntime {
         activeOfferSlot = -1;
         chodoPendingLockWaitPartner = false;
         chodoTargetItemId = -1;
-        pendingAcceptedSender = null;
-        pendingAcceptedOffer = null;
+        activeReceiverItemId = -1;
+        kojinFallbackTried = false;
+        receiverTravelingToKojin = false;
         stagedPartnerItems = null;
         bothLockedAt = 0L;
+    }
 
-        if (!pausedAutoForTrade) return;
-        pausedAutoForTrade = false;
-        String cmd = savedFarmCommand;
-        int targetMap = savedFarmMap;
-        int targetZone = savedFarmZone;
+    private void finishTradeStep(boolean allowQueue) {
+        boolean wasSender = isSender;
+        resetCurrentTradeFields();
+
+        if (allowQueue) {
+            if (!wasSender) {
+                Integer nextWinId = pendingReceiverWins.poll();
+                if (nextWinId != null) {
+                    activeReceiverItemId = nextWinId;
+                    isSender = false;
+                    state = State.RECEIVER_WAIT_INVITE;
+                    stateStartedAt = System.currentTimeMillis();
+                    e.notice("[Giao dịch] Tiếp tục đứng ở điểm hẹn chờ mời giao dịch món id" + nextWinId + "...");
+                    return;
+                }
+            }
+
+            if (tryStartNextQueuedJob()) {
+                return;
+            }
+
+            if (wasSender && hasFreshPendingWinner(System.currentTimeMillis())) {
+                state = State.SENDER_WAIT_NEXT_COORDS;
+                stateStartedAt = System.currentTimeMillis();
+                e.notice("[Giao dịch] Đã xong lượt -> Chờ người trúng kế tiếp gửi tọa độ...");
+                return;
+            }
+        }
+
+        returnToSavedFarm();
+    }
+
+    private boolean hasFreshPendingWinner(long now) {
+        Iterator<Map.Entry<Integer, PendingWinner>> it = pendingWinners.entrySet().iterator();
+        boolean hasFresh = false;
+        while (it.hasNext()) {
+            PendingWinner pw = it.next().getValue();
+            if (now - pw.chosenAt > winnerCoordTimeoutMs) {
+                it.remove();
+            } else {
+                hasFresh = true;
+            }
+        }
+        return hasFresh;
+    }
+
+    private boolean tryStartNextQueuedJob() {
+        try {
+            Object me = player();
+            if (me == null) return false;
+            int curMap = (Short) get(null, "cG", "a", short.class);
+            if (isCaveBlocked(curMap)) {
+                pendingSellerQueue.clear();
+                return false;
+            }
+            while (!pendingSellerQueue.isEmpty()) {
+                QueuedTradeJob job = pendingSellerQueue.poll();
+                if (job == null) continue;
+                if (System.currentTimeMillis() - job.enqueuedAt > receiverWaitInviteTimeoutMs) {
+                    e.notice("[Giao dịch] Bỏ qua lượt chờ id" + job.itemId + " với " + job.partnerName + " vì đã quá 3 phút.");
+                    itemReofferNotBefore.remove(job.itemId);
+                    continue;
+                }
+                int slot = findUnlockedBagSlotForTrade(me, job.itemId);
+                if (slot < 0) {
+                    e.notice("[Giao dịch] Món id" + job.itemId + " không còn không khóa trong túi để giao dịch tiếp với " + job.partnerName);
+                    continue;
+                }
+                Object[] bag = items(me, "a");
+                startSenderTravelToBuyer(job.partnerName, slot, bag[slot], job.itemId, job.mapId, job.zoneId, job.x, job.y);
+                return true;
+            }
+        } catch (Throwable ignored) {}
+        return false;
+    }
+
+    private void clearSavedFarm() {
         savedFarmCommand = "";
         savedFarmMap = -1;
         savedFarmZone = -1;
+    }
+
+    private void returnToSavedFarm() {
+        state = State.IDLE;
+        if (!pausedAutoForTrade) {
+            return;
+        }
+        String cmd = savedFarmCommand;
+        int targetMap = savedFarmMap;
+        int targetZone = savedFarmZone;
+        if ((targetMap < 0 || e.isVillage(targetMap) || CaveRuntime.isCaveMapId(targetMap))
+                && e.savedActiveMap() >= 0 && !e.isVillage(e.savedActiveMap()) && !CaveRuntime.isCaveMapId(e.savedActiveMap())) {
+            targetMap = e.savedActiveMap();
+            targetZone = e.savedActiveZone();
+        }
+        if (cmd == null || cmd.isEmpty()) {
+            cmd = e.savedActiveCommand();
+        }
 
         if (cmd == null || cmd.isEmpty()) {
-            cmd = e.resumeTaskCommand();
+            clearSavedFarm();
+            pausedAutoForTrade = false;
+            return;
         }
-        if (cmd == null || cmd.isEmpty()) return;
 
+        final String resumeCmd = cmd;
+        final int finalMap = targetMap;
+        final int finalZone = targetZone;
         try {
             int curMap = (Short) get(null, "cG", "a", short.class);
             int curZone = (Byte) get(null, "cG", "b", byte.class);
-            if (targetMap >= 0 && curMap != targetMap) {
-                try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "gm" + targetMap); } catch (Throwable ignored) {}
+            if (!e.isOnline() || finalMap < 0 || (curMap == finalMap && (finalZone < 0 || curZone == finalZone))) {
+                clearSavedFarm();
+                pausedAutoForTrade = false;
+                if (!e.isOnline() && finalZone >= 0 && curMap == finalMap && curZone != finalZone) {
+                    try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "k" + finalZone); } catch (Throwable ignored) {}
+                }
+                startFarmAutoNow(resumeCmd, finalMap, finalZone);
+                return;
             }
-            int effectiveZone = targetZone;
-            if (targetZone >= 0 && curMap == targetMap && curZone != targetZone) {
-                try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "k" + targetZone); } catch (Throwable ignored) {}
+
+            state = State.RETURNING_TO_FARM;
+            stateStartedAt = System.currentTimeMillis();
+            Thread t = new Thread(e.group(), () -> {
+                try {
+                    if (finalMap >= 0 && e.currentMapIdDirect() != finalMap) {
+                        e.notice("[Giao dịch] Hoàn tất giao dịch -> Quay về Map " + finalMap + " Khu " + finalZone + "...");
+                        travelToMap(finalMap, () -> !e.closed && state == State.RETURNING_TO_FARM);
+                    }
+                    if (e.closed || state != State.RETURNING_TO_FARM) return;
+                    int effZone = finalZone;
+                    if (finalZone >= 0 && e.currentMapIdDirect() == finalMap && e.currentZoneDirect() != finalZone) {
+                        boolean switched = e.switchZoneWithRetry(finalMap, finalZone, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs,
+                            () -> !e.closed && state == State.RETURNING_TO_FARM);
+                        if (!switched) {
+                            effZone = e.currentZoneDirect();
+                        }
+                    }
+                    if (e.closed || state != State.RETURNING_TO_FARM) return;
+                    synchronized (tradeLock) {
+                        clearSavedFarm();
+                        pausedAutoForTrade = false;
+                        state = State.IDLE;
+                    }
+                    if (!isCaveBlocked(e.currentMapIdDirect())) {
+                        startFarmAutoNow(resumeCmd, finalMap, effZone);
+                    }
+                } catch (InterruptedException ignored) {
+                } catch (Throwable ignored) {
+                    synchronized (tradeLock) {
+                        clearSavedFarm();
+                        pausedAutoForTrade = false;
+                        state = State.IDLE;
+                    }
+                }
+            }, "pbe-trade-return");
+            t.setDaemon(true);
+            t.setContextClassLoader(e.loader());
+            activeWorker = t;
+            t.start();
+        } catch (Throwable ignored) {
+            clearSavedFarm();
+            pausedAutoForTrade = false;
+            state = State.IDLE;
+        }
+    }
+
+    private boolean travelToMap(int targetMap, java.util.function.BooleanSupplier keepRunning) throws InterruptedException {
+        if (targetMap < 0) return false;
+        if (e.currentMapIdDirect() == targetMap) return true;
+        if (!e.isOnline()) {
+            try { e.legacyCommand("gm" + targetMap); } catch (Throwable ignored) {}
+            return e.currentMapIdDirect() == targetMap;
+        }
+        for (int attempt = 1; attempt <= 2 && !e.closed && keepRunning.getAsBoolean(); attempt++) {
+            if (e.currentMapIdDirect() == targetMap) return true;
+            try { e.legacyCommand("gm" + targetMap); } catch (Throwable ignored) {}
+            long start = System.currentTimeMillis();
+            boolean sawWalk = false;
+            int lastMap = e.currentMapIdDirect();
+            long deadline = start + 25_000L;
+            while (!e.closed && keepRunning.getAsBoolean() && System.currentTimeMillis() < deadline) {
+                if (e.isDead()) {
+                    try { e.reviveIfDead(); } catch (Throwable ignored) {}
+                }
+                int curMap = e.currentMapIdDirect();
+                if (curMap == targetMap) return true;
+                if (curMap != lastMap) {
+                    lastMap = curMap;
+                    deadline = Math.max(deadline, System.currentTimeMillis() + 20_000L);
+                }
+                try {
+                    int walkTarget = (Integer) get(null, "cG", "o", int.class);
+                    if (walkTarget == targetMap) {
+                        sawWalk = true;
+                    } else if (sawWalk && walkTarget == -1) {
+                        break;
+                    } else if (!sawWalk && System.currentTimeMillis() - start >= 2_500L && curMap == lastMap) {
+                        // Không khởi động được đường đi tới map đích
+                        break;
+                    }
+                } catch (Throwable ignored) {}
+                Thread.sleep(200L);
             }
+            if (e.currentMapIdDirect() == targetMap) return true;
+        }
+        return e.currentMapIdDirect() == targetMap;
+    }
+
+    private boolean switchToZone(int targetMap, int targetZone, java.util.function.BooleanSupplier keepRunning) throws InterruptedException {
+        if (targetZone < 0) return true;
+        if (e.currentMapIdDirect() == targetMap && e.currentZoneDirect() == targetZone) return true;
+        if (!e.isOnline()) {
+            try { e.legacyCommand("k" + targetZone); } catch (Throwable ignored) {}
+            return e.currentMapIdDirect() == targetMap && e.currentZoneDirect() == targetZone;
+        }
+        return e.switchZoneWithRetry(targetMap, targetZone, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs, keepRunning)
+            || (e.currentMapIdDirect() == targetMap && e.currentZoneDirect() == targetZone);
+    }
+
+    private void startFarmAutoNow(String cmd, int targetMap, int targetZone) {
+        try {
             if ("auto50 on".equalsIgnoreCase(cmd) || "auto50".equalsIgnoreCase(cmd) || "as50".equalsIgnoreCase(cmd)) {
                 e.startAuto50();
             } else {
-                e.invokeLegacyAutoCommand(cmd, targetMap, effectiveZone, false);
+                e.invokeLegacyAutoCommand(cmd, targetMap, targetZone, false);
             }
-            e.notice("[Giao dịch] Đã bật lại auto (" + cmd + ") tại Map " + (targetMap >= 0 ? targetMap : curMap) + " Khu " + (targetZone >= 0 ? targetZone : curZone));
+            int curMap = (Short) get(null, "cG", "a", short.class);
+            int curZone = (Byte) get(null, "cG", "b", byte.class);
+            e.notice("[Giao dịch] Đã bật lại auto (" + cmd + ") tại Map " + (targetMap >= 0 ? targetMap : curMap)
+                + " Khu " + (targetZone >= 0 ? targetZone : curZone));
         } catch (Throwable ignored) {}
     }
 
     private void cancelActiveTrade(String reason) {
+        cancelActiveTrade(reason, false);
+    }
+
+    private void cancelActiveTrade(String reason, boolean reofferItem) {
+        int cancelledItemId = isSender ? chodoTargetItemId : -1;
+        Object cancelledItem = isSender ? activeOfferItem : null;
         try {
             boolean tradeOpen = flag(null, "bP", "h");
             if (tradeOpen || isTrading()) {
@@ -893,10 +1125,27 @@ public final class TradeRuntime {
                 }
             }
         } catch (Throwable ignored) {}
+        if (reofferItem && cancelledItemId >= 0) {
+            scheduleItemReoffer(cancelledItemId, cancelledItem, reofferAfterCancelDelayMs);
+        }
         if (reason != null && !reason.isEmpty()) {
             e.notice("[Giao dịch] Hủy phiên giao dịch: " + reason);
         }
-        finishTradeAndResumeAuto();
+        finishTradeStep(true);
+    }
+
+    private void scheduleItemReoffer(int itemId, Object itemRef, long delayMs) {
+        if (itemId < 0) return;
+        activeOffers.remove(itemId);
+        pendingWinners.remove(itemId);
+        if (itemRef != null) {
+            messagedOnlinePerItem.remove(itemRef);
+        }
+        if (delayMs <= 0L) {
+            itemReofferNotBefore.remove(itemId);
+        } else {
+            itemReofferNotBefore.put(itemId, System.currentTimeMillis() + delayMs);
+        }
     }
 
     // --- Incoming Packet & Private Message Handlers ---
@@ -905,13 +1154,14 @@ public final class TradeRuntime {
         if (!enabled || packet == null) return true;
         int cmd = packet.command();
 
-        // Intercept incoming trade invite (opcode 43) when expecting invite from sender
         if (cmd == 43 && packet.size() >= 4) {
             int inviterId = packet.reader().readInt();
             Object inviter = findCharByIdInZone(inviterId);
             String inviterName = inviter != null ? Objects.toString(get(inviter, "aL", "a", String.class), "").trim() : "";
             boolean expected = (state == State.RECEIVER_WAIT_INVITE)
-                && (partnerCharId == inviterId || (!partnerName.isEmpty() && partnerName.equalsIgnoreCase(inviterName)) || inviter == null);
+                && (partnerCharId == inviterId
+                    || inviter == null
+                    || (!partnerName.isEmpty() && (inviterName.isEmpty() || partnerName.equalsIgnoreCase(inviterName))));
             if (expected) {
                 Object me = player();
                 if (me != null && inviter != null) {
@@ -926,7 +1176,6 @@ public final class TradeRuntime {
             }
         }
 
-        // Capture partner's offered items in bP.C right before opcode 58 clears bP.C
         if (cmd == 58) {
             try {
                 Object[] cTray = (Object[]) get(null, "bP", "C", e.type("[LaS;"));
@@ -953,7 +1202,6 @@ public final class TradeRuntime {
         }
 
         if (cmd == 37) {
-            // Trade UI opened (bP.h == true)
             synchronized (tradeLock) {
                 try {
                     DataInputStream in = packet.reader();
@@ -970,7 +1218,7 @@ public final class TradeRuntime {
                     } else {
                         state = State.WAIT_PARTNER_LOCK_FIRST;
                         stateStartedAt = System.currentTimeMillis();
-                        e.notice("[chodo] Khung giao dịch đã mở với " + partnerName + " -> Đang chờ " + partnerName + " bấm Khóa giao dịch trước...");
+                        e.notice("[Giao dịch] Khung giao dịch đã mở với " + partnerName + " -> Đang chờ " + partnerName + " bấm Khóa trước...");
                     }
                 } else if (state == State.SENDER_WAIT_TRADE_OPEN || state == State.RECEIVER_WAIT_TRADE_OPEN || isTrading()) {
                     lockTradeItems();
@@ -980,13 +1228,12 @@ public final class TradeRuntime {
         }
 
         if (cmd == 45) {
-            // Partner locked trade items (bP.a().x = 1)
             synchronized (tradeLock) {
                 if (state == State.WAIT_PARTNER_LOCK_FIRST) {
                     Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
                     int partnerLock = bp != null ? number(bp, "bP", "x") : 0;
                     if (partnerLock >= 1) {
-                        e.notice("[chodo] " + partnerName + " đã bấm Khóa giao dịch -> Bỏ đúng món id" + chodoTargetItemId + " vào ô và Khóa!");
+                        e.notice("[Giao dịch] " + partnerName + " đã bấm Khóa -> Bỏ món id" + chodoTargetItemId + " vào ô và Khóa!");
                         lockTradeItems();
                         return;
                     }
@@ -997,16 +1244,20 @@ public final class TradeRuntime {
         }
 
         if (cmd == 58) {
-            // Trade completed successfully!
             onTradeCompleted();
             return;
         }
 
         if (cmd == 57) {
-            // Trade cancelled/closed by server or partner
             if (isTrading()) {
+                boolean shouldReoffer = isSender;
+                int cid = chodoTargetItemId;
+                Object cItem = activeOfferItem;
+                if (shouldReoffer && cid >= 0) {
+                    scheduleItemReoffer(cid, cItem, reofferAfterCancelDelayMs);
+                }
                 e.notice("[Giao dịch] Giao dịch đã đóng/hủy từ phía server");
-                finishTradeAndResumeAuto();
+                finishTradeStep(true);
             }
         }
     }
@@ -1020,188 +1271,248 @@ public final class TradeRuntime {
         Object me = player();
         if (me == null) return;
         String myName = Objects.toString(get(me, "aL", "a", String.class), "").trim();
-        if (from.equals(myName)) return;
+        if (from.equalsIgnoreCase(myName)) return;
 
-        // 1. Kiểm tra nếu là phản hồi "accept" hoặc "reject" cho món đồ mình đang rao
-        if (giveEnabled && (text.equalsIgnoreCase("accept") || text.equalsIgnoreCase("reject"))) {
-            if (activeOfferItem != null) {
-                SurplusOfferState st = surplusStates.get(activeOfferItem);
-                if (st != null) {
-                    if (text.equalsIgnoreCase("accept")) {
-                        st.acceptors.add(from);
-                        st.rejectors.remove(from);
-                        e.notice("[Giao dịch] Nhận phản hồi accept từ " + from);
-                    } else {
-                        st.rejectors.add(from);
-                        st.acceptors.remove(from);
-                        e.notice("[Giao dịch] Nhận phản hồi reject từ " + from);
-                    }
-                    // Nếu tất cả những người đã nhắn trong khu đều đã phản hồi -> xử lý ngay không cần chờ hết cửa sổ
-                    if (state == State.COLLECTING_REPLIES && allZonePlayersReplied(st)) {
-                        decideRecipientAndStartRendezvous(me, st);
-                    }
-                }
+        int curMap = (Short) get(null, "cG", "a", short.class);
+        if (isCaveBlocked(curMap)) {
+            return; // Không xử lý cho/nhận đồ khi đang đi Hang động
+        }
+
+        // 1. Sender nhận phản hồi "i need id<id>" từ bạn bè/thù địch cần đồ
+        Matcher needMatcher = I_NEED_PATTERN.matcher(text);
+        if (needMatcher.find()) {
+            String g1 = needMatcher.group(1);
+            String g2 = needMatcher.group(2);
+            int reqId = Integer.parseInt(g1 != null ? g1 : g2);
+            ActiveOffer offer = activeOffers.get(reqId);
+            if (offer != null) {
+                offer.needers.add(from);
+                e.notice("[Giao dịch] " + from + " cần món id" + reqId + " (đang gom: " + offer.needers.size() + " người)");
+            } else if (pendingWinners.containsKey(reqId) || chodoTargetItemId == reqId) {
+                sendPrivateMessage(from, "good luck");
             }
             return;
         }
 
-        // 2. Kiểm tra nếu là tin nhắn hỏi mua theo chế độ test chodo ("t cần mua đồ dcs id(123) giao dịch tại 37-18-220:345")
+        // 2. Receiver nhận tin "good luck" (không trúng) -> bỏ qua và tiếp tục auto bình thường
+        if (GOOD_LUCK_PATTERN.matcher(text).find()) {
+            wantedRequests.entrySet().removeIf(en -> en.getValue().senderName.equalsIgnoreCase(from));
+            e.notice("[Giao dịch] Món đồ từ " + from + " đã được trao cho người khác (good luck) -> Tiếp tục auto.");
+            return;
+        }
+
+        // 3. Receiver nhận tin "xin chúc mừng [id<id>]" -> Dừng auto, chạy về Cột khu, gửi tọa độ id<id> map-khu-x:y
+        Matcher congratsMatcher = CONGRATS_PATTERN.matcher(text);
+        if (congratsMatcher.find()) {
+            handleWinnerNotification(me, curMap, from, congratsMatcher.group(1));
+            return;
+        }
+
+        // 4. Receiver nhận báo hẹn về Làng Kojin (Map 10 Khu 20) khi người cho không sang được map của mình
+        Matcher kojinMatcher = KOJIN_FALLBACK_PATTERN.matcher(text);
+        if (kojinMatcher.find()) {
+            int kItemId = Integer.parseInt(kojinMatcher.group(1));
+            if (state == State.RECEIVER_WAIT_INVITE && !isSender && from.equalsIgnoreCase(partnerName)) {
+                startReceiverTravelToKojin(from, kItemId);
+            }
+            return;
+        }
+
+        // 5. Sender nhận tọa độ "id<id> <map>-<khu>-<x>:<y>" -> Giao dịch ngay hoặc xếp hàng chờ lượt kế tiếp
         Matcher buyMatcher = CHODO_BUY_PATTERN.matcher(text);
-        if ((chodoActive || (enabled && giveEnabled)) && buyMatcher.find()) {
-            int reqId = Integer.parseInt(buyMatcher.group(1));
-            int mapId = Integer.parseInt(buyMatcher.group(2));
-            int zoneId = Integer.parseInt(buyMatcher.group(3));
-            int tx = Integer.parseInt(buyMatcher.group(4));
-            int ty = Integer.parseInt(buyMatcher.group(5));
-            synchronized (tradeLock) {
-                if (isTrading() && !from.equalsIgnoreCase(partnerName)) {
-                    e.notice("[chodo] Bỏ qua yêu cầu mua id" + reqId + " từ " + from + " vì đang giao dịch với " + partnerName);
-                    return;
-                }
-                int foundSlot = findUnlockedBagSlotForChodo(me, reqId);
-                if (foundSlot < 0) {
-                    e.notice("[chodo] Không còn món đồ không khóa id" + reqId + " trong hành trang để giao dịch với " + from);
-                    return;
-                }
-                Object[] bag = items(me, "a");
-                Object matchItem = bag[foundSlot];
-                startChodoSenderTravel(from, foundSlot, matchItem, reqId, mapId, zoneId, tx, ty);
-            }
+        if (!isChodoOfferFormat(text) && buyMatcher.find()) {
+            handleBuyerCoordinatesMessage(me, from, buyMatcher);
             return;
         }
 
-        // 3. Kiểm tra nếu là tin nhắn báo tọa độ giao dịch từ người cho đồ
-        Matcher coordMatcher = COORD_PATTERN.matcher(text);
-        if (receiveEnabled && coordMatcher.find()) {
-            if (isTrading() && !from.equalsIgnoreCase(partnerName)) return;
-            if (pendingAcceptedSender != null && !pendingAcceptedSender.equalsIgnoreCase(from)) return;
-            int mapId = Integer.parseInt(coordMatcher.group(1));
-            int zoneId = Integer.parseInt(coordMatcher.group(2));
-            int tx = Integer.parseInt(coordMatcher.group(3));
-            int ty = Integer.parseInt(coordMatcher.group(4));
-
-            isSender = false;
-            chodoPendingLockWaitPartner = false;
-            partnerName = from;
-            partnerCharId = findCharIdInZone(from);
-            rendezvousMap = mapId;
-            rendezvousZone = zoneId;
-            rendezvousX = tx;
-            rendezvousY = ty;
-
-            saveAndPauseAuto("chạy tới tọa độ (" + tx + "," + ty + ") nhận đồ từ " + from);
-            movePlayerTo(tx, ty);
-            state = State.RECEIVER_WAIT_INVITE;
-            stateStartedAt = System.currentTimeMillis();
-            e.notice("[Giao dịch] Đã nhận tọa độ từ " + from + " -> Di chuyển tới (" + tx + "," + ty + ") chờ mời giao dịch");
-            return;
-        }
-
-        // 4. Kiểm tra nếu là tin nhắn rao đồ dư ("Mình có <Tên món> (<ID>)" hoặc "bán đồ dcs id<id> quan tâm ib")
+        // 6. Receiver nghe tin rao đồ dư ("bán đồ dcs id<id> quan tâm ib" hoặc "Mình có ... (<id>)")
         OfferInfo offer = parseOfferMessage(text);
         if (offer != null && receiveEnabled) {
             boolean chodoOffer = isChodoOfferFormat(text);
             if (isTrading()) {
-                if (!chodoOffer) sendPrivateMessage(from, "reject");
                 return;
             }
-            boolean needs = needsOfferedItem(me, offer) || (chodoOffer && chodoAllowAny && e.gear() != null && e.gear().free(me) >= 1);
-            if (needs) {
-                pendingAcceptedSender = from;
-                pendingAcceptedOffer = offer;
-                pendingAcceptedAt = System.currentTimeMillis();
-                if (chodoOffer) {
-                    int curMap = (Short) get(null, "cG", "a", short.class);
-                    int curZone = (Byte) get(null, "cG", "b", byte.class);
-                    int curX = number(me, "aL", "a");
-                    int curY = number(me, "aL", "b");
-                    isSender = false;
-                    chodoPendingLockWaitPartner = false;
-                    partnerName = from;
-                    partnerCharId = findCharIdInZone(from);
-                    rendezvousMap = curMap;
-                    rendezvousZone = curZone;
-                    rendezvousX = curX;
-                    rendezvousY = curY;
-                    saveAndPauseAuto("đứng chờ " + from + " tới Map " + curMap + " Khu " + curZone + " giao dịch id" + offer.id);
-                    state = State.RECEIVER_WAIT_INVITE;
-                    stateStartedAt = System.currentTimeMillis();
-                    String buyReply = "t cần mua đồ dcs id" + offer.id + " giao dịch tại " + curMap + "-" + curZone + "-" + curX + ":" + curY;
-                    sendPrivateMessage(from, buyReply);
-                    e.notice("[Giao dịch] Đang thiếu " + offer.name + " -> Nhắn mua tới " + from + ": \"" + buyReply + "\"");
-                } else {
-                    sendPrivateMessage(from, "accept");
-                    e.notice("[Giao dịch] Đang thiếu " + offer.name + " -> Tự động trả lời accept cho " + from);
+            boolean hasFreeSlot = e.gear() != null && e.gear().free(me) >= 1;
+            boolean baseNeeds = needsOfferedItem(me, offer);
+            boolean needs = baseNeeds || (chodoAllowAny && hasFreeSlot);
+            if (!needs) {
+                if (chodoOffer && chodoAllowAny && !hasFreeSlot) {
+                    e.notice("[nhando any] Bỏ qua tin rao id" + offer.id + " từ " + from + ": hành trang đầy (cần >= 1 ô trống)");
                 }
+                return;
+            }
+
+            if (chodoActive && chodoOffer) {
+                // Chế độ test 'nhando' / 'nhando any': trả lời thẳng tọa độ như luồng test
+                pauseReceiverMoveColumnAndReplyCoords(me, from, offer.id, offer.name, !baseNeeds && chodoAllowAny);
             } else {
-                if (!chodoOffer) {
-                    sendPrivateMessage(from, "reject");
-                    e.notice("[Giao dịch] Không cần " + offer.name + " -> Tự động trả lời reject cho " + from);
-                } else {
-                    e.notice("[Giao dịch] Bỏ qua tin rao id" + offer.id + " (" + offer.name + ") từ " + from + ": nhân vật không cần/chưa đủ điều kiện mặc");
+                // Luồng Menu 18 chính thức: nhắn 'i need id<id>' trước và vẫn tiếp tục auto bình thường!
+                wantedRequests.put(offer.id, new WantedRequest(from, offer, System.currentTimeMillis()));
+                String needMsg = "i need id" + offer.id;
+                sendPrivateMessage(from, needMsg);
+                e.notice("[Giao dịch] Thiếu " + offer.name + " -> Nhắn tới " + from + ": \"" + needMsg + "\" (vẫn giữ auto)");
+            }
+        }
+    }
+
+    private void handleWinnerNotification(Object me, int curMap, String from, String explicitIdStr) throws Exception {
+        int wonId = -1;
+        if (explicitIdStr != null) {
+            try { wonId = Integer.parseInt(explicitIdStr); } catch (NumberFormatException ignored) {}
+        }
+        WantedRequest req = wonId >= 0 ? wantedRequests.remove(wonId) : null;
+        if (req == null && wonId < 0) {
+            WantedRequest latest = null;
+            int latestId = -1;
+            for (var en : wantedRequests.entrySet()) {
+                if (en.getValue().senderName.equalsIgnoreCase(from)) {
+                    if (latest == null || en.getValue().sentAt > latest.sentAt) {
+                        latest = en.getValue();
+                        latestId = en.getKey();
+                    }
                 }
             }
-        }
-    }
-
-    private boolean allZonePlayersReplied(SurplusOfferState st) {
-        if (st == null || st.messagedPlayers.isEmpty()) return false;
-        List<String> inZone = playersInZone();
-        for (String p : st.messagedPlayers) {
-            if (!inZone.isEmpty() && !inZone.contains(p)) continue;
-            if (!st.acceptors.contains(p) && !st.rejectors.contains(p)) {
-                return false;
+            if (latest != null) {
+                wonId = latestId;
+                req = wantedRequests.remove(latestId);
             }
         }
-        return true;
+        if (wonId < 0) return;
+        String itemName = req != null ? req.offer.name : ("Trang bị (" + wonId + ")");
+
+        if (isTrading()) {
+            if (!isSender && from.equalsIgnoreCase(partnerName) && state == State.RECEIVER_WAIT_INVITE) {
+                pendingReceiverWins.offer(wonId);
+                String reply = "id" + wonId + " " + curMap + "-" + rendezvousZone + "-" + rendezvousX + ":" + rendezvousY;
+                sendPrivateMessage(from, reply);
+                e.notice("[Giao dịch] Trúng thêm " + itemName + " từ " + from + " -> Xếp hàng chờ tại điểm hẹn: \"" + reply + "\"");
+            }
+            return;
+        }
+        pauseReceiverMoveColumnAndReplyCoords(me, from, wonId, itemName, false);
     }
 
-    private void decideRecipientAndStartRendezvous(Object me, SurplusOfferState st) throws Exception {
-        if (activeOfferItem == null || st == null) {
-            state = State.IDLE;
-            return;
-        }
-        int bSlot = e.gear().exactBagSlot(me, activeOfferItem);
-        if (bSlot < 0) bSlot = e.gear().bagSlot(me, activeOfferItem);
-        if (bSlot < 0 || !isSurplusGear(me, activeOfferItem)) {
-            activeOfferItem = null;
-            state = State.IDLE;
-            return;
-        }
-
-        String winner = selectRecipient(st.acceptors);
-        if (winner == null) {
-            // Chưa có ai nhận -> giữ nguyên danh sách đã nhắn để nếu có người mới vào khu sẽ nhắn tiếp
-            state = State.IDLE;
-            return;
-        }
-
-        String tierLabel = isPartyMember(winner)
-            ? "Ưu tiên 1 (Cùng nhóm)"
-            : (isFriendOrEnemy(winner) ? "Ưu tiên 2 (Bạn bè/Thù địch)" : "Ưu tiên 3 (Người khác)");
-
+    private void pauseReceiverMoveColumnAndReplyCoords(Object me, String from, int itemId, String itemName, boolean anyMode) throws Exception {
         int curMap = (Short) get(null, "cG", "a", short.class);
         int curZone = (Byte) get(null, "cG", "b", byte.class);
         int[] safeSpot = findSafeSpotNearZoneColumn();
 
-        isSender = true;
-        partnerName = winner;
-        partnerCharId = findCharIdInZone(winner);
-        activeOfferSlot = bSlot;
+        saveAndPauseAuto("chạy về Cột khu (" + safeSpot[0] + "," + safeSpot[1] + ") nhận id" + itemId + " từ " + from);
+        movePlayerTo(safeSpot[0], safeSpot[1]);
+
+        isSender = false;
+        chodoPendingLockWaitPartner = false;
+        kojinFallbackTried = false;
+        receiverTravelingToKojin = false;
+        partnerName = from;
+        partnerCharId = findCharIdInZone(from);
+        activeReceiverItemId = itemId;
         rendezvousMap = curMap;
         rendezvousZone = curZone;
         rendezvousX = safeSpot[0];
         rendezvousY = safeSpot[1];
-
-        saveAndPauseAuto("giao dịch " + displayItemName(activeOfferItem) + " cho " + winner);
-        movePlayerTo(rendezvousX, rendezvousY);
-
-        String coordMsg = "Toạ độ giao dịch: Map " + curMap + " Khu " + curZone + " (" + rendezvousX + "," + rendezvousY + ")";
-        sendPrivateMessage(winner, coordMsg);
-        state = State.SENDER_WAIT_PARTNER_ARRIVE;
+        state = State.RECEIVER_WAIT_INVITE;
         stateStartedAt = System.currentTimeMillis();
-        e.notice("[Giao dịch] Chọn người nhận: " + winner + " [" + tierLabel + "] -> Hẹn giao dịch cạnh Cột khu (" + rendezvousX + "," + rendezvousY + ")");
+
+        String buyReply = "id" + itemId + " " + curMap + "-" + curZone + "-" + safeSpot[0] + ":" + safeSpot[1];
+        sendPrivateMessage(from, buyReply);
+        String prefix = anyMode ? "[nhando any] Nhận đồ bất kỳ " : "[Giao dịch] Trúng đồ ";
+        e.notice(prefix + itemName + " -> Về Cột khu (" + safeSpot[0] + "," + safeSpot[1] + ") & nhắn tọa độ tới " + from + ": \"" + buyReply + "\"");
     }
+
+    private void handleBuyerCoordinatesMessage(Object me, String from, Matcher buyMatcher) throws Exception {
+        int reqId = Integer.parseInt(buyMatcher.group(1));
+        int mapId = Integer.parseInt(buyMatcher.group(2));
+        int zoneId = Integer.parseInt(buyMatcher.group(3));
+        int tx = Integer.parseInt(buyMatcher.group(4));
+        int ty = Integer.parseInt(buyMatcher.group(5));
+
+        PendingWinner pw = pendingWinners.get(reqId);
+        boolean validWinner = (pw != null && pw.winnerName.equalsIgnoreCase(from)) || chodoSellerActive;
+        if (!validWinner) {
+            return;
+        }
+        pendingWinners.remove(reqId);
+
+        synchronized (tradeLock) {
+            if (isTrading() && isSender && from.equalsIgnoreCase(partnerName) && chodoTargetItemId == reqId) {
+                if (kojinFallbackTried && mapId == 10 && zoneId == 20) {
+                    rendezvousX = tx;
+                    rendezvousY = ty;
+                }
+                return;
+            }
+            int foundSlot = findUnlockedBagSlotForTrade(me, reqId);
+            if (foundSlot < 0) {
+                e.notice("[Giao dịch] Không còn món không khóa id" + reqId + " trong hành trang cho " + from);
+                return;
+            }
+            if (isTrading()) {
+                if (state == State.RETURNING_TO_FARM) {
+                    Thread w = activeWorker;
+                    if (w != null && w.isAlive()) w.interrupt();
+                } else {
+                    pendingSellerQueue.offer(new QueuedTradeJob(from, reqId, mapId, zoneId, tx, ty, System.currentTimeMillis()));
+                    e.notice("[Giao dịch] Đang bận với " + partnerName + " -> Xếp hàng giao dịch id" + reqId + " cho " + from + " (hàng đợi: " + pendingSellerQueue.size() + ")");
+                    return;
+                }
+            }
+            Object[] bag = items(me, "a");
+            Object matchItem = bag[foundSlot];
+            startSenderTravelToBuyer(from, foundSlot, matchItem, reqId, mapId, zoneId, tx, ty);
+        }
+    }
+
+    private void startReceiverTravelToKojin(String senderName, int itemId) {
+        receiverTravelingToKojin = true;
+        rendezvousMap = 10;
+        rendezvousZone = 20;
+        stateStartedAt = System.currentTimeMillis();
+        e.notice("[Giao dịch] " + senderName + " không sang được map -> Chạy về Làng Kojin (Map 10 Khu 20) để giao dịch id" + itemId);
+
+        if (!e.isOnline()) {
+            // Test mode: caller/test updates map state directly or expects immediate ready flag
+            receiverTravelingToKojin = false;
+            return;
+        }
+
+        Thread prev = activeWorker;
+        if (prev != null && prev.isAlive()) prev.interrupt();
+        Thread t = new Thread(e.group(), () -> {
+            try {
+                for (int attempt = 1; attempt <= 2 && !e.closed && state == State.RECEIVER_WAIT_INVITE; attempt++) {
+                    if (e.currentMapIdDirect() == 10) break;
+                    try { e.legacyCommand("gm10"); } catch (Throwable ignored) {}
+                    e.waitForLocation(10, -1);
+                }
+                if (e.closed || state != State.RECEIVER_WAIT_INVITE) return;
+                if (e.currentMapIdDirect() == 10 && e.currentZoneDirect() != 20) {
+                    e.switchZoneWithRetry(10, 20, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs,
+                        () -> !e.closed && state == State.RECEIVER_WAIT_INVITE);
+                }
+                if (e.closed || state != State.RECEIVER_WAIT_INVITE) return;
+                int[] kojinSpot = findSafeSpotNearZoneColumn();
+                synchronized (tradeLock) {
+                    rendezvousMap = 10;
+                    rendezvousZone = 20;
+                    rendezvousX = kojinSpot[0];
+                    rendezvousY = kojinSpot[1];
+                    receiverTravelingToKojin = false;
+                }
+                movePlayerTo(kojinSpot[0], kojinSpot[1]);
+                e.notice("[Giao dịch] Đã có mặt tại Làng Kojin (10-20) Cột khu (" + kojinSpot[0] + "," + kojinSpot[1] + ") chờ " + senderName);
+            } catch (InterruptedException ignored) {
+            } catch (Throwable ignored) {
+                receiverTravelingToKojin = false;
+            }
+        }, "pbe-trade-kojin-buyer");
+        t.setDaemon(true);
+        t.setContextClassLoader(e.loader());
+        activeWorker = t;
+        t.start();
+    }
+
+    // --- Trade Locking & Completion ---
 
     private void lockTradeItems() throws Exception {
         Object me = player();
@@ -1212,10 +1523,10 @@ public final class TradeRuntime {
         if (isSender) {
             int slot = activeOfferItem != null ? e.gear().exactBagSlot(me, activeOfferItem) : -1;
             if (slot < 0 && activeOfferItem != null) slot = e.gear().bagSlot(me, activeOfferItem);
-            if (slot < 0 && chodoTargetItemId >= 0) slot = findUnlockedBagSlotForChodo(me, chodoTargetItemId);
+            if (slot < 0 && chodoTargetItemId >= 0) slot = findUnlockedBagSlotForTrade(me, chodoTargetItemId);
             Object[] bag = items(me, "a");
             if (slot < 0 || bag == null || slot >= bag.length || bag[slot] == null || flag(bag[slot], "aS", "a")) {
-                cancelActiveTrade("Món đồ dư không còn ở trạng thái không khóa trong túi");
+                cancelActiveTrade("Món đồ không còn ở trạng thái không khóa trong túi");
                 return;
             }
             Object itemToTrade = bag[slot];
@@ -1223,7 +1534,7 @@ public final class TradeRuntime {
             activeOfferSlot = slot;
             e.set(itemToTrade, "aS", "c", int.class, slot);
             tray[0] = itemToTrade;
-            bag[slot] = null; // Tách khỏi túi vào khay bP.B; nếu hủy (opcode 57) bP.s() sẽ tự trả lại bag[slot]
+            bag[slot] = null;
             e.set(null, "bP", "B", tray.getClass(), tray);
             e.set(bp, "bP", "y", int.class, 0);
             e.call(service(), "bK", "a", void.class, new Class<?>[]{int.class, tray.getClass()}, 0, tray);
@@ -1238,7 +1549,7 @@ public final class TradeRuntime {
             e.set(bp, "bP", "w", int.class, 1);
             state = State.WAIT_BOTH_LOCKED;
             stateStartedAt = System.currentTimeMillis();
-            e.notice("[Giao dịch] Đã bấm Khóa giao dịch (chờ nhận trang bị từ " + partnerName + ")");
+            e.notice("[Giao dịch] Đã bấm Khóa giao dịch (chờ " + partnerName + " bỏ đồ & khóa)");
         }
         checkBothLocked();
     }
@@ -1260,11 +1571,14 @@ public final class TradeRuntime {
         Object me = player();
         if (isSender) {
             if (activeOfferItem != null) {
-                surplusStates.remove(activeOfferItem);
+                messagedOnlinePerItem.remove(activeOfferItem);
             }
-            e.notice("[Giao dịch] Đã giao dịch thành công trang bị cho " + partnerName + "!");
+            if (chodoTargetItemId >= 0) {
+                activeOffers.remove(chodoTargetItemId);
+                itemReofferNotBefore.remove(chodoTargetItemId);
+            }
+            e.notice("[Giao dịch] Đã giao dịch thành công " + (chodoTargetItemId >= 0 ? ("id" + chodoTargetItemId) : "trang bị") + " cho " + partnerName + "!");
         } else {
-            // Nếu trong môi trường test chưa gửi gói cập nhật túi đồ riêng trước opcode 58, đồng bộ món từ khay bP.C vào túi
             if (me != null && stagedPartnerItems != null) {
                 Object[] bag = items(me, "a");
                 if (bag != null) {
@@ -1300,7 +1614,7 @@ public final class TradeRuntime {
             }
             e.notice("[Giao dịch] Đã nhận trang bị thành công từ " + partnerName + "!");
         }
-        finishTradeAndResumeAuto();
+        finishTradeStep(true);
     }
 
     // --- Main Periodic Tick ---
@@ -1315,124 +1629,24 @@ public final class TradeRuntime {
                 return false;
             }
             long now = System.currentTimeMillis();
-
-            // Timeout cho pendingAcceptedSender nếu người rao đã chọn người khác
-            if (pendingAcceptedSender != null && !isTrading() && now - pendingAcceptedAt > 10000L) {
-                pendingAcceptedSender = null;
-                pendingAcceptedOffer = null;
-            }
-
-            // Xử lý các trạng thái đang giao dịch
-            if (isTrading()) {
-                long effectiveTimeout = switch (state) {
-                    case SENDER_TRAVEL_TO_BUYER -> Math.max(tradeTimeoutMs, 90_000L);
-                    case WAIT_PARTNER_LOCK_FIRST, RECEIVER_WAIT_INVITE ->
-                        chodoActive ? Math.max(tradeTimeoutMs, 60_000L) : tradeTimeoutMs;
-                    default -> tradeTimeoutMs;
-                };
-                if (now - stateStartedAt > effectiveTimeout) {
-                    cancelActiveTrade("Quá thời gian chờ (" + (effectiveTimeout / 1000) + "s)");
-                    return false;
-                }
-                switch (state) {
-                    case SENDER_TRAVEL_TO_BUYER -> {
-                        return true;
-                    }
-                    case SENDER_WAIT_PARTNER_ARRIVE -> {
-                        movePlayerTo(rendezvousX, rendezvousY);
-                        Object partner = findCharInZone(partnerName);
-                        if (partner != null) {
-                            int px = number(partner, "aL", "a");
-                            int py = number(partner, "aL", "b");
-                            int mx = number(me, "aL", "a");
-                            int my = number(me, "aL", "b");
-                            if ((Math.abs(px - mx) > 72 || Math.abs(py - my) > 72) && chodoPendingLockWaitPartner) {
-                                rendezvousX = px;
-                                rendezvousY = py;
-                                movePlayerTo(px, py);
-                                mx = px;
-                                my = py;
-                            }
-                            if (Math.abs(px - mx) <= 72 && Math.abs(py - my) <= 72) {
-                                int cid = number(partner, "aL", "h");
-                                partnerCharId = cid;
-                                try { e.set(me, "aL", "a", e.type("aL"), partner); } catch (Throwable ignored) {}
-                                e.call(service(), "bK", "s", void.class, new Class<?>[]{int.class}, cid);
-                                state = State.SENDER_WAIT_TRADE_OPEN;
-                                stateStartedAt = now;
-                                e.notice("[Giao dịch] Đã bấm vào " + partnerName + " (ID: " + cid + ") và gửi mời Giao dịch");
-                            }
-                        }
-                        return true;
-                    }
-                    case RECEIVER_WAIT_INVITE -> {
-                        movePlayerTo(rendezvousX, rendezvousY);
-                        return true;
-                    }
-                    case SENDER_WAIT_TRADE_OPEN, RECEIVER_WAIT_TRADE_OPEN -> {
-                        if (flag(null, "bP", "h")) {
-                            if (isSender && chodoPendingLockWaitPartner) {
-                                Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
-                                int partnerLock = bp != null ? number(bp, "bP", "x") : 0;
-                                if (partnerLock >= 1) {
-                                    lockTradeItems();
-                                } else {
-                                    state = State.WAIT_PARTNER_LOCK_FIRST;
-                                    stateStartedAt = now;
-                                    e.notice("[chodo] Khung giao dịch đã mở -> Chờ " + partnerName + " bấm Khóa trước...");
-                                }
-                            } else {
-                                lockTradeItems();
-                            }
-                        }
-                        return true;
-                    }
-                    case WAIT_PARTNER_LOCK_FIRST -> {
-                        Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
-                        int partnerLock = bp != null ? number(bp, "bP", "x") : 0;
-                        if (partnerLock >= 1) {
-                            lockTradeItems();
-                        }
-                        return true;
-                    }
-                    case WAIT_BOTH_LOCKED -> {
-                        checkBothLocked();
-                        return true;
-                    }
-                    case WAIT_5S_BEFORE_CONFIRM -> {
-                        if (now - bothLockedAt >= lockWaitMs) {
-                            Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
-                            e.call(service(), "bK", "i", void.class, new Class<?>[0]);
-                            if (bp != null) e.set(bp, "bP", "w", int.class, 2);
-                            state = State.WAIT_TRADE_COMPLETE;
-                            stateStartedAt = now;
-                            e.notice("[Giao dịch] Đã chờ đủ 5 giây -> Bấm Đồng ý giao dịch!");
-                        }
-                        return true;
-                    }
-                    case WAIT_TRADE_COMPLETE -> {
-                        if (!flag(null, "bP", "h")) {
-                            finishTradeAndResumeAuto();
-                            return false;
-                        }
-                        return true;
-                    }
-                    default -> {
-                        return true;
-                    }
-                }
-            }
-
-            // Khi đang ở trạng thái IDLE hoặc COLLECTING_REPLIES:
             int curMap = (Short) get(null, "cG", "a", short.class);
-            int curZone = (Byte) get(null, "cG", "b", byte.class);
-            if (curMap != lastBroadcastMap || curZone != lastBroadcastZone) {
-                lastBroadcastMap = curMap;
-                lastBroadcastZone = curZone;
-                surplusStates.clear();
+
+            // 1. Khi đang thực hiện hoặc chờ giao dịch
+            if (isTrading()) {
+                return tickActiveTrade(me, curMap, now);
             }
 
-            // Đăng ký metadata cho các trang bị đang mặc và trong túi
+            // Không thực hiện cho/nhận đồ khi đang đi Hang động hoặc bận việc khác
+            if (isCaveBlocked(curMap)) {
+                activeOffers.clear();
+                pendingWinners.clear();
+                return false;
+            }
+            if (isBusyOtherWork(me)) {
+                return false;
+            }
+
+            // Đăng ký metadata trang bị đang mặc & trong túi
             Object[] worn = items(me, "c");
             if (worn != null) {
                 for (Object w : worn) if (w != null) registerTemplateMeta(w);
@@ -1442,75 +1656,266 @@ public final class TradeRuntime {
                 for (Object b : bag) if (b != null) registerTemplateMeta(b);
             }
 
-            if (!giveEnabled) {
-                return false;
-            }
+            // Quét chỉ số các trang bị không khóa chưa load xong
             autoInspectNextUnlockedBagItem(me, now);
-            if (chodoActive || e.isVillage(curMap)) {
+
+            // Nếu đang ở chế độ test thủ công 'chodo' / 'nhando', không tự spam broadcast Menu 18
+            if (chodoActive) {
                 return false;
             }
 
-            // Nếu đang thu thập phản hồi (COLLECTING_REPLIES)
-            if (state == State.COLLECTING_REPLIES && activeOfferItem != null) {
-                SurplusOfferState st = surplusStates.get(activeOfferItem);
-                if (st == null || e.gear().bagSlot(me, activeOfferItem) < 0 || !isSurplusGear(me, activeOfferItem)) {
-                    activeOfferItem = null;
-                    state = State.IDLE;
-                } else {
-                    // Nếu có người mới vào khu trong lúc đang gom phản hồi -> nhắn luôn cho người mới!
-                    broadcastToNewZonePlayers( activeOfferItem, st);
-                    if (allZonePlayersReplied(st) || (now - st.lastOfferSentAt >= collectWindowMs)) {
-                        decideRecipientAndStartRendezvous(me, st);
-                        return isTrading();
-                    }
-                    return false;
-                }
-            }
+            // 2. Xử lý các phiên gom phản hồi "i need id<id>" đã hết cửa sổ thu thập
+            resolveExpiredOffers(me, now);
+            hasFreshPendingWinner(now);
 
-            // Quét túi đồ tìm trang bị dư (4 dòng thường + 2 dòng kích ẩn, không khóa, mình không cần)
-            if (bag == null) return false;
-            List<String> zonePlayers = playersInZone();
-            if (zonePlayers.isEmpty()) return false;
-
-            for (Object item : bag) {
-                if (!isSurplusGear(me, item)) continue;
-                SurplusOfferState st = surplusStates.computeIfAbsent(item, k -> new SurplusOfferState());
-                boolean sentAny = broadcastToNewZonePlayers(item, st);
-                if (sentAny) {
-                    activeOfferItem = item;
-                    state = State.COLLECTING_REPLIES;
-                    if (collectWindowMs == 0L && allZonePlayersReplied(st)) {
-                        decideRecipientAndStartRendezvous(me, st);
-                    }
-                    break;
-                }
+            // 3. Nếu đang chưa bận thu thập/chờ thắng mới & qua chu kỳ scan -> rao đồ dư 4+2 cho Bạn bè/Thù địch online
+            if (!activeOffers.isEmpty() || !pendingWinners.isEmpty() || !pendingSellerQueue.isEmpty()) {
+                return false;
             }
+            scanAndBroadcastSurplusToOnlineRoster(me, bag, now);
             return isTrading();
         } finally {
             inTick.set(false);
         }
     }
 
-    private boolean broadcastToNewZonePlayers(Object item, SurplusOfferState st) throws Exception {
-        List<String> zonePlayers = playersInZone();
-        if (zonePlayers.isEmpty()) return false;
-        String offerMsg = formatOfferMessage(item);
-        long now = System.currentTimeMillis();
-        boolean sent = false;
-        for (String playerName : zonePlayers) {
-            if (!st.messagedPlayers.contains(playerName)) {
-                st.messagedPlayers.add(playerName);
-                if (st.firstOfferSentAt == 0L) st.firstOfferSentAt = now;
-                st.lastOfferSentAt = now;
-                sendPrivateMessage(playerName, offerMsg);
-                e.notice("[Giao dịch] Nhắn tin cho " + playerName + ": \"" + offerMsg + "\"");
-                sent = true;
+    private boolean tickActiveTrade(Object me, int curMap, long now) throws Exception {
+        if (state == State.RETURNING_TO_FARM) {
+            if (now - stateStartedAt > 90_000L) {
+                synchronized (tradeLock) {
+                    pausedAutoForTrade = false;
+                    state = State.IDLE;
+                }
+            }
+            return true;
+        }
+        if (state == State.SENDER_WAIT_NEXT_COORDS) {
+            if (now - stateStartedAt >= nextWinnerWaitMs || !hasFreshPendingWinner(now)) {
+                finishTradeStep(true);
+                return isTrading();
+            }
+            return true;
+        }
+
+        long effectiveTimeout = switch (state) {
+            case SENDER_TRAVEL_TO_BUYER -> Math.max(tradeTimeoutMs, 90_000L);
+            case RECEIVER_WAIT_INVITE -> receiverWaitInviteTimeoutMs;
+            case SENDER_WAIT_PARTNER_ARRIVE -> kojinFallbackTried ? kojinArriveTimeoutMs : partnerArriveTimeoutMs;
+            case WAIT_PARTNER_LOCK_FIRST, WAIT_BOTH_LOCKED -> Math.max(tradeTimeoutMs, 60_000L);
+            default -> tradeTimeoutMs;
+        };
+        if (now - stateStartedAt > effectiveTimeout) {
+            boolean reoffer = isSender && (state == State.SENDER_WAIT_PARTNER_ARRIVE
+                || state == State.SENDER_WAIT_TRADE_OPEN
+                || state == State.WAIT_PARTNER_LOCK_FIRST
+                || state == State.WAIT_BOTH_LOCKED
+                || state == State.WAIT_5S_BEFORE_CONFIRM);
+            cancelActiveTrade("Quá thời gian chờ (" + (effectiveTimeout / 1000) + "s)", reoffer);
+            return false;
+        }
+
+        switch (state) {
+            case SENDER_TRAVEL_TO_BUYER -> {
+                return true;
+            }
+            case SENDER_WAIT_PARTNER_ARRIVE -> {
+                movePlayerTo(rendezvousX, rendezvousY);
+                Object partner = findCharInZone(partnerName);
+                if (partner != null) {
+                    int px = number(partner, "aL", "a");
+                    int py = number(partner, "aL", "b");
+                    int mx = number(me, "aL", "a");
+                    int my = number(me, "aL", "b");
+                    if ((Math.abs(px - mx) > 72 || Math.abs(py - my) > 72) && chodoPendingLockWaitPartner) {
+                        rendezvousX = px;
+                        rendezvousY = py;
+                        movePlayerTo(px, py);
+                        mx = px;
+                        my = py;
+                    }
+                    if (Math.abs(px - mx) <= 72 && Math.abs(py - my) <= 72) {
+                        int cid = number(partner, "aL", "h");
+                        partnerCharId = cid;
+                        try { e.set(me, "aL", "a", e.type("aL"), partner); } catch (Throwable ignored) {}
+                        e.call(service(), "bK", "s", void.class, new Class<?>[]{int.class}, cid);
+                        state = State.SENDER_WAIT_TRADE_OPEN;
+                        stateStartedAt = now;
+                        e.notice("[Giao dịch] Đã bấm vào " + partnerName + " (ID: " + cid + ") và gửi mời Giao dịch");
+                    }
+                }
+                return true;
+            }
+            case RECEIVER_WAIT_INVITE -> {
+                if (!receiverTravelingToKojin) {
+                    movePlayerTo(rendezvousX, rendezvousY);
+                }
+                return true;
+            }
+            case SENDER_WAIT_TRADE_OPEN, RECEIVER_WAIT_TRADE_OPEN -> {
+                if (flag(null, "bP", "h")) {
+                    if (isSender && chodoPendingLockWaitPartner) {
+                        Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
+                        int partnerLock = bp != null ? number(bp, "bP", "x") : 0;
+                        if (partnerLock >= 1) {
+                            lockTradeItems();
+                        } else {
+                            state = State.WAIT_PARTNER_LOCK_FIRST;
+                            stateStartedAt = now;
+                            e.notice("[Giao dịch] Khung giao dịch đã mở -> Chờ " + partnerName + " bấm Khóa trước...");
+                        }
+                    } else {
+                        lockTradeItems();
+                    }
+                }
+                return true;
+            }
+            case WAIT_PARTNER_LOCK_FIRST -> {
+                Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
+                int partnerLock = bp != null ? number(bp, "bP", "x") : 0;
+                if (partnerLock >= 1) {
+                    lockTradeItems();
+                }
+                return true;
+            }
+            case WAIT_BOTH_LOCKED -> {
+                checkBothLocked();
+                return true;
+            }
+            case WAIT_5S_BEFORE_CONFIRM -> {
+                if (now - bothLockedAt >= lockWaitMs) {
+                    Object bp = e.call(null, "bP", "a", e.type("bP"), new Class<?>[0]);
+                    e.call(service(), "bK", "i", void.class, new Class<?>[0]);
+                    if (bp != null) e.set(bp, "bP", "w", int.class, 2);
+                    state = State.WAIT_TRADE_COMPLETE;
+                    stateStartedAt = now;
+                    e.notice("[Giao dịch] Đã chờ đủ 5 giây -> Bấm Đồng ý giao dịch!");
+                }
+                return true;
+            }
+            case WAIT_TRADE_COMPLETE -> {
+                if (!flag(null, "bP", "h")) {
+                    finishTradeStep(true);
+                    return false;
+                }
+                return true;
+            }
+            default -> {
+                return true;
             }
         }
-        return sent;
     }
 
-    // --- Manual Chodo Test Flow & Auto Inspect ---
+    private void scanAndBroadcastSurplusToOnlineRoster(Object me, Object[] bag, long now) throws Exception {
+        if (bag == null) return;
+
+        // Throttled check
+        if (lastScanAt > 0 && now - lastScanAt < 500L && chodoPmDelayMs > 0L) {
+            return;
+        }
+        lastScanAt = now;
+
+        // Refresh online friend/enemy snapshot if due
+        if (lastFriendRefreshRequestedAt == 0L || now - lastFriendRefreshRequestedAt >= friendRefreshIntervalMs) {
+            lastFriendRefreshRequestedAt = now;
+            try { e.call(service(), "bK", "t", void.class, new Class<?>[0]); } catch (Throwable ignored) {}
+            try { e.call(service(), "bK", "u", void.class, new Class<?>[0]); } catch (Throwable ignored) {}
+            if (chodoFriendWaitMs > 0L) {
+                return; // Chờ phản hồi -85/-84 non-blocking rồi quét ở tick kế tiếp
+            }
+        }
+        if (chodoFriendWaitMs > 0L && now - lastFriendRefreshRequestedAt < chodoFriendWaitMs) {
+            return;
+        }
+
+        List<String> onlineTargets = collectOnlineFriendsAndEnemies();
+        if (onlineTargets.isEmpty()) {
+            lastOnlineSnapshot = Set.of();
+            return;
+        }
+        Set<String> onlineSet = new LinkedHashSet<>(onlineTargets);
+        boolean newOnlineMember = !onlineSet.equals(lastOnlineSnapshot) && !lastOnlineSnapshot.isEmpty();
+        lastOnlineSnapshot = onlineSet;
+        if (newOnlineMember) {
+            // Có người mới online -> xóa cooldown để nhắn lại cho người mới
+            itemReofferNotBefore.clear();
+        }
+
+        Map<Integer, Object> candidates = new LinkedHashMap<>();
+        for (Object item : bag) {
+            if (!isSurplusGear(me, item)) continue;
+            int itemId = id(item);
+            if (candidates.containsKey(itemId)) continue; // Rao mỗi itemId 1 món mỗi lượt
+            if (activeOffers.containsKey(itemId) || pendingWinners.containsKey(itemId)) continue;
+            Long cooldownUntil = itemReofferNotBefore.get(itemId);
+            if (cooldownUntil != null && now < cooldownUntil) continue;
+            candidates.put(itemId, item);
+        }
+
+        if (candidates.isEmpty()) return;
+
+        long collectDeadline = now + collectWindowMs;
+        for (Map.Entry<Integer, Object> en : candidates.entrySet()) {
+            int itemId = en.getKey();
+            Object item = en.getValue();
+            Set<String> alreadyMessaged = messagedOnlinePerItem.computeIfAbsent(item, k -> new LinkedHashSet<>());
+            List<String> toMessage = new ArrayList<>();
+            for (String t : onlineTargets) {
+                if (!alreadyMessaged.contains(t)) {
+                    toMessage.add(t);
+                }
+            }
+            if (toMessage.isEmpty()) {
+                itemReofferNotBefore.put(itemId, now + unwantedReofferCooldownMs);
+                continue;
+            }
+            String msg = "bán đồ dcs id" + itemId + " quan tâm ib";
+            for (String target : toMessage) {
+                sendPrivateMessage(target, msg);
+                alreadyMessaged.add(target);
+            }
+            activeOffers.put(itemId, new ActiveOffer(itemId, item, toMessage, now, collectDeadline));
+            e.notice("[Giao dịch] Rao món " + displayItemName(item) + " tới " + toMessage.size()
+                + " bạn bè/thù địch online -> Chờ phản hồi 'i need id" + itemId + "'...");
+        }
+    }
+
+    private void resolveExpiredOffers(Object me, long now) throws Exception {
+        if (activeOffers.isEmpty()) return;
+        List<Integer> ids = new ArrayList<>(activeOffers.keySet());
+        for (int itemId : ids) {
+            ActiveOffer offer = activeOffers.get(itemId);
+            if (offer == null) continue;
+            boolean allReplied = !offer.sentTo.isEmpty() && offer.needers.size() >= offer.sentTo.size();
+            if (!allReplied && now < offer.collectDeadline) continue;
+
+            activeOffers.remove(itemId);
+            int slot = findUnlockedBagSlotForTrade(me, itemId);
+            if (slot < 0) {
+                continue;
+            }
+            if (offer.needers.isEmpty()) {
+                itemReofferNotBefore.put(itemId, now + unwantedReofferCooldownMs);
+                e.notice("[Giao dịch] Chưa có bạn bè/thù địch online nào cần id" + itemId + " -> Tạm chờ người mới.");
+                continue;
+            }
+
+            List<String> pool = new ArrayList<>(offer.needers);
+            int winIdx = ThreadLocalRandom.current().nextInt(pool.size());
+            String winner = pool.get(winIdx);
+            pendingWinners.put(itemId, new PendingWinner(winner, itemId, offer.itemRef, now));
+
+            sendPrivateMessage(winner, "xin chúc mừng id" + itemId);
+            for (String other : pool) {
+                if (!other.equalsIgnoreCase(winner)) {
+                    sendPrivateMessage(other, "good luck");
+                }
+            }
+            e.notice("[Giao dịch] Chọn ngẫu nhiên " + winner + " (" + pool.size() + " người cần id" + itemId
+                + ") -> Gửi 'xin chúc mừng' & 'good luck' cho " + (pool.size() - 1) + " người còn lại.");
+        }
+    }
+
+    // --- Manual Chodo / Nhando Test Flow & Auto Inspect ---
 
     private void autoInspectNextUnlockedBagItem(Object me, long now) {
         if (now < nextAutoInspectAt) return;
@@ -1568,7 +1973,7 @@ public final class TradeRuntime {
         }
     }
 
-    private int findUnlockedBagSlotForChodo(Object me, int requestedItemId) throws Exception {
+    private int findUnlockedBagSlotForTrade(Object me, int requestedItemId) throws Exception {
         Object[] bag = items(me, "a");
         if (bag == null) return -1;
         int fallbackSlot = -1;
@@ -1586,12 +1991,16 @@ public final class TradeRuntime {
     }
 
     public void enableChodoReceiveTest(boolean allowAny) throws Exception {
+        if (isTrading()) cancelActiveTrade("Khởi động lại lệnh nhando");
+        wantedRequests.clear();
         this.enabled = true;
         this.giveEnabled = true;
         this.receiveEnabled = true;
         this.chodoAllowAny = allowAny;
+        this.chodoSellerActive = false;
         this.chodoActive = true;
         saveSettings();
+        ensureBackgroundTicker();
         Object me = player();
         int curMap = (Short) get(null, "cG", "a", short.class);
         int curZone = (Byte) get(null, "cG", "b", byte.class);
@@ -1603,16 +2012,17 @@ public final class TradeRuntime {
 
     public void stopManualChodoTest() throws Exception {
         this.chodoActive = false;
+        this.chodoSellerActive = false;
         this.chodoAllowAny = false;
         this.chodoPendingLockWaitPartner = false;
         this.chodoTargetItemId = -1;
         this.chodoOfferedIds.clear();
-        Thread worker = chodoWorker;
+        Thread worker = activeWorker;
         if (worker != null && worker.isAlive()) worker.interrupt();
         if (isTrading()) {
             cancelActiveTrade("Tắt chế độ test chodo");
         }
-        e.notice("[chodo] Đã tắt chế độ test chodo.");
+        e.notice("[chodo] Đã tắt chế độ test chodo/nhando.");
     }
 
     public void startManualChodoTest(boolean allowAny) throws Exception {
@@ -1620,10 +2030,12 @@ public final class TradeRuntime {
         this.giveEnabled = true;
         this.receiveEnabled = true;
         this.chodoActive = true;
+        this.chodoSellerActive = true;
         this.chodoAllowAny = allowAny;
         this.chodoOfferedIds.clear();
         saveSettings();
-        Thread prev = chodoWorker;
+        ensureBackgroundTicker();
+        Thread prev = activeWorker;
         if (prev != null && prev.isAlive()) prev.interrupt();
         if (isTrading()) cancelActiveTrade("Khởi động lại lệnh chodo");
 
@@ -1637,7 +2049,7 @@ public final class TradeRuntime {
         }, "pbe-trade-chodo");
         t.setDaemon(true);
         t.setContextClassLoader(e.loader());
-        chodoWorker = t;
+        activeWorker = t;
         t.start();
     }
 
@@ -1664,6 +2076,8 @@ public final class TradeRuntime {
                 boolean locked = flag(it, "aS", "a");
                 boolean loaded = flag(it, "aS", "c");
                 int opts = gear != null ? gear.optionCount(it) : 0;
+                int op1 = (loaded && gear != null) ? gear.normalOptionCount(it) : 0;
+                int op2 = (loaded && gear != null) ? gear.hiddenOptionCount(it) : 0;
                 boolean suff = loaded && gear != null && gear.hasSufficientOptions(it);
                 if (locked) {
                     e.notice(String.format("[chodo] Bỏ qua Slot %d | %s (id=%d): đang khóa", i, name, itemId));
@@ -1677,39 +2091,18 @@ public final class TradeRuntime {
                     e.notice(String.format("[chodo] Bỏ qua Slot %d | %s (id=%d): đồ mồi", i, name, itemId));
                     continue;
                 }
-                boolean needed = needsItemInBag(me, it);
-                if (needed) {
+                if (needsItemInBag(me, it)) {
                     e.notice(String.format("[chodo] Bỏ qua Slot %d | %s (id=%d): nhân vật đang cần dùng", i, name, itemId));
                     continue;
                 }
                 if (!suff && !allowAny) {
-                    e.notice(String.format("[chodo] Bỏ qua Slot %d | %s (id=%d): mới có %d dòng, chưa đủ 4+2 (dùng 'chodo any' để test luôn món này)", i, name, itemId, opts));
+                    e.notice(String.format("[chodo] Bỏ qua Slot %d | %s (id=%d): mới có %d op1 + %d op2 (tổng %d dòng gồm kích cấp), chưa đủ 4+2 (dùng 'chodo any' để test luôn món này)", i, name, itemId, op1, op2, opts));
                     continue;
                 }
                 registerTemplateMeta(it);
                 offers.putIfAbsent(itemId, name);
-                e.notice(String.format("[chodo] ĐẠT | Slot %d | %s | id=%d | Lv%d | options=%d | 4+2=%s",
-                    i, name, itemId, itemLevel(it), opts, suff));
-            }
-        }
-
-        // Kiểm tra thêm rương đồ NPC (aL.b) nếu đã được mở để nhắc người dùng
-        Object[] box = items(me, "b");
-        if (box != null) {
-            int boxSurplus = 0;
-            for (int i = 0; i < box.length; i++) {
-                Object it = box[i];
-                if (it == null || template(it) == null) continue;
-                int k = kind(it);
-                if (k < 0 || k > 9 || flag(it, "aS", "a")) continue;
-                boolean ok = flag(it, "aS", "c") && gear != null && (allowAny || gear.hasSufficientOptions(it)) && !needsItemInBag(me, it);
-                if (ok) {
-                    boxSurplus++;
-                    e.notice(String.format("[chodo] Rương NPC Slot %d có %s (id=%d) -> hãy chuyển ra Hành trang để giao dịch!", i, displayItemName(it), id(it)));
-                }
-            }
-            if (boxSurplus > 0 && offers.isEmpty()) {
-                e.notice("[chodo] Hành trang trống món đạt chuẩn, có " + boxSurplus + " món nằm trong Rương NPC (aL.b).");
+                e.notice(String.format("[chodo] ĐẠT | Slot %d | %s | id=%d | Lv%d | op1=%d | op2=%d | tổng=%d dòng | 4+2=%s",
+                    i, name, itemId, itemLevel(it), op1, op2, opts, suff));
             }
         }
 
@@ -1718,18 +2111,17 @@ public final class TradeRuntime {
             return;
         }
 
-        // Tải danh sách bạn bè (-85) và kẻ thù (-84) mới nhất từ server
         try { e.call(service(), "bK", "t", void.class, new Class<?>[0]); } catch (Throwable ignored) {}
         try { e.call(service(), "bK", "u", void.class, new Class<?>[0]); } catch (Throwable ignored) {}
         if (chodoFriendWaitMs > 0) Thread.sleep(chodoFriendWaitMs);
 
-        List<String> targets = collectFriendsAndEnemies();
+        List<String> targets = collectOnlineFriendsAndEnemies();
         if (targets.isEmpty()) {
-            e.notice("[chodo] Danh sách bạn bè và kẻ thù đang trống — chưa gửi được tin nhắn rao. (Bạn cần kết bạn hoặc thêm kẻ thù giữa 2 acc trước khi chạy chodo)");
+            e.notice("[chodo] Không có bạn bè/thù địch nào đang online — chưa gửi tin nhắn rao.");
             return;
         }
 
-        e.notice("[chodo] Tìm thấy " + targets.size() + " người trong DS bạn bè/kẻ thù: " + String.join(", ", targets));
+        e.notice("[chodo] Tìm thấy " + targets.size() + " bạn bè/thù địch online: " + String.join(", ", targets));
         chodoOfferedIds.addAll(offers.keySet());
         for (Map.Entry<Integer, String> entry : offers.entrySet()) {
             int itemId = entry.getKey();
@@ -1741,52 +2133,82 @@ public final class TradeRuntime {
                 if (chodoPmDelayMs > 0) Thread.sleep(chodoPmDelayMs);
             }
         }
-        e.notice("[chodo] Đã nhắn xong toàn bộ DS bạn bè/kẻ thù -> Đang chờ tin nhắn mua 't cần mua đồ dcs id<id> giao dịch tại <map>-<khu>-<x>:<y>'...");
+        e.notice("[chodo] Đã nhắn xong -> Chờ tin nhắn mua dạng 'id<id> <map>-<khu>-<x>:<y>'...");
     }
 
-    private void startChodoSenderTravel(String buyerName, int slot, Object item, int reqId,
-                                        int mapId, int zoneId, int tx, int ty) {
-        isSender = true;
-        partnerName = buyerName;
-        partnerCharId = findCharIdInZone(buyerName);
-        activeOfferItem = item;
-        activeOfferSlot = slot;
-        chodoTargetItemId = reqId;
-        chodoPendingLockWaitPartner = true;
-        rendezvousMap = mapId;
-        rendezvousZone = zoneId;
-        rendezvousX = tx;
-        rendezvousY = ty;
-        state = State.SENDER_TRAVEL_TO_BUYER;
-        stateStartedAt = System.currentTimeMillis();
+    private void startSenderTravelToBuyer(String buyerName, int slot, Object item, int reqId,
+                                          int mapId, int zoneId, int tx, int ty) {
+        synchronized (tradeLock) {
+            isSender = true;
+            partnerName = buyerName;
+            partnerCharId = findCharIdInZone(buyerName);
+            activeOfferItem = item;
+            activeOfferSlot = slot;
+            chodoTargetItemId = reqId;
+            chodoPendingLockWaitPartner = true;
+            kojinFallbackTried = false;
+            rendezvousMap = mapId;
+            rendezvousZone = zoneId;
+            rendezvousX = tx;
+            rendezvousY = ty;
+            state = State.SENDER_TRAVEL_TO_BUYER;
+            stateStartedAt = System.currentTimeMillis();
+        }
 
         saveAndPauseAuto("di chuyển tới Map " + mapId + " Khu " + zoneId + " (" + tx + "," + ty + ") giao dịch với " + buyerName);
-        e.notice(String.format("[chodo] Nhận IB mua id%d từ %s -> Chạy tới Map %d Khu %d (%d:%d)...",
-            reqId, buyerName, mapId, zoneId, tx, ty));
+        e.notice(String.format("[Giao dịch] Nhận tọa độ từ %s (id%d) -> Di chuyển tới Map %d Khu %d (%d:%d)...",
+            buyerName, reqId, mapId, zoneId, tx, ty));
+
+        Thread prev = activeWorker;
+        if (prev != null && prev.isAlive() && prev != Thread.currentThread()) prev.interrupt();
 
         Thread t = new Thread(e.group(), () -> {
             try {
-                for (int attempt = 1; attempt <= 2 && !e.closed && state == State.SENDER_TRAVEL_TO_BUYER; attempt++) {
-                    if (e.currentMapIdDirect() == mapId) break;
-                    e.notice("[chodo] Đang chạy gm" + mapId + " (lượt " + attempt + "/2)...");
-                    try { e.legacyCommand("gm" + mapId); } catch (Throwable ignored) {}
-                    e.waitForLocation(mapId, -1);
-                }
-                if (e.closed || state != State.SENDER_TRAVEL_TO_BUYER) return;
-                if (e.currentMapIdDirect() != mapId) {
-                    cancelActiveTrade("Không thể gm tới Map " + mapId);
-                    return;
-                }
-                if (e.currentZoneDirect() != zoneId) {
-                    e.notice("[chodo] Đã tới Map " + mapId + " -> Chuyển sang Khu " + zoneId + "...");
-                    boolean switched = e.switchZoneWithRetry(mapId, zoneId, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs,
-                        () -> !e.closed && state == State.SENDER_TRAVEL_TO_BUYER);
-                    if (!switched && e.currentZoneDirect() != zoneId) {
-                        cancelActiveTrade("Không chuyển được vào Khu " + zoneId + " tại Map " + mapId);
-                        return;
+                boolean needKojinFallback = CaveRuntime.isCaveMapId(mapId);
+                if (!needKojinFallback) {
+                    e.notice("[Giao dịch] Đang chạy gm" + mapId + " tới chỗ " + buyerName + "...");
+                    if (!travelToMap(mapId, () -> !e.closed && state == State.SENDER_TRAVEL_TO_BUYER)) {
+                        needKojinFallback = true;
+                    } else if (!switchToZone(mapId, zoneId, () -> !e.closed && state == State.SENDER_TRAVEL_TO_BUYER)) {
+                        needKojinFallback = true;
                     }
                 }
+
                 if (e.closed || state != State.SENDER_TRAVEL_TO_BUYER) return;
+
+                if (needKojinFallback) {
+                    kojinFallbackTried = true;
+                    e.notice(String.format("[Giao dịch] Không tới được Map %d Khu %d -> Báo %s hẹn gặp ở Làng Kojin (Map 10 Khu 20)!",
+                        mapId, zoneId, buyerName));
+                    try {
+                        sendPrivateMessage(buyerName, "về làng kojin 10-20 id" + reqId);
+                    } catch (Throwable ignored) {}
+
+                    if (!travelToMap(10, () -> !e.closed && state == State.SENDER_TRAVEL_TO_BUYER)) {
+                        cancelActiveTrade("Không thể di chuyển tới Map " + mapId + " lẫn Làng Kojin (Map 10)", true);
+                        return;
+                    }
+                    if (!switchToZone(10, 20, () -> !e.closed && state == State.SENDER_TRAVEL_TO_BUYER)) {
+                        cancelActiveTrade("Không thể vào Làng Kojin Khu 20", true);
+                        return;
+                    }
+                    if (e.closed || state != State.SENDER_TRAVEL_TO_BUYER) return;
+                    if (chodoFriendWaitMs > 0) Thread.sleep(Math.min(600L, chodoFriendWaitMs));
+                    int[] kojinSpot = findSafeSpotNearZoneColumn();
+                    synchronized (tradeLock) {
+                        if (state != State.SENDER_TRAVEL_TO_BUYER) return;
+                        rendezvousMap = 10;
+                        rendezvousZone = 20;
+                        rendezvousX = kojinSpot[0];
+                        rendezvousY = kojinSpot[1];
+                        state = State.SENDER_WAIT_PARTNER_ARRIVE;
+                        stateStartedAt = System.currentTimeMillis();
+                    }
+                    movePlayerTo(kojinSpot[0], kojinSpot[1]);
+                    e.notice("[Giao dịch] Đã tới Làng Kojin (10-20) Cột khu (" + kojinSpot[0] + "," + kojinSpot[1] + ") -> Đợi " + buyerName + "...");
+                    return;
+                }
+
                 if (chodoFriendWaitMs > 0) Thread.sleep(Math.min(600L, chodoFriendWaitMs));
                 movePlayerTo(tx, ty);
                 synchronized (tradeLock) {
@@ -1794,18 +2216,18 @@ public final class TradeRuntime {
                     state = State.SENDER_WAIT_PARTNER_ARRIVE;
                     stateStartedAt = System.currentTimeMillis();
                 }
-                e.notice(String.format("[chodo] Đã tới Map %d Khu %d tọa độ (%d,%d) -> Tìm '%s' và mời giao dịch...",
+                e.notice(String.format("[Giao dịch] Đã tới Map %d Khu %d (%d,%d) -> Tìm '%s' và mời giao dịch...",
                     mapId, zoneId, tx, ty, buyerName));
             } catch (InterruptedException ignored) {
             } catch (Throwable err) {
                 if (!e.closed && state == State.SENDER_TRAVEL_TO_BUYER) {
-                    cancelActiveTrade("Lỗi khi đi tới chỗ " + buyerName + ": " + err.getMessage());
+                    cancelActiveTrade("Lỗi khi đi tới chỗ " + buyerName + ": " + err.getMessage(), true);
                 }
             }
-        }, "pbe-chodo-travel");
+        }, "pbe-trade-travel");
         t.setDaemon(true);
         t.setContextClassLoader(e.loader());
-        chodoWorker = t;
+        activeWorker = t;
         t.start();
     }
 }

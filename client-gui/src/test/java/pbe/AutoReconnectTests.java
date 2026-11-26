@@ -275,6 +275,9 @@ public final class AutoReconnectTests {
             multiDisconnectPkScenario(root.resolve("multi-disconnect"));
             fiveMinuteMaintenanceRetryScenario(root.resolve("five-min-retry"));
             tsxResumeAndZoneFallbackScenario(root.resolve("tsx-zone-fallback"));
+            burstReceiveWithoutQueueFullScenario(root.resolve("burst-receive"));
+            cgPreloadAndCrossLoaderSafetyScenario(root.resolve("cg-preload"));
+            queuedWatchdogAndGateTimeoutRecoveryScenario(root.resolve("queued-recovery"));
         } finally {
             try(var paths=Files.walk(root)){for(Path p:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(p);}
         }
@@ -301,6 +304,116 @@ public final class AutoReconnectTests {
             check((Integer) legacyGet(e, task, "c", "b", int.class) == 0, "Failed zone switch during resume assigns task.c.b=0 (currentZone) instead of stalling at zone 18");
             check(e.resumeZone() == 18, "Preferred resumeZone 18 remains preserved for future remaps");
             check(e.messages().stream().anyMatch(m -> m.contains("Chuyển khu thất bại sang khu 18")), "Resume zone fallback logs failure");
+        }
+    }
+
+    private static void burstReceiveWithoutQueueFullScenario(Path root) throws Exception {
+        Files.createDirectories(root);
+        List<String> fatals = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, s -> {}, fatals::add)) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            // Burst > 512 packets in tight succession while logic receive drains cleanly; must not false-disconnect.
+            Protocol.Packet benign = Protocol.packet(-24, out -> out.writeUTF("burst-ping"));
+            for (int i = 0; i < 1200; i++) {
+                e.receive(benign);
+            }
+            e.awaitIdle();
+            check(fatals.isEmpty(), "1200-packet burst does not falsely overflow logic receive queue: " + fatals);
+        }
+    }
+
+    private static void cgPreloadAndCrossLoaderSafetyScenario(Path root) throws Exception {
+        Files.createDirectories(root);
+        List<String> events = new CopyOnWriteArrayList<>();
+        List<String> fatals = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root, p -> {}, events::add, fatals::add)) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            // Invoke liveStats/activity/isVillage from an unrelated AppClassLoader before any map/online packet arrives.
+            ClassLoader saved = Thread.currentThread().getContextClassLoader();
+            Thread.currentThread().setContextClassLoader(AutoReconnectTests.class.getClassLoader());
+            try {
+                check(!e.isVillage(67) && e.isVillage(10), "isVillage resolves safely across unrelated ContextClassLoader");
+                LegacyEngine.LiveStats stats = e.liveStats();
+                check(stats != null && stats.mapId() == 0, "liveStats reads pre-initialized cG without poisoning ClassLoader");
+                check(e.activity() != null, "activity reads safely across unrelated ContextClassLoader");
+            } finally {
+                Thread.currentThread().setContextClassLoader(saved);
+            }
+            // Now invoke submit() touching cG directly on engine worker thread: must NOT throw NoClassDefFoundError.
+            e.submit(() -> {
+                String map = Objects.toString(legacyGet(e, null, "cG", "b", String.class), "");
+                check(map != null, "cG static fields remain usable on pbe-logic-events");
+            }).get(5, TimeUnit.SECONDS);
+            e.receive(Protocol.packet(-18, out -> {
+                out.writeByte(67); out.writeByte(0); out.writeByte(0); out.writeByte(0);
+                out.writeUTF("Nui Ontake"); out.writeByte(0);
+            }));
+            e.awaitIdle();
+            check(events.stream().noneMatch(m -> m.contains("NoClassDefFoundError")), "No cG initialization error in events: " + events);
+            check(fatals.isEmpty(), "No fatal error after cross-loader queries: " + fatals);
+
+            // Also verify SessionLogRecorder does not touch liveStats while QUEUED, keeping cG clean.
+            try (SessionManager manager = new SessionManager(root.resolve("mgr"));
+                 SessionLogRecorder recorder = new SessionLogRecorder(root.resolve("session-log.txt"), List.of())) {
+                Profile p = new Profile(UUID.randomUUID(), "accTest", "userTest", "localhost", 14444, "", true, 4, 0);
+                AccountSession s = manager.add(p);
+                attach(s, e, 1L);
+                set(s, "state", AccountSession.State.QUEUED);
+                recorder.registerAccount(s);
+                recorder.flushNow();
+                String rendered = java.nio.file.Files.readString(root.resolve("session-log.txt"));
+                check(rendered.contains("Trạng thái: QUEUED"), "SessionLogRecorder formats QUEUED header cleanly without poisoning engine");
+            }
+        }
+    }
+
+    private static void queuedWatchdogAndGateTimeoutRecoveryScenario(Path root) throws Exception {
+        Files.createDirectories(root);
+        ScheduledExecutorService sched = Executors.newScheduledThreadPool(2, r -> {
+            Thread t = new Thread(r, "test-queued-sched");
+            t.setDaemon(true);
+            return t;
+        });
+        Semaphore singlePermit = new Semaphore(1, true);
+        singlePermit.acquire(); // Exhaust gate to force QUEUED stall.
+        try (AccountSession session = new AccountSession(
+                new Profile(UUID.randomUUID(), "accQ", "userQ", "127.0.0.1", 1, "Hero", true, 4, 0),
+                sched, singlePermit, root.resolve("accq"))) {
+            session.loginGateTimeoutMs = 150L;
+            session.queuedTimeoutMs = 5_000L;
+            session.watchdogIntervalMs = 25L;
+            session.connect("secret".toCharArray());
+            long deadline = System.currentTimeMillis() + 3_000L;
+            while (session.state() != AccountSession.State.RETRY_WAIT && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            check(session.state() == AccountSession.State.RETRY_WAIT,
+                "Exhausted loginGate breaks out of QUEUED into RETRY_WAIT instead of hanging forever, got " + session.state());
+            check(session.snapshot().status().contains("Hàng chờ kết nối"),
+                "QUEUED timeout records clear gate reason: " + session.snapshot().status());
+        } finally {
+            singlePermit.release();
+        }
+        // Now verify watchdog itself breaks a QUEUED stall even before loginGateTimeoutMs elapses.
+        singlePermit.acquire();
+        try (AccountSession watched = new AccountSession(
+                new Profile(UUID.randomUUID(), "accW", "userW", "127.0.0.1", 1, "Hero", true, 4, 0),
+                sched, singlePermit, root.resolve("accw"))) {
+            watched.loginGateTimeoutMs = 5_000L;
+            watched.queuedTimeoutMs = 80L;
+            watched.watchdogIntervalMs = 25L;
+            watched.connect("secret".toCharArray());
+            long deadline = System.currentTimeMillis() + 3_000L;
+            while (watched.state() != AccountSession.State.RETRY_WAIT && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            check(watched.state() == AccountSession.State.RETRY_WAIT,
+                "Watchdog recovers stalled QUEUED phase into RETRY_WAIT, got " + watched.state());
+            check(watched.snapshot().status().contains("Chờ kết nối"),
+                "Watchdog QUEUED timeout reports step name cleanly: " + watched.snapshot().status());
+        } finally {
+            singlePermit.release();
+            sched.shutdownNow();
         }
     }
 }

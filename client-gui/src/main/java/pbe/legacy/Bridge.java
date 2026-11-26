@@ -48,7 +48,7 @@ public final class Bridge {
     private static Object filter(String name,Class<?> result)throws Exception{return engine().call(null,"G",name,result,new Class<?>[0]);}
     private static boolean ownsGear()throws Exception{
         LegacyEngine cur=engine();
-        return (cur.gear()!=null&&cur.gear().ownsFilters())||(cur.trade()!=null&&cur.trade().enabled());
+        return (cur.gear()!=null&&cur.gear().ownsFilters())||(cur.trade()!=null&&(cur.trade().isTrading()||cur.trade().isPausingAuto()));
     }
     public static boolean gearTick(){
         try{

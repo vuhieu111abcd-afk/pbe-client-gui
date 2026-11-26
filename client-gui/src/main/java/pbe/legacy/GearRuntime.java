@@ -523,7 +523,6 @@ public final class GearRuntime {
         return ctor.newInstance();
     }
     private static int defaultOptionCategory(int optId){
-        if(optId==0)return 2;
         if(optId>=16&&optId<=60)return 2;
         return 0;
     }
@@ -1085,11 +1084,7 @@ public final class GearRuntime {
         }
         // Do not trust the legacy cached keep flag: a Wanted ID alone is not acceptance.
         if(!flag(item,"aS","c"))return Verdict.INFO;
-        if(option(item,85))return Verdict.KEEP;
-        boolean good=category(item,2)>=2;
-        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10)&&category(item,0)>=4;
-        else good&=option(item,6)&&option(item,7)&&category(item,0)>=4&&(type!=8||option(item,16));
-        return good?Verdict.KEEP:Verdict.SELL;
+        return hasSufficientOptions(item)?Verdict.KEEP:Verdict.SELL;
     }
     private boolean shouldRetryBeforeAutoDisableLoot(Object me)throws Exception {
         Object[] bag=items(me,"a");
@@ -1126,16 +1121,21 @@ public final class GearRuntime {
         ids[9]=cls>0&&cls<weapons.length?weapons[cls]:-1;return ids;
     }
     private boolean wanted(Object me,Object item)throws Exception{for(int id:wanted(me))if(id==id(item))return true;return false;}
+    int normalOptionCount(Object item)throws Exception{
+        return category(item,0)+category(item,1);
+    }
+    int hiddenOptionCount(Object item)throws Exception{
+        return category(item,2);
+    }
     boolean hasSufficientOptions(Object item)throws Exception{
         if(item==null||template(item)==null)return false;
         int type=kind(item);
         if(type<0||type>9)return false;
         if(!flag(item,"aS","c"))return false;
         if(option(item,85))return true;
-        boolean good=category(item,2)>=2;
-        if(type==1)good&=option(item,0)&&option(item,1)&&(option(item,8)||option(item,9))&&option(item,10)&&category(item,0)>=4;
-        else good&=option(item,6)&&option(item,7)&&category(item,0)>=4&&(type!=8||option(item,16));
-        return good;
+        // Chỉ cần đủ >= 4 dòng option 1 (bp.b 0/1, gồm cả dòng hệ nếu có) và >= 2 dòng kích ẩn option 2 (bp.b 2);
+        // các dòng kích cấp độ (bp.b 3..7) phụ thuộc cấp món đồ nên không tính vào điều kiện lọc.
+        return normalOptionCount(item)>=4&&hiddenOptionCount(item)>=2;
     }
     private boolean acceptable(Object item)throws Exception{return flag(item,"aS","c")&&classify(item)==Verdict.KEEP;}
     int optionCount(Object item){
