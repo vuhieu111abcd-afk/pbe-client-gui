@@ -2422,8 +2422,8 @@ public final class GearTests {
             // Test 45: Real-game 6/7/10/11-line option filtering (op1 bp.b 0/1 >= 4 + op2 bp.b 2 >= 2, ignoring level-kick bp.b 3..7)
             testTenElevenLineRealItems(root, errors);
 
-            // Test 46: 20s collect window, 3-hour per-item re-offer cooldown, and immediate broadcast for newly looted items
-            testMenu18CollectWindowAndThreeHourCooldown(root, errors);
+            // Test 46: 1-hour passive offer/cooldown, no 20s cancellation, status==3 online filtering, immediate new pickup broadcast
+            testMenu18OneHourPassiveOfferAndLongTimeouts(root, errors);
 
             // Test Kojin Reconnect at Zone != 20 (workflow.svg Nodes 198 -> 200 -> 204 / 207):
             // 1) Bag already free (> 5 slots, no village work) -> immediately sets returningToFarm to savedActive without deadlocking!
@@ -3295,21 +3295,28 @@ public final class GearTests {
         }
     }
 
-    private static void testMenu18CollectWindowAndThreeHourCooldown(Path root, List<String> errors) throws Exception {
+    private static void testMenu18OneHourPassiveOfferAndLongTimeouts(Path root, List<String> errors) throws Exception {
         List<Protocol.Packet> sent = new CopyOnWriteArrayList<>();
         try (LegacyEngine e = new LegacyEngine(root.resolve("M18Cooldown"), sent::add, notice -> {}, errors::add)) {
             e.initialize().get();
             e.command("giaodich on").get(5, TimeUnit.SECONDS);
 
-            // 1. Verify production defaults: 20s collect window & 3-hour unwanted cooldown
-            check(((Long) field(e.trade(), "collectWindowMs")) == 20_000L,
-                "Default Menu 18 collectWindowMs is 20 seconds (20_000ms)");
-            check(((Long) field(e.trade(), "unwantedReofferCooldownMs")) == 3L * 60L * 60L * 1000L,
-                "Default Menu 18 unwantedReofferCooldownMs is 3 hours (10_800_000ms)");
+            // 1. Verify production defaults: 1h cooldown & NO 20s timeout cancellations
+            check(((Long) field(e.trade(), "unwantedReofferCooldownMs")) == 1L * 60L * 60L * 1000L,
+                "Default Menu 18 unwantedReofferCooldownMs is 1 hour (3_600_000ms)");
+            check(((Long) field(e.trade(), "collectWindowMs")) == 10_000L,
+                "Default Menu 18 post-first-need collectWindowMs is 10 seconds");
+            check(((Long) field(e.trade(), "winnerCoordTimeoutMs")) == 300_000L,
+                "Default Menu 18 winnerCoordTimeoutMs is 5 minutes (no 20s cancel)");
+            check(((Long) field(e.trade(), "partnerArriveTimeoutMs")) == 180_000L,
+                "Default Menu 18 partnerArriveTimeoutMs is 3 minutes");
+            check(((Long) field(e.trade(), "tradeTimeoutMs")) == 120_000L,
+                "Default Menu 18 tradeTimeoutMs is 2 minutes");
 
-            // Configure short test timings (collectWindow = 160ms, cooldown = 260ms)
-            e.trade().setTimingsForTest(160L, 80L, 10_000L);
-            e.trade().setUnwantedCooldownForTest(260L);
+            // Configure short test timings (post-need collect = 60ms, 1h cooldown = 320ms, coord timeout = 300ms)
+            e.trade().setTimingsForTest(60L, 80L, 10_000L);
+            e.trade().setUnwantedCooldownForTest(320L);
+            e.trade().setWinnerCoordTimeoutForTest(300L, 100L);
 
             run(e, () -> {
                 e.set(null, "cG", "a", short.class, (short) 67);
@@ -3342,54 +3349,34 @@ public final class GearTests {
                 e.set(it141, "aS", "a", boolean.class, false);
                 bag[0] = it141;
 
+                // Only status==3 entries are truly online; status 0/1/2/4 must be skipped!
                 @SuppressWarnings("unchecked")
                 Vector<Object> vFriend = (Vector<Object>) e.field(null, "bP", "f", e.type("cv"));
                 vFriend.clear();
                 vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("hjeuvu1", (byte) 3));
                 vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("ban_other", (byte) 3));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("offline_st1", (byte) 1));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("offline_st2", (byte) 2));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("offline_st0", (byte) 0));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("pending_st4", (byte) 4));
             });
 
-            // Broadcast Hoac Giap (141) with NO replies at 60ms -> must still stay in collect window (NOT expire early!)
+            // 2. Broadcast ONCE only to status==3 friends
             sent.clear();
             tick(e);
             check(sent.stream().filter(p -> p.command() == -22).count() == 2,
-                "Broadcasts id141 to both online friends");
-            Thread.sleep(60);
+                "Broadcasts id141 ONLY to status==3 online friends (skips status 0/1/2/4)");
+
+            // Sleep PAST collectWindowMs (100ms > 60ms) with NO replies -> MUST NOT cancel offer!
+            Thread.sleep(100);
             sent.clear();
             tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == -22),
+                "Does NOT re-broadcast while waiting passively for replies");
             check(e.messages().stream().noneMatch(m -> m.contains("Chưa có bạn bè/thù địch online nào cần id141")),
-                "Offer stays open during collectWindow without expiring early before delayed reply arrives");
+                "Offer does NOT cancel early after collectWindowMs when waiting for slow replies");
 
-            // Delayed "i need id141" from hjeuvu1 arrives at ~80ms -> accepted cleanly and wins after collectWindow!
-            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }));
-            Thread.sleep(130);
-            sent.clear();
-            tick(e);
-            check(sent.stream().anyMatch(p -> {
-                if (p.command() != -22) return false;
-                try {
-                    var pin = p.reader();
-                    return "hjeuvu1".equals(pin.readUTF()) && "xin chúc mừng id141".equals(pin.readUTF());
-                } catch (Exception ex) { return false; }
-            }), "Delayed 'i need id141' reply is collected inside 20s window and wins cleanly");
-
-            // Reset trade state & test 0-reply unwanted item cooldown + newly looted item immediate broadcast!
-            run(e, () -> {
-                e.trade().configure(false);
-                e.trade().configure(true);
-                e.trade().setTimingsForTest(80L, 80L, 10_000L);
-                e.trade().setUnwantedCooldownForTest(260L);
-            });
-            sent.clear();
-            tick(e); // Broadcasts id141 -> 0 replies
-            check(sent.stream().filter(p -> p.command() == -22).count() == 2, "Offers id141 to online friends");
-            Thread.sleep(110);
-            sent.clear();
-            tick(e); // Expires with 0 needers -> enters cooldown
-            check(e.messages().stream().anyMatch(m -> m.contains("rao lại sau 3 tiếng")),
-                "Unwanted item after collect timeout enters 3-hour cooldown notice");
-
-            // Even if a brand-new online friend appears, item id141 #1 MUST NOT re-broadcast before cooldown elapses!
+            // New online friend appearing MUST NOT trigger re-broadcast before 1h limit
             run(e, () -> {
                 @SuppressWarnings("unchecked")
                 Vector<Object> vFriend = (Vector<Object>) e.field(null, "bP", "f", e.type("cv"));
@@ -3398,13 +3385,13 @@ public final class GearTests {
             sent.clear();
             tick(e);
             check(sent.stream().noneMatch(p -> p.command() == -22),
-                "New friend coming online does NOT bypass 3-hour per-item cooldown");
+                "New online friend does NOT cause duplicate re-broadcast inside 1-hour limit");
 
-            // Picking up a BRAND-NEW surplus item (id141 #2 in bag[1]) broadcasts IMMEDIATELY right after inspect!
+            // 3. Picking up a brand-new item id158 while id141 waits passively broadcasts id158 IMMEDIATELY after cmd 42!
             run(e, () -> {
                 Object me = me(e);
                 Object[] bag = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
-                Object newItem = item(e, 141, 2, 1, 100);
+                Object newItem = item(e, 158, 2, 1, 100);
                 e.set(newItem, "aS", "c", boolean.class, false);
                 e.set(newItem, "aS", "a", boolean.class, false);
                 bag[1] = newItem;
@@ -3425,29 +3412,65 @@ public final class GearTests {
                 o.writeByte(19); o.writeInt(10);
             }));
             check(errors.isEmpty(), "No decoder errors after cmd 42: " + errors);
-            run(e, () -> {
-                Object me = me(e);
-                Object bag1 = ((Object[]) e.field(me, "aL", "a", e.type("[LaS;")))[1];
-                check(Boolean.TRUE.equals(e.field(bag1, "aS", "c", boolean.class)), "bag[1] has aS.c=true after cmd 42");
-                check(e.gear().hasSufficientOptions(bag1), "bag[1] has 4+2 options: op1=" + e.gear().normalOptionCount(bag1) + " op2=" + e.gear().hiddenOptionCount(bag1));
-                check(e.trade().isSurplusGear(me, bag1), "bag[1] isSurplusGear");
-            });
             sent.clear();
             tick(e);
-            check(sent.stream().filter(p -> p.command() == -22).count() == 3,
-                "Newly picked up surplus item broadcasts immediately even while older bag[0] is on 3-hour cooldown (got=" + sent + ")");
-
-            // Clear bag[1] and let bag[0] cooldown finish (> 260ms) -> bag[0] re-broadcasts again cleanly!
+            List<Protocol.Packet> newItemPms = sent.stream().filter(p -> p.command() == -22).toList();
+            check(newItemPms.size() == 3,
+                "Newly picked up id158 broadcasts immediately without waiting for passive id141");
+            for (Protocol.Packet p : newItemPms) {
+                var pin = p.reader();
+                String txt = pin.readUTF() + " -> " + pin.readUTF();
+                check(txt.contains("id158"), "New broadcast is ONLY for id158 (does not re-broadcast id141): " + txt);
+            }
             run(e, () -> {
                 Object[] bag = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
                 bag[1] = null;
             });
-            Thread.sleep(280);
+
+            // 4. Late "i need id141" arrives well after initial collectWindowMs -> accepted -> sends "xin chúc mừng id141"!
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }));
+            Thread.sleep(90);
             sent.clear();
             tick(e);
-            check(sent.stream().filter(p -> p.command() == -22).count() == 3,
-                "Once 3-hour cooldown expires, bag[0] re-broadcasts to all currently online friends");
-            check(errors.isEmpty(), "No decoder errors in Menu 18 20s window / 3h cooldown tests");
+            check(sent.stream().anyMatch(p -> {
+                if (p.command() != -22) return false;
+                try {
+                    var pin = p.reader();
+                    return "hjeuvu1".equals(pin.readUTF()) && "xin chúc mừng id141".equals(pin.readUTF());
+                } catch (Exception ex) { return false; }
+            }), "Late 'i need id141' still wins and sends 'xin chúc mừng id141'");
+
+            // Winner replies coords slowly (past old collect window) -> PendingWinner still valid and starts SENDER_TRAVEL_TO_BUYER
+            Thread.sleep(110);
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("id141 67-18-120:180"); }));
+            check(e.trade().state() == TradeRuntime.State.SENDER_TRAVEL_TO_BUYER && "hjeuvu1".equals(e.trade().partnerName()),
+                "Slow winner coordinates accepted without premature cancel");
+
+            // 5. Reset & test 1h cooldown expiry with 0 replies -> after 1h limit elapses, re-broadcasts once!
+            // Also verify "Hiện tại không online." notice blacklists stale name
+            run(e, () -> {
+                e.trade().configure(false);
+                e.trade().configure(true);
+                e.trade().setTimingsForTest(60L, 80L, 10_000L);
+                e.trade().setUnwantedCooldownForTest(200L);
+            });
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("ban_moi_onl"); o.writeUTF("Hiện tại không online."); }));
+            sent.clear();
+            tick(e);
+            check(sent.stream().filter(p -> p.command() == -22).count() == 2,
+                "Skips stale friend that returned 'Hiện tại không online.'");
+            Thread.sleep(230); // Exceed 1h passive limit (200ms in test)
+            sent.clear();
+            tick(e); // Expires passive 1h offer and immediately re-broadcasts once for next 1-hour cycle
+            check(e.messages().stream().anyMatch(m -> m.contains("Hết 1 tiếng chờ phản hồi id141")),
+                "Passive offer logs 1-hour limit expiry notice");
+            check(sent.stream().filter(p -> p.command() == -22).count() == 2,
+                "After 1-hour limit passes, item id141 re-broadcasts once cleanly");
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == -22),
+                "Subsequent tick does not duplicate the fresh 1-hour broadcast");
+            check(errors.isEmpty(), "No decoder errors in Menu 18 1h passive offer tests");
         }
     }
     private static Object field(Object o,String name)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}
