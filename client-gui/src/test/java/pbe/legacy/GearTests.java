@@ -2422,6 +2422,9 @@ public final class GearTests {
             // Test 45: Real-game 6/7/10/11-line option filtering (op1 bp.b 0/1 >= 4 + op2 bp.b 2 >= 2, ignoring level-kick bp.b 3..7)
             testTenElevenLineRealItems(root, errors);
 
+            // Test 46: 20s collect window, 3-hour per-item re-offer cooldown, and immediate broadcast for newly looted items
+            testMenu18CollectWindowAndThreeHourCooldown(root, errors);
+
             // Test Kojin Reconnect at Zone != 20 (workflow.svg Nodes 198 -> 200 -> 204 / 207):
             // 1) Bag already free (> 5 slots, no village work) -> immediately sets returningToFarm to savedActive without deadlocking!
             try (LegacyEngine rec = new LegacyEngine(root.resolve("kojin-reconnect"), p -> {}, s -> {})) {
@@ -3289,6 +3292,162 @@ public final class GearTests {
                 "11-line Lv50 ring (op1 in cat1, no opt 6/7) auto-equips cleanly");
             check(sent.stream().noneMatch(p -> p.command() == 11 && p.bytes()[0] == 2),
                 "9-line incomplete 3+2 item is never equipped");
+        }
+    }
+
+    private static void testMenu18CollectWindowAndThreeHourCooldown(Path root, List<String> errors) throws Exception {
+        List<Protocol.Packet> sent = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root.resolve("M18Cooldown"), sent::add, notice -> {}, errors::add)) {
+            e.initialize().get();
+            e.command("giaodich on").get(5, TimeUnit.SECONDS);
+
+            // 1. Verify production defaults: 20s collect window & 3-hour unwanted cooldown
+            check(((Long) field(e.trade(), "collectWindowMs")) == 20_000L,
+                "Default Menu 18 collectWindowMs is 20 seconds (20_000ms)");
+            check(((Long) field(e.trade(), "unwantedReofferCooldownMs")) == 3L * 60L * 60L * 1000L,
+                "Default Menu 18 unwantedReofferCooldownMs is 3 hours (10_800_000ms)");
+
+            // Configure short test timings (collectWindow = 160ms, cooldown = 260ms)
+            e.trade().setTimingsForTest(160L, 80L, 10_000L);
+            e.trade().setUnwantedCooldownForTest(260L);
+
+            run(e, () -> {
+                e.set(null, "cG", "a", short.class, (short) 67);
+                e.set(null, "cG", "b", byte.class, (byte) 18);
+                Object me = me(e);
+                e.set(null, "bP", "a", e.type("aL"), me);
+                e.set(null, "bP", "a", e.type("[Lap;"), Array.newInstance(e.type("ap"), 54));
+                Object optArr = Array.newInstance(e.type("bp"), 100);
+                for (int[] spec : new int[][]{{6,0},{7,0},{8,0},{9,0},{17,0},{18,0},{16,2},{19,2}}) {
+                    Object bpTpl = make(e, "bp");
+                    e.set(bpTpl, "bp", "a", int.class, spec[0]);
+                    e.set(bpTpl, "bp", "b", int.class, spec[1]);
+                    Array.set(optArr, spec[0], bpTpl);
+                }
+                e.set(null, "bP", "a", optArr.getClass(), optArr);
+                e.set(me, "aL", "a", String.class, "hjeuvu2");
+                e.set(me, "aL", "i", int.class, 1);
+                e.set(me, "aL", "n", int.class, 10);
+                e.set(me, "aL", "q", int.class, 500);
+                Object school = make(e, "bd");
+                e.set(school, "bd", "a", int.class, 1);
+                e.set(me, "aL", "a", e.type("bd"), school);
+
+                Object[] bag = array(e, 36);
+                e.set(me, "aL", "a", bag.getClass(), bag);
+                e.set(me, "aL", "c", e.type("[LaS;"), array(e, 16));
+
+                Object it141 = item(e, 141, 2, 0, 100);
+                goodArmor(e, it141);
+                e.set(it141, "aS", "a", boolean.class, false);
+                bag[0] = it141;
+
+                @SuppressWarnings("unchecked")
+                Vector<Object> vFriend = (Vector<Object>) e.field(null, "bP", "f", e.type("cv"));
+                vFriend.clear();
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("hjeuvu1", (byte) 3));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("ban_other", (byte) 3));
+            });
+
+            // Broadcast Hoac Giap (141) with NO replies at 60ms -> must still stay in collect window (NOT expire early!)
+            sent.clear();
+            tick(e);
+            check(sent.stream().filter(p -> p.command() == -22).count() == 2,
+                "Broadcasts id141 to both online friends");
+            Thread.sleep(60);
+            sent.clear();
+            tick(e);
+            check(e.messages().stream().noneMatch(m -> m.contains("Chưa có bạn bè/thù địch online nào cần id141")),
+                "Offer stays open during collectWindow without expiring early before delayed reply arrives");
+
+            // Delayed "i need id141" from hjeuvu1 arrives at ~80ms -> accepted cleanly and wins after collectWindow!
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }));
+            Thread.sleep(130);
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> {
+                if (p.command() != -22) return false;
+                try {
+                    var pin = p.reader();
+                    return "hjeuvu1".equals(pin.readUTF()) && "xin chúc mừng id141".equals(pin.readUTF());
+                } catch (Exception ex) { return false; }
+            }), "Delayed 'i need id141' reply is collected inside 20s window and wins cleanly");
+
+            // Reset trade state & test 0-reply unwanted item cooldown + newly looted item immediate broadcast!
+            run(e, () -> {
+                e.trade().configure(false);
+                e.trade().configure(true);
+                e.trade().setTimingsForTest(80L, 80L, 10_000L);
+                e.trade().setUnwantedCooldownForTest(260L);
+            });
+            sent.clear();
+            tick(e); // Broadcasts id141 -> 0 replies
+            check(sent.stream().filter(p -> p.command() == -22).count() == 2, "Offers id141 to online friends");
+            Thread.sleep(110);
+            sent.clear();
+            tick(e); // Expires with 0 needers -> enters cooldown
+            check(e.messages().stream().anyMatch(m -> m.contains("rao lại sau 3 tiếng")),
+                "Unwanted item after collect timeout enters 3-hour cooldown notice");
+
+            // Even if a brand-new online friend appears, item id141 #1 MUST NOT re-broadcast before cooldown elapses!
+            run(e, () -> {
+                @SuppressWarnings("unchecked")
+                Vector<Object> vFriend = (Vector<Object>) e.field(null, "bP", "f", e.type("cv"));
+                vFriend.add(e.type("aR").getConstructor(String.class, byte.class).newInstance("ban_moi_onl", (byte) 3));
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().noneMatch(p -> p.command() == -22),
+                "New friend coming online does NOT bypass 3-hour per-item cooldown");
+
+            // Picking up a BRAND-NEW surplus item (id141 #2 in bag[1]) broadcasts IMMEDIATELY right after inspect!
+            run(e, () -> {
+                Object me = me(e);
+                Object[] bag = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object newItem = item(e, 141, 2, 1, 100);
+                e.set(newItem, "aS", "c", boolean.class, false);
+                e.set(newItem, "aS", "a", boolean.class, false);
+                bag[1] = newItem;
+            });
+            receive(e, Protocol.packet(42, o -> {
+                o.writeByte(3); // bag
+                o.writeByte(1); // slot 1
+                o.writeLong(0);
+                o.writeInt(0);
+                o.writeInt(0);
+                o.writeInt(0);
+                o.writeByte(0);
+                o.writeByte(6); o.writeInt(10);
+                o.writeByte(7); o.writeInt(10);
+                o.writeByte(8); o.writeInt(10);
+                o.writeByte(9); o.writeInt(10);
+                o.writeByte(16); o.writeInt(10);
+                o.writeByte(19); o.writeInt(10);
+            }));
+            check(errors.isEmpty(), "No decoder errors after cmd 42: " + errors);
+            run(e, () -> {
+                Object me = me(e);
+                Object bag1 = ((Object[]) e.field(me, "aL", "a", e.type("[LaS;")))[1];
+                check(Boolean.TRUE.equals(e.field(bag1, "aS", "c", boolean.class)), "bag[1] has aS.c=true after cmd 42");
+                check(e.gear().hasSufficientOptions(bag1), "bag[1] has 4+2 options: op1=" + e.gear().normalOptionCount(bag1) + " op2=" + e.gear().hiddenOptionCount(bag1));
+                check(e.trade().isSurplusGear(me, bag1), "bag[1] isSurplusGear");
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().filter(p -> p.command() == -22).count() == 3,
+                "Newly picked up surplus item broadcasts immediately even while older bag[0] is on 3-hour cooldown (got=" + sent + ")");
+
+            // Clear bag[1] and let bag[0] cooldown finish (> 260ms) -> bag[0] re-broadcasts again cleanly!
+            run(e, () -> {
+                Object[] bag = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                bag[1] = null;
+            });
+            Thread.sleep(280);
+            sent.clear();
+            tick(e);
+            check(sent.stream().filter(p -> p.command() == -22).count() == 3,
+                "Once 3-hour cooldown expires, bag[0] re-broadcasts to all currently online friends");
+            check(errors.isEmpty(), "No decoder errors in Menu 18 20s window / 3h cooldown tests");
         }
     }
     private static Object field(Object o,String name)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);return f.get(o);}

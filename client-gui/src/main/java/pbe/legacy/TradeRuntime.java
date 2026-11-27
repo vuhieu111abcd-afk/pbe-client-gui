@@ -36,7 +36,7 @@ public final class TradeRuntime {
 
     private record PendingWinner(String winnerName, int itemId, Object itemRef, long chosenAt) {}
 
-    private record QueuedTradeJob(String partnerName, int itemId, int mapId, int zoneId, int x, int y, long enqueuedAt) {}
+    private record QueuedTradeJob(String partnerName, int itemId, Object itemRef, int mapId, int zoneId, int x, int y, long enqueuedAt) {}
 
     private record WantedRequest(String senderName, OfferInfo offer, long sentAt) {}
 
@@ -104,7 +104,7 @@ public final class TradeRuntime {
     private volatile boolean receiverTravelingToKojin;
 
     // Configurable timings (overridden in unit tests)
-    private volatile long collectWindowMs = 3500L;
+    private volatile long collectWindowMs = 20_000L;
     private volatile long lockWaitMs = 5050L;
     private volatile long tradeTimeoutMs = 20000L;
     private volatile long receiverWaitInviteTimeoutMs = 180_000L;
@@ -112,7 +112,7 @@ public final class TradeRuntime {
     private volatile long kojinArriveTimeoutMs = 60_000L;
     private volatile long winnerCoordTimeoutMs = 20_000L;
     private volatile long nextWinnerWaitMs = 6_000L;
-    private volatile long unwantedReofferCooldownMs = 120_000L;
+    private volatile long unwantedReofferCooldownMs = 3L * 60L * 60L * 1000L;
     private volatile long reofferAfterCancelDelayMs = 2_000L;
     private volatile long friendRefreshIntervalMs = 20_000L;
     private volatile long chodoInspectWaitMs = 3500L;
@@ -129,8 +129,8 @@ public final class TradeRuntime {
     private final Map<Integer, ActiveOffer> activeOffers = new ConcurrentHashMap<>();
     private final Map<Integer, PendingWinner> pendingWinners = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<QueuedTradeJob> pendingSellerQueue = new ConcurrentLinkedQueue<>();
-    private final Map<Integer, Long> itemReofferNotBefore = new ConcurrentHashMap<>();
-    private final Map<Object, Set<String>> messagedOnlinePerItem = new IdentityHashMap<>();
+    private final Map<Object, Long> itemOfferNotBefore = new IdentityHashMap<>();
+    private final Object itemCooldownLock = new Object();
     private final Map<Integer, WantedRequest> wantedRequests = new ConcurrentHashMap<>();
     private final ConcurrentLinkedQueue<Integer> pendingReceiverWins = new ConcurrentLinkedQueue<>();
     private volatile Object[] stagedPartnerItems;
@@ -139,7 +139,6 @@ public final class TradeRuntime {
     private volatile long lastFriendRefreshRequestedAt;
     private volatile long lastScanAt;
     private volatile long nextAutoInspectAt;
-    private volatile Set<String> lastOnlineSnapshot = Set.of();
 
     // Background ticker & worker threads
     private final AtomicBoolean inTick = new AtomicBoolean();
@@ -206,6 +205,10 @@ public final class TradeRuntime {
         this.chodoInspectWaitMs = Math.max(0L, inspectWaitMs);
         this.chodoFriendWaitMs = Math.max(0L, friendWaitMs);
         this.chodoPmDelayMs = Math.max(0L, pmDelayMs);
+    }
+
+    public void setUnwantedCooldownForTest(long cooldownMs) {
+        this.unwantedReofferCooldownMs = Math.max(0L, cooldownMs);
     }
 
     public boolean isTrading() {
@@ -303,7 +306,7 @@ public final class TradeRuntime {
         f.append(modes);
 
         f.append("Quy trình tự động (bật 1 nút — chạy nền & an toàn):\n"
-            + "1. Khi có đồ đủ option 1 (>= 4 dòng) + option 2 (>= 2 dòng kích ẩn, không tính kích cấp độ), không khóa và mình không dùng (KHÔNG ở Hang động), bot nhắn cho Bạn bè/Thù địch đang online: \"bán đồ dcs id<id> quan tâm ib\".\n"
+            + "1. Khi có đồ đủ option 1 (>= 4 dòng) + option 2 (>= 2 dòng kích ẩn, không tính kích cấp độ), không khóa và mình không dùng (KHÔNG ở Hang động), bot nhắn cho Bạn bè/Thù địch đang online: \"bán đồ dcs id<id> quan tâm ib\" và chờ phản hồi tối đa 20 giây (nếu không ai cần sẽ đợi 3 tiếng mới rao lại món đó; món mới nhặt được rao ngay).\n"
             + "2. Người thiếu/đồ chưa đủ chỉ số tự động trả lời \"i need id<id>\" (vẫn auto bình thường).\n"
             + "3. Người cho chọn ngẫu nhiên 1 người nhắn \"xin chúc mừng id<id>\", các người còn lại nhận \"good luck\" và tiếp tục auto.\n"
             + "4. Người trúng dừng auto chạy ra Cột khu (NPC 13) gửi tọa độ và chờ tối đa 3 phút. Nếu nhiều món cùng lúc, người cho giao dịch lần lượt từng người (hoặc hẹn về Làng Kojin Map 10 Khu 20 nếu không sang map được). Nếu không thấy đối tác sẽ tự hủy và rao lại món đồ.");
@@ -329,11 +332,64 @@ public final class TradeRuntime {
         activeOffers.clear();
         pendingWinners.clear();
         pendingSellerQueue.clear();
-        itemReofferNotBefore.clear();
-        messagedOnlinePerItem.clear();
+        synchronized (itemCooldownLock) {
+            itemOfferNotBefore.clear();
+        }
         wantedRequests.clear();
         pendingReceiverWins.clear();
         chodoOfferedIds.clear();
+    }
+
+    private void setItemCooldown(Object item, long untilMs) {
+        if (item == null) return;
+        synchronized (itemCooldownLock) {
+            itemOfferNotBefore.put(item, untilMs);
+        }
+    }
+
+    private void removeItemCooldown(Object item) {
+        if (item == null) return;
+        synchronized (itemCooldownLock) {
+            itemOfferNotBefore.remove(item);
+        }
+    }
+
+    private boolean isItemOnCooldown(Object item, long now) {
+        if (item == null) return false;
+        synchronized (itemCooldownLock) {
+            Long until = itemOfferNotBefore.get(item);
+            if (until == null) return false;
+            if (now >= until) {
+                itemOfferNotBefore.remove(item);
+                return false;
+            }
+            return true;
+        }
+    }
+
+    private void pruneStaleItemCooldowns(Object[] bag, long now) {
+        synchronized (itemCooldownLock) {
+            Iterator<Map.Entry<Object, Long>> it = itemOfferNotBefore.entrySet().iterator();
+            while (it.hasNext()) {
+                Map.Entry<Object, Long> en = it.next();
+                if (now >= en.getValue()) {
+                    it.remove();
+                    continue;
+                }
+                if (bag != null && bag.length > 0 && en.getKey() != activeOfferItem) {
+                    boolean inBag = false;
+                    for (Object b : bag) {
+                        if (b == en.getKey()) {
+                            inBag = true;
+                            break;
+                        }
+                    }
+                    if (!inBag) {
+                        it.remove();
+                    }
+                }
+            }
+        }
     }
 
     // --- Reflection helpers ---
@@ -967,10 +1023,10 @@ public final class TradeRuntime {
                 if (job == null) continue;
                 if (System.currentTimeMillis() - job.enqueuedAt > receiverWaitInviteTimeoutMs) {
                     e.notice("[Giao dịch] Bỏ qua lượt chờ id" + job.itemId + " với " + job.partnerName + " vì đã quá 3 phút.");
-                    itemReofferNotBefore.remove(job.itemId);
+                    removeItemCooldown(job.itemRef);
                     continue;
                 }
-                int slot = findUnlockedBagSlotForTrade(me, job.itemId);
+                int slot = resolveBagSlotForTrade(me, job.itemId, job.itemRef);
                 if (slot < 0) {
                     e.notice("[Giao dịch] Món id" + job.itemId + " không còn không khóa trong túi để giao dịch tiếp với " + job.partnerName);
                     continue;
@@ -1173,13 +1229,11 @@ public final class TradeRuntime {
         if (itemId < 0) return;
         activeOffers.remove(itemId);
         pendingWinners.remove(itemId);
-        if (itemRef != null) {
-            messagedOnlinePerItem.remove(itemRef);
-        }
+        if (itemRef == null) return;
         if (delayMs <= 0L) {
-            itemReofferNotBefore.remove(itemId);
+            removeItemCooldown(itemRef);
         } else {
-            itemReofferNotBefore.put(itemId, System.currentTimeMillis() + delayMs);
+            setItemCooldown(itemRef, System.currentTimeMillis() + delayMs);
         }
     }
 
@@ -1225,6 +1279,11 @@ public final class TradeRuntime {
     void received(Protocol.Packet packet) throws Exception {
         if (!enabled || packet == null) return;
         int cmd = packet.command();
+
+        if (cmd == 42) {
+            lastScanAt = 0L; // Cho phép quét & rao ngay sau khi server trả chỉ số món đồ vừa nhặt
+            return;
+        }
 
         if (cmd == -22) {
             try {
@@ -1477,23 +1536,24 @@ public final class TradeRuntime {
                 }
                 return;
             }
-            int foundSlot = findUnlockedBagSlotForTrade(me, reqId);
+            Object preferredItem = pw != null ? pw.itemRef : null;
+            int foundSlot = resolveBagSlotForTrade(me, reqId, preferredItem);
             if (foundSlot < 0) {
                 e.notice("[Giao dịch] Không còn món không khóa id" + reqId + " trong hành trang cho " + from);
                 return;
             }
+            Object[] bag = items(me, "a");
+            Object matchItem = bag[foundSlot];
             if (isTrading()) {
                 if (state == State.RETURNING_TO_FARM) {
                     Thread w = activeWorker;
                     if (w != null && w.isAlive()) w.interrupt();
                 } else {
-                    pendingSellerQueue.offer(new QueuedTradeJob(from, reqId, mapId, zoneId, tx, ty, System.currentTimeMillis()));
+                    pendingSellerQueue.offer(new QueuedTradeJob(from, reqId, matchItem, mapId, zoneId, tx, ty, System.currentTimeMillis()));
                     e.notice("[Giao dịch] Đang bận với " + partnerName + " -> Xếp hàng giao dịch id" + reqId + " cho " + from + " (hàng đợi: " + pendingSellerQueue.size() + ")");
                     return;
                 }
             }
-            Object[] bag = items(me, "a");
-            Object matchItem = bag[foundSlot];
             startSenderTravelToBuyer(from, foundSlot, matchItem, reqId, mapId, zoneId, tx, ty);
         }
     }
@@ -1606,11 +1666,10 @@ public final class TradeRuntime {
         Object me = player();
         if (isSender) {
             if (activeOfferItem != null) {
-                messagedOnlinePerItem.remove(activeOfferItem);
+                removeItemCooldown(activeOfferItem);
             }
             if (chodoTargetItemId >= 0) {
                 activeOffers.remove(chodoTargetItemId);
-                itemReofferNotBefore.remove(chodoTargetItemId);
             }
             e.notice("[Giao dịch] Đã giao dịch thành công " + (chodoTargetItemId >= 0 ? ("id" + chodoTargetItemId) : "trang bị") + " cho " + partnerName + "!");
         } else {
@@ -1862,55 +1921,39 @@ public final class TradeRuntime {
             return;
         }
 
+        pruneStaleItemCooldowns(bag, now);
+
         List<String> onlineTargets = collectOnlineFriendsAndEnemies();
         if (onlineTargets.isEmpty()) {
-            lastOnlineSnapshot = Set.of();
             return;
-        }
-        Set<String> onlineSet = new LinkedHashSet<>(onlineTargets);
-        boolean newOnlineMember = !onlineSet.equals(lastOnlineSnapshot) && !lastOnlineSnapshot.isEmpty();
-        lastOnlineSnapshot = onlineSet;
-        if (newOnlineMember) {
-            // Có người mới online -> xóa cooldown để nhắn lại cho người mới
-            itemReofferNotBefore.clear();
         }
 
         Map<Integer, Object> candidates = new LinkedHashMap<>();
         for (Object item : bag) {
             if (!isSurplusGear(me, item)) continue;
             int itemId = id(item);
-            if (candidates.containsKey(itemId)) continue; // Rao mỗi itemId 1 món mỗi lượt
             if (activeOffers.containsKey(itemId) || pendingWinners.containsKey(itemId)) continue;
-            Long cooldownUntil = itemReofferNotBefore.get(itemId);
-            if (cooldownUntil != null && now < cooldownUntil) continue;
+            if (isItemOnCooldown(item, now)) continue;
+            if (candidates.containsKey(itemId)) continue; // Rao mỗi itemId 1 món mỗi lượt
             candidates.put(itemId, item);
         }
 
         if (candidates.isEmpty()) return;
 
-        long collectDeadline = now + collectWindowMs;
         for (Map.Entry<Integer, Object> en : candidates.entrySet()) {
             int itemId = en.getKey();
             Object item = en.getValue();
-            Set<String> alreadyMessaged = messagedOnlinePerItem.computeIfAbsent(item, k -> new LinkedHashSet<>());
-            List<String> toMessage = new ArrayList<>();
-            for (String t : onlineTargets) {
-                if (!alreadyMessaged.contains(t)) {
-                    toMessage.add(t);
-                }
-            }
-            if (toMessage.isEmpty()) {
-                itemReofferNotBefore.put(itemId, now + unwantedReofferCooldownMs);
-                continue;
-            }
             String msg = "bán đồ dcs id" + itemId + " quan tâm ib";
-            for (String target : toMessage) {
+            for (String target : onlineTargets) {
                 sendPrivateMessage(target, msg);
-                alreadyMessaged.add(target);
             }
-            activeOffers.put(itemId, new ActiveOffer(itemId, item, toMessage, now, collectDeadline));
-            e.notice("[Giao dịch] Rao món " + displayItemName(item) + " tới " + toMessage.size()
-                + " bạn bè/thù địch online -> Chờ phản hồi 'i need id" + itemId + "'...");
+            long offerNow = System.currentTimeMillis();
+            long collectDeadline = offerNow + collectWindowMs;
+            activeOffers.put(itemId, new ActiveOffer(itemId, item, onlineTargets, offerNow, collectDeadline));
+            setItemCooldown(item, collectDeadline + unwantedReofferCooldownMs);
+            e.notice("[Giao dịch] Rao món " + displayItemName(item) + " tới " + onlineTargets.size()
+                + " bạn bè/thù địch online -> Chờ phản hồi 'i need id" + itemId + "' ("
+                + Math.max(1L, collectWindowMs / 1000L) + "s)...");
         }
     }
 
@@ -1924,13 +1967,16 @@ public final class TradeRuntime {
             if (!allReplied && now < offer.collectDeadline) continue;
 
             activeOffers.remove(itemId);
-            int slot = findUnlockedBagSlotForTrade(me, itemId);
+            int slot = resolveBagSlotForTrade(me, itemId, offer.itemRef);
             if (slot < 0) {
+                removeItemCooldown(offer.itemRef);
                 continue;
             }
             if (offer.needers.isEmpty()) {
-                itemReofferNotBefore.put(itemId, now + unwantedReofferCooldownMs);
-                e.notice("[Giao dịch] Chưa có bạn bè/thù địch online nào cần id" + itemId + " -> Tạm chờ người mới.");
+                setItemCooldown(offer.itemRef, now + unwantedReofferCooldownMs);
+                e.notice("[Giao dịch] Chưa có bạn bè/thù địch online nào cần id" + itemId
+                    + " sau " + Math.max(1L, collectWindowMs / 1000L)
+                    + "s chờ -> Tạm bỏ qua (rao lại sau 3 tiếng hoặc khi nhặt món mới).");
                 continue;
             }
 
@@ -2006,6 +2052,18 @@ public final class TradeRuntime {
             if (allDone) break;
             Thread.sleep(100L);
         }
+    }
+
+    private int resolveBagSlotForTrade(Object me, int requestedItemId, Object preferredItem) throws Exception {
+        if (preferredItem != null) {
+            int exact = e.gear().exactBagSlot(me, preferredItem);
+            if (exact >= 0 && !flag(preferredItem, "aS", "a") && id(preferredItem) == requestedItemId) {
+                if (isSurplusGear(me, preferredItem) || chodoAllowAny || chodoOfferedIds.contains(requestedItemId)) {
+                    return exact;
+                }
+            }
+        }
+        return findUnlockedBagSlotForTrade(me, requestedItemId);
     }
 
     private int findUnlockedBagSlotForTrade(Object me, int requestedItemId) throws Exception {
