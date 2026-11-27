@@ -45,6 +45,7 @@ public final class DailyQuestRuntime {
     private volatile int lastDayChecked = -1;
     private final Set<String> triggeredToday = Collections.synchronizedSet(new HashSet<>());
     private volatile Thread executionThread;
+    private volatile long suppressedByUserUntilMs = 0L;
 
     // State preserved during quest sequence
     private volatile int savedFarmMap = -1;
@@ -52,6 +53,7 @@ public final class DailyQuestRuntime {
     private volatile int savedFarmZone = -1;
     private volatile String savedFarmCommand = "";
     private volatile int savedHomeMap = -1;
+    private volatile boolean savedRemapEnabled = true;
     private volatile boolean farmRestored = false;
     private volatile int startMessageIndex = 0;
 
@@ -102,6 +104,7 @@ public final class DailyQuestRuntime {
 
     public boolean enabled() { return enabled; }
     public void setEnabled(boolean en) {
+        this.suppressedByUserUntilMs = 0L;
         this.enabled = en;
         saveSettings();
         e.notice("[NVHN] Tự động làm nhiệm vụ theo giờ: " + (en ? "BẬT (" + scheduleTimes + ")" : "TẮT"));
@@ -109,6 +112,7 @@ public final class DailyQuestRuntime {
 
     public String scheduleTimes() { return scheduleTimes; }
     public void setScheduleTimes(String times) {
+        this.suppressedByUserUntilMs = 0L;
         this.scheduleTimes = times == null ? "06:00" : times.trim();
         saveSettings();
         e.notice("[NVHN] Đã đặt giờ làm nhiệm vụ hằng ngày: " + scheduleTimes);
@@ -153,6 +157,15 @@ public final class DailyQuestRuntime {
                 inProgress = false;
                 harunaLtdSaved = false;
                 pendingReturnToFarm = false;
+                isFarmingQuest = false;
+                currentQuestMap = -1;
+                currentQuestZone = -1;
+                savedNvhnCommand = "";
+                savedFarmMap = -1;
+                savedFarmZone = -1;
+                savedFarmCommand = "";
+                savedHomeMap = -1;
+                farmRestored = false;
             }
             triggeredToday.clear();
             startMessageIndex = e.messages().size();
@@ -186,13 +199,85 @@ public final class DailyQuestRuntime {
     public void forceStopAllAutoTasks() {
         try {
             e.resumePkNegative(false);
+            if (e.gear() != null) {
+                e.gear().yieldToDailyQuest();
+            }
+            if (e.trade() != null) {
+                e.trade().yieldToDailyQuest();
+            }
             e.submit(() -> {
+                try {
+                    if (e.auto50Running() && e.auto50() != null) {
+                        e.auto50().stop();
+                    }
+                } catch (Throwable ignored) {}
                 try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "p"); } catch (Throwable ignored) {}
                 try { e.set(null, "A", "a", e.type("c"), null); } catch (Throwable ignored) {}
                 try { e.set(null, "s", "b", e.type("c"), null); } catch (Throwable ignored) {}
+                try { e.set(null, "aL", "R", boolean.class, false); } catch (Throwable ignored) {}
                 try { e.set(null, "cG", "c", boolean.class, false); } catch (Throwable ignored) {}
+                e.cancelActiveGoMap(false);
             }).get(3, TimeUnit.SECONDS);
         } catch (Throwable ignored) {}
+    }
+
+    private void resetTransientQuestRunState() {
+        isFarmingQuest = false;
+        currentQuestMap = -1;
+        currentQuestZone = -1;
+        savedNvhnCommand = "";
+        harunaLtdSaved = false;
+        pendingReturnToFarm = false;
+        savedFarmMap = -1;
+        savedFarmZone = -1;
+        savedFarmCommand = "";
+        savedHomeMap = -1;
+        farmRestored = false;
+    }
+
+    /**
+     * Captures Layer 1 farm map, zone, command and home village BEFORE setting inProgress=true
+     * so LegacyEngine never reflects stale DailyQuest settings back into savedFarm*.
+     */
+    private void captureInitialFarmProfile() {
+        inProgress = false;
+        resetTransientQuestRunState();
+        try {
+            Object remapVal = e.field(null, "aL", "R", boolean.class);
+            if (remapVal instanceof Boolean b) {
+                savedRemapEnabled = b;
+            }
+        } catch (Throwable ignored) {
+            savedRemapEnabled = true;
+        }
+        LegacyEngine.LiveStats cur = e.liveStats();
+        int curMap = cur != null ? cur.mapId() : -1;
+        int curZone = cur != null ? cur.zone() : -1;
+        int resumeMap = e.resumeMapId();
+        int resumeZone = e.resumeZone();
+        if (resumeMap > 0 && resumeMap != 27 && !CaveRuntime.isCaveMapId(resumeMap) && !e.isVillage(resumeMap)) {
+            savedFarmMap = resumeMap;
+            savedFarmZone = resumeZone >= 0 ? resumeZone : curZone;
+        } else if (curMap > 0 && curMap != 27 && !CaveRuntime.isCaveMapId(curMap) && !e.isVillage(curMap)) {
+            savedFarmMap = curMap;
+            savedFarmZone = curZone;
+        } else if (e.gear() != null && e.gear().farmMap() > 0 && e.gear().farmMap() != 27
+                && !CaveRuntime.isCaveMapId(e.gear().farmMap()) && !e.isVillage(e.gear().farmMap())) {
+            savedFarmMap = e.gear().farmMap();
+            savedFarmZone = e.gear().farmZone() >= 0 ? e.gear().farmZone() : 20;
+        } else if (resumeMap > 0 && resumeMap != 27 && !CaveRuntime.isCaveMapId(resumeMap)) {
+            savedFarmMap = resumeMap;
+            savedFarmZone = resumeZone >= 0 ? resumeZone : curZone;
+        } else if (curMap > 0) {
+            savedFarmMap = curMap;
+            savedFarmZone = curZone;
+        }
+        String cmd = e.autoTaskCommand();
+        if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
+        if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
+        if (savedFarmMap > 0) {
+            savedHomeMap = (customHomeVillage > 0) ? customHomeVillage : findNearestVillage(savedFarmMap);
+        }
     }
 
     public synchronized void resumeAfterReconnect() {
@@ -238,6 +323,7 @@ public final class DailyQuestRuntime {
     }
 
     public synchronized void start() {
+        suppressedByUserUntilMs = 0L;
         startInternal(inProgress && savedFarmMap > 0);
     }
 
@@ -257,7 +343,11 @@ public final class DailyQuestRuntime {
                 isReconnect = false;
             }
         } catch (Throwable ignored) {}
-        this.resumingFromReconnect = isReconnect && inProgress && savedFarmMap > 0;
+        boolean resumeRun = isReconnect && (inProgress || pendingReturnToFarm) && savedFarmMap > 0;
+        this.resumingFromReconnect = resumeRun;
+        if (!resumeRun) {
+            captureInitialFarmProfile();
+        }
         running = true;
         inProgress = true;
         saveSettings();
@@ -268,29 +358,42 @@ public final class DailyQuestRuntime {
         executionThread.start();
     }
 
-    public synchronized void stopByUser() {
-        if (!running && !inProgress && !pendingReturnToFarm) return;
-        running = false;
-        inProgress = false;
-        harunaLtdSaved = false;
-        pendingReturnToFarm = false;
-        resumingFromReconnect = false;
-        isFarmingQuest = false;
-        currentQuestMap = -1;
-        currentQuestZone = -1;
-        savedNvhnCommand = "";
-        cachedRikuMenuIndex = -1;
-        rikudouExhaustedOrIneligible = false;
-        exhaustedReason = "";
-        currentStep = "Đã dừng bởi người dùng";
-        if (executionThread != null) {
-            executionThread.interrupt();
-            try {
-                executionThread.join(500);
-            } catch (Throwable ignored) {}
+    private synchronized void startScheduledIfDue(boolean reconnect) {
+        if (!enabled || running || doneToday || e.isClosed() || !e.ready()) return;
+        if (System.currentTimeMillis() < suppressedByUserUntilMs) return;
+        if (getClientRemainingQuests() == 0 || isDailyQuestsExhausted()) return;
+        if (reconnect && !inProgress) return;
+        startInternal(reconnect);
+    }
+
+    public void stopByUser() {
+        Thread toJoin;
+        synchronized (this) {
+            suppressedByUserUntilMs = System.currentTimeMillis() + 5_000L;
+            if (!running && !inProgress && !pendingReturnToFarm) return;
+            running = false;
+            inProgress = false;
+            harunaLtdSaved = false;
+            pendingReturnToFarm = false;
+            resumingFromReconnect = false;
+            isFarmingQuest = false;
+            currentQuestMap = -1;
+            currentQuestZone = -1;
+            savedNvhnCommand = "";
+            cachedRikuMenuIndex = -1;
+            rikudouExhaustedOrIneligible = false;
+            exhaustedReason = "";
+            currentStep = "Đã dừng bởi người dùng";
+            toJoin = executionThread;
             executionThread = null;
+            saveSettings();
         }
-        saveSettings();
+        if (toJoin != null) {
+            toJoin.interrupt();
+            try {
+                toJoin.join(1000);
+            } catch (Throwable ignored) {}
+        }
         try {
             if (!e.isClosed()) e.command("p");
         } catch (Throwable ignored) {}
@@ -324,6 +427,7 @@ public final class DailyQuestRuntime {
 
     public void checkSchedule() {
         if (!enabled || running || e.isClosed() || !e.ready()) return;
+        if (System.currentTimeMillis() < suppressedByUserUntilMs) return;
         try {
             ZonedDateTime now = checkMidnightReset();
 
@@ -357,7 +461,7 @@ public final class DailyQuestRuntime {
             // Trường hợp 1: Tiến trình đang dở dang (inProgress = true) -> Tiếp tục luôn
             if (inProgress) {
                 e.notice("[NVHN] Tiếp tục tiến trình dở dang (inProgress=true)...");
-                startInternal(true);
+                startScheduledIfDue(true);
                 return;
             }
 
@@ -380,7 +484,7 @@ public final class DailyQuestRuntime {
             if (timeReachedOrPassed) {
                 e.notice(String.format("[NVHN] Đã đến/qua giờ cài đặt (%s) và hôm nay chưa xong NVHN (doneToday=false) -> Bắt đầu làm nhiệm vụ!",
                         matchedTime));
-                startInternal(false);
+                startScheduledIfDue(false);
             }
         } catch (Throwable ignored) {}
     }
@@ -518,10 +622,18 @@ public final class DailyQuestRuntime {
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
         try {
+            synchronized (this) {
+                if (!running) return;
+            }
+            if (!resumingFromReconnect) {
+                forceStopAllAutoTasks();
+            }
+            if (!running) return;
             long initStagger = computeAccountStaggerMs();
             if (initStagger > 0 && !resumingFromReconnect) {
                 Thread.sleep(initStagger);
             }
+            if (!running) return;
             // 1. Capture current farming state (Tầng 1 Bất Biến)
             currentStep = "Lưu trạng thái farm ban đầu";
             LegacyEngine.LiveStats cur = e.liveStats();
@@ -530,12 +642,15 @@ public final class DailyQuestRuntime {
                 Thread.sleep(200);
                 cur = e.liveStats();
             }
+            if (!running) return;
             if (cur == null || cur.mapId() < 0) {
                 e.notice("[NVHN] Không xác định được vị trí nhân vật hiện tại.");
-                running = false;
-                if (!resumingFromReconnect) {
-                    inProgress = false;
-                    saveSettings();
+                synchronized (this) {
+                    running = false;
+                    if (!resumingFromReconnect) {
+                        inProgress = false;
+                        saveSettings();
+                    }
                 }
                 return;
             }
@@ -544,39 +659,31 @@ public final class DailyQuestRuntime {
             resumingFromReconnect = false;
 
             if (!isReconnectRun || savedFarmMap <= 0) {
-                int resumeMap = e.resumeMapId();
-                int resumeZone = e.resumeZone();
-                if (resumeMap > 0 && resumeMap != 27 && !CaveRuntime.isCaveMapId(resumeMap) && !e.isVillage(resumeMap)) {
-                    savedFarmMap = resumeMap;
-                    savedFarmZone = resumeZone >= 0 ? resumeZone : cur.zone();
-                } else if (cur.mapId() > 0 && cur.mapId() != 27 && !CaveRuntime.isCaveMapId(cur.mapId()) && !e.isVillage(cur.mapId())) {
-                    savedFarmMap = cur.mapId();
-                    savedFarmZone = cur.zone();
-                } else if (e.gear() != null && e.gear().farmMap() > 0 && e.gear().farmMap() != 27 && !e.isVillage(e.gear().farmMap())) {
-                    savedFarmMap = e.gear().farmMap();
-                    savedFarmZone = e.gear().farmZone() >= 0 ? e.gear().farmZone() : 20;
-                } else if (resumeMap > 0 && resumeMap != 27 && !CaveRuntime.isCaveMapId(resumeMap)) {
-                    savedFarmMap = resumeMap;
-                    savedFarmZone = resumeZone >= 0 ? resumeZone : cur.zone();
-                } else if (savedFarmMap <= 0) {
-                    savedFarmMap = cur.mapId();
-                    savedFarmZone = cur.zone();
-                }
-                String cmd = e.autoTaskCommand();
-                if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
-                if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
+                synchronized (this) {
+                    if (!running) return;
+                    if (savedFarmMap <= 0) {
+                        captureInitialFarmProfile();
+                    }
+                    if (savedFarmMap <= 0) {
+                        savedFarmMap = cur.mapId();
+                        savedFarmZone = cur.zone();
+                    }
+                    if (savedFarmZone < 0) {
+                        savedFarmZone = cur.zone();
+                    }
+                    if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
 
-                savedHomeMap = (customHomeVillage > 0) ? customHomeVillage : findNearestVillage(savedFarmMap);
-                harunaLtdSaved = false;
-                if (!running) return;
-                inProgress = true;
-                saveSettings();
+                    savedHomeMap = (customHomeVillage > 0) ? customHomeVillage : findNearestVillage(savedFarmMap);
+                    harunaLtdSaved = false;
+                    inProgress = true;
+                    saveSettings();
+                }
 
                 e.notice(String.format("[NVHN] Bắt đầu chuỗi NVHN. Map gốc: %d, Khu: %d, Lệnh: '%s', Làng LTD gốc: %d.",
                         savedFarmMap, savedFarmZone, savedFarmCommand, savedHomeMap));
 
-                // Gửi lệnh 'p' tắt auto -> Chạy bộ về Trường Haruna (Map 27)
-                e.legacyCommand("p");
+                // Tắt toàn bộ auto ('p', Remap, Auto50, Đập đồ riêng, Giao dịch, goMap cũ) -> Chạy bộ về Trường Haruna (Map 27)
+                forceStopAllAutoTasks();
                 Thread.sleep(400);
 
                 currentStep = "Đang chạy về Trường Haruna (map 27)";
@@ -1109,6 +1216,7 @@ public final class DailyQuestRuntime {
             var cur = e.liveStats();
             if (cur != null && cur.mapId() == targetMap) return true;
 
+            try { e.cancelActiveGoMap(true); } catch (Throwable ignored) {}
             if (targetMap == 27) {
                 try {
                     e.legacyCommand("hr");
@@ -1126,6 +1234,7 @@ public final class DailyQuestRuntime {
             if (cur != null && cur.mapId() == targetMap) return true;
 
             try {
+                e.cancelActiveGoMap(true);
                 e.legacyCommand("gm" + targetMap);
             } catch (Throwable ignored) {}
             try {
@@ -1165,25 +1274,36 @@ public final class DailyQuestRuntime {
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
         saveSettings();
+        String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";
         try {
+            forceStopAllAutoTasks();
             long stagger = computeAccountStaggerMs();
             if (stagger > 0) {
                 Thread.sleep(stagger / 2);
             }
+            forceStopAllAutoTasks();
             int homeMap = (customHomeVillage > 0) ? customHomeVillage : savedHomeMap;
 
             // 1. Khôi phục lại nơi lưu tọa độ tại làng gốc (homeMap):
             if (homeMap > 0 && homeMap != 27) {
-                var cur = e.liveStats();
-                if (cur == null || cur.mapId() != homeMap) {
+                for (int round = 1; round <= 2 && !e.isClosed(); round++) {
+                    var cur = e.liveStats();
+                    if (cur != null && cur.mapId() == homeMap) break;
+                    forceStopAllAutoTasks();
                     currentStep = String.format("Quay lại làng lưu tọa độ gốc (%d) để LTD", homeMap);
-                    e.notice(String.format("[NVHN] Đang quay lại làng lưu tọa độ gốc %d để khôi phục tọa độ (savedHome=%d, custom=%d, savedFarm=%d)...",
-                            homeMap, savedHomeMap, customHomeVillage, savedFarmMap));
-                    if (!travelToMapWithRevive(homeMap)) {
-                        e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến làng gốc %d.", homeMap));
+                    e.notice(String.format("[NVHN] Đang quay lại làng lưu tọa độ gốc %d để khôi phục tọa độ (lần %d/2, savedHome=%d, custom=%d, savedFarm=%d)...",
+                            homeMap, round, savedHomeMap, customHomeVillage, savedFarmMap));
+                    if (travelToMapWithRevive(homeMap)) break;
+                    e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến làng gốc %d (lần %d/2).", homeMap, round));
+                    if (round == 1 && !e.isClosed()) {
+                        Thread.sleep(1000);
                     }
                 }
-                if (e.isClosed()) return;
+                if (e.isClosed()) {
+                    farmRestored = false;
+                    saveSettings();
+                    return;
+                }
                 if (e.liveStats() != null && e.liveStats().mapId() == homeMap) {
                     e.legacyCommand("ltd");
                     Thread.sleep(1000);
@@ -1195,15 +1315,20 @@ public final class DailyQuestRuntime {
 
             // 2. Quay lại map treo ban đầu (savedFarm)
             if (savedFarmMap > 0 && savedFarmMap != 27 && !CaveRuntime.isCaveMapId(savedFarmMap)) {
+                forceStopAllAutoTasks();
                 var preReturn = e.liveStats();
                 int preMap = preReturn != null ? preReturn.mapId() : -1;
                 currentStep = String.format("Quay lại map treo ban đầu: Map %d, Khu %d", savedFarmMap, savedFarmZone);
                 e.notice(String.format("[NVHN] Đang quay lại map treo %d, khu %d (cur=%d, resumeMap=%d, cmd='%s')...",
-                        savedFarmMap, savedFarmZone, preMap, e.resumeMapId(), savedFarmCommand));
+                        savedFarmMap, savedFarmZone, preMap, e.resumeMapId(), restoreCmd));
                 if (!travelToMapWithRevive(savedFarmMap)) {
                     e.notice(String.format("[NVHN] Cảnh báo: Không thể di chuyển đến map treo %d.", savedFarmMap));
                 }
-                if (e.isClosed()) return;
+                if (e.isClosed()) {
+                    farmRestored = false;
+                    saveSettings();
+                    return;
+                }
                 if (e.liveStats() != null && e.liveStats().mapId() == savedFarmMap) {
                     int restoreZone = savedFarmZone;
                     if (savedFarmZone >= 0 && e.liveStats().zone() != savedFarmZone) {
@@ -1212,7 +1337,10 @@ public final class DailyQuestRuntime {
                         Thread.sleep(500);
                     }
                     Thread.sleep(500);
-                    String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";
+                    pendingReturnToFarm = false;
+                    harunaLtdSaved = false;
+                    saveSettings();
+                    try { e.set(null, "aL", "R", boolean.class, savedRemapEnabled); } catch (Throwable ignored) {}
                     final int finalZone = restoreZone;
                     final boolean fallbackApplied = savedFarmZone >= 0 && finalZone >= 0 && finalZone != savedFarmZone;
                     e.resumeLocation(savedFarmMap, savedFarmZone);
@@ -1222,15 +1350,31 @@ public final class DailyQuestRuntime {
                     e.notice(String.format("[NVHN] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                             restoreCmd, savedFarmMap, finalZone));
                 } else {
+                    e.resumeLocation(savedFarmMap, savedFarmZone);
+                    e.resumeAutoTask(restoreCmd);
                     e.notice(String.format("[NVHN] Không thể quay lại map treo %d.", savedFarmMap));
                 }
             }
             if (!e.isClosed()) {
                 pendingReturnToFarm = false;
-                harunaLtdSaved = false;
+                if (savedFarmMap > 0 && savedFarmMap != 27 && !CaveRuntime.isCaveMapId(savedFarmMap)) {
+                    e.resumeLocation(savedFarmMap, savedFarmZone);
+                    e.resumeAutoTask(restoreCmd);
+                }
+                if (e.liveStats() != null && (homeMap <= 0 || homeMap == 27 || e.liveStats().mapId() == homeMap || !harunaLtdSaved)) {
+                    harunaLtdSaved = false;
+                }
+                try { e.set(null, "aL", "R", boolean.class, savedRemapEnabled); } catch (Throwable ignored) {}
+                saveSettings();
+            } else {
+                farmRestored = false;
                 saveSettings();
             }
         } catch (Throwable t) {
+            if (e.isClosed()) {
+                farmRestored = false;
+                saveSettings();
+            }
             e.notice("[NVHN] Lỗi khi quay lại map treo: " + t.getMessage());
         }
     }
@@ -2003,6 +2147,7 @@ public final class DailyQuestRuntime {
             p.setProperty("savedFarmZone", String.valueOf(savedFarmZone));
             p.setProperty("savedFarmCommand", savedFarmCommand != null ? savedFarmCommand : "ts");
             p.setProperty("savedHomeMap", String.valueOf(savedHomeMap));
+            p.setProperty("savedRemapEnabled", String.valueOf(savedRemapEnabled));
             p.setProperty("savedNvhnCommand", savedNvhnCommand != null ? savedNvhnCommand : "");
             p.setProperty("currentQuestMap", String.valueOf(currentQuestMap));
             p.setProperty("currentQuestZone", String.valueOf(currentQuestZone));
@@ -2033,6 +2178,7 @@ public final class DailyQuestRuntime {
             if (p.containsKey("savedFarmZone")) savedFarmZone = Integer.parseInt(p.getProperty("savedFarmZone"));
             if (p.containsKey("savedFarmCommand")) savedFarmCommand = p.getProperty("savedFarmCommand");
             if (p.containsKey("savedHomeMap")) savedHomeMap = Integer.parseInt(p.getProperty("savedHomeMap"));
+            if (p.containsKey("savedRemapEnabled")) savedRemapEnabled = Boolean.parseBoolean(p.getProperty("savedRemapEnabled"));
             if (p.containsKey("savedNvhnCommand")) savedNvhnCommand = p.getProperty("savedNvhnCommand");
             if (p.containsKey("currentQuestMap")) currentQuestMap = Integer.parseInt(p.getProperty("currentQuestMap"));
             if (p.containsKey("currentQuestZone")) currentQuestZone = Integer.parseInt(p.getProperty("currentQuestZone"));

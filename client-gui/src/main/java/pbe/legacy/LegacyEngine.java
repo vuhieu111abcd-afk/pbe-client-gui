@@ -73,6 +73,13 @@ public final class LegacyEngine implements AutoCloseable {
     volatile long nativeZoneInitialGraceMs = 4_000L;
     volatile int nativeZoneMaxRetries = 3;
     private final Object autoRecoveryLock = new Object();
+    private final Object goMapLock = new Object();
+    private final java.util.concurrent.atomic.AtomicLong goMapGeneration = new java.util.concurrent.atomic.AtomicLong();
+    private volatile Thread activeGoMapThread;
+    private volatile int activeGoMapDepth = 0;
+    private volatile long explicitGoMapResetGen = 0L;
+    private volatile int lastGoMapFailedTarget = -1;
+    private volatile int consecutiveGoMapFailures = 0;
     private volatile long zoneCooldownUntilMs;
     private volatile long positiveHpDeadStatusSinceMs;
     private volatile long partyReviveWaitSinceMs;
@@ -371,17 +378,17 @@ public final class LegacyEngine implements AutoCloseable {
     public String autoTaskCommand(){
         // Native PK temporarily owns A.a; the farming task is still stored in s.b.
         try {
-            if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())){
+            boolean caveActive=cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect());
+            if(caveActive){
                 String cCmd=cave.savedFarmCommand();
-                if(cCmd!=null&&!cCmd.isEmpty()){resumeTaskCommand=cCmd;return cCmd;}
-                if(resumeTaskCommand.isEmpty())resumeTaskCommand="ts";
-                return resumeTaskCommand;
+                if(cCmd!=null&&!cCmd.isEmpty())return cCmd;
+                return resumeTaskCommand.isEmpty()?"ts":resumeTaskCommand;
             }
-            if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())){
+            boolean dqActive=dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm());
+            if(dqActive){
                 String actCmd=dailyQuest.savedActiveCommand();
-                if(actCmd!=null&&!actCmd.isEmpty()){resumeTaskCommand=actCmd;return actCmd;}
-                if(resumeTaskCommand.isEmpty())resumeTaskCommand="ts";
-                return resumeTaskCommand;
+                if(actCmd!=null&&!actCmd.isEmpty())return actCmd;
+                return resumeTaskCommand.isEmpty()?"ts":resumeTaskCommand;
             }
             Object task=farmingTask();
             if(task!=null) {
@@ -395,7 +402,7 @@ public final class LegacyEngine implements AutoCloseable {
                     }
                 }
                 captureFarmingLocation(task);
-            } else if(gear!=null&&gear.isPausingAuto()){
+            } else if((dailyQuest==null||!dailyQuest.isRunning())&&gear!=null&&gear.isPausingAuto()){
                 if(gear.farmMap()>=0&&!isVillage(gear.farmMap())&&!CaveRuntime.isCaveMapId(gear.farmMap())){
                     resumeMapId=gear.farmMap();
                     resumeZone=gear.farmZone()>=0?gear.farmZone():20;
@@ -1177,6 +1184,29 @@ public final class LegacyEngine implements AutoCloseable {
         if(command.equals("auto50 off")){if(auto50!=null)auto50.stop();if(field(null,"A","a",type("c"))==null){resumeMapId=-1;resumeZone=-1;}return;}
         if(command.equals("p")&&gear!=null)gear.cancelReturn();
         String commandText=normalizeLegacyCommand(text);
+        boolean specialActive=(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))
+            ||(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect()));
+        int explicitTravelTarget=parseExplicitGoMapTarget(commandText);
+        if(explicitTravelTarget>=0){
+            cancelActiveGoMap(true);
+            if(!specialActive){
+                try{
+                    Object task=farmingTask();
+                    if(task!=null){
+                        int taskMap=(Integer)field(task,"c","a",int.class);
+                        if(taskMap>=0&&taskMap!=explicitTravelTarget){
+                            try{call(null,"A","f",boolean.class,new Class<?>[]{String.class},"p");}catch(Throwable ignored){}
+                            try{set(null,"A","a",type("c"),null);}catch(Throwable ignored){}
+                            try{set(null,"s","b",type("c"),null);}catch(Throwable ignored){}
+                            resumeTaskCommand="";resumePkNegative=false;
+                            resumeMapId=-1;resumeZone=-1;
+                            preferredFarmMap=-1;preferredFarmZone=-1;
+                            zoneFallbackActive=false;remapCyclePendingZoneRetry=false;resetNativeZoneRetryState();
+                        }
+                    }
+                }catch(Exception ignored){}
+            }
+        }
         Object previous=field(null,"A","a",type("c"));
         boolean handled=invokeLegacyAutoCommand(commandText,-1,-1,false);
         if(!handled)throw new IllegalArgumentException("Client gốc không nhận lệnh này");
@@ -1187,8 +1217,6 @@ public final class LegacyEngine implements AutoCloseable {
             zoneFallbackActive=false;remapCyclePendingZoneRetry=false;resetNativeZoneRetryState();
         }
         Object current=field(null,"A","a",type("c"));
-        boolean specialActive=(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm()))
-            ||(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect()));
         if(current==null){
             if(!specialActive&&(gear==null||!gear.isPausingAuto())){
                 resumeTaskCommand="";resumePkNegative=false;
@@ -1573,6 +1601,172 @@ public final class LegacyEngine implements AutoCloseable {
             return -1;
         }
     }
+    private static int parseExplicitGoMapTarget(String normalizedCmd){
+        if(normalizedCmd==null)return -1;
+        String lower=normalizedCmd.trim().toLowerCase(Locale.ROOT);
+        if(lower.startsWith("gm")&&lower.length()>2){
+            String arg=lower.substring(2).trim();
+            if(isAsciiDigits(arg)){
+                try{return Integer.parseInt(arg);}catch(NumberFormatException ignored){}
+            }
+        }
+        return switch(lower){
+            case "hr"->27;
+            case "hs"->1;
+            case "ht"->72;
+            case "ck"->38;
+            case "kj"->10;
+            case "tn"->22;
+            default->-1;
+        };
+    }
+    void clearFailedMapEdges(){
+        try{
+            Object edgeMap=field(null,"cG","a",Hashtable.class);
+            if(edgeMap instanceof Hashtable<?,?> table)table.clear();
+        }catch(Throwable ignored){}
+        try{
+            Object cdMap=field(null,"cG","b",Hashtable.class);
+            if(cdMap instanceof Hashtable<?,?> table)table.clear();
+        }catch(Throwable ignored){}
+        try{
+            set(null,"cG","c",boolean.class,false);
+            set(null,"cG","D",int.class,0);
+            set(null,"cG","C",int.class,-1);
+            set(null,"cG","b",long.class,0L);
+        }catch(Throwable ignored){}
+    }
+    void cancelActiveGoMap(boolean clearEdges){
+        long gen=goMapGeneration.incrementAndGet();
+        if(clearEdges){
+            explicitGoMapResetGen=gen;
+            clearFailedMapEdges();
+        }
+        try{
+            set(null,"cG","a",boolean.class,false);
+            set(null,"cG","o",int.class,-1);
+            set(null,"cG","c",boolean.class,false);
+            call(null,"cG","j",void.class,new Class<?>[0]);
+        }catch(Throwable ignored){}
+    }
+    boolean isGoMapActiveFor(int targetMap){
+        if(closed||!ready||targetMap<0)return false;
+        try{
+            boolean running=Boolean.TRUE.equals(field(null,"cG","a",boolean.class));
+            int target=(Integer)field(null,"cG","o",int.class);
+            return running&&target==targetMap;
+        }catch(Throwable ignored){
+            return false;
+        }
+    }
+    boolean goMap(int targetMap){
+        if(closed)return false;
+        Thread current=Thread.currentThread();
+        if(activeGoMapThread==current){
+            try{
+                activeGoMapDepth++;
+                return Boolean.TRUE.equals(call(null,"cG","pbeOriginalGoMap",boolean.class,new Class<?>[]{int.class},targetMap));
+            }catch(Exception ex){
+                return false;
+            }finally{
+                activeGoMapDepth=Math.max(0,activeGoMapDepth-1);
+            }
+        }
+        long myGen=goMapGeneration.incrementAndGet();
+        if(activeGoMapThread!=null){
+            try{
+                set(null,"cG","a",boolean.class,false);
+                call(null,"cG","j",void.class,new Class<?>[0]);
+            }catch(Throwable ignored){}
+        }
+        synchronized(goMapLock){
+            if(closed||myGen!=goMapGeneration.get()){
+                return false;
+            }
+            if(currentMapIdDirect()==targetMap){
+                try{
+                    set(null,"cG","a",boolean.class,false);
+                    set(null,"cG","o",int.class,-1);
+                }catch(Throwable ignored){}
+                lastGoMapFailedTarget=-1;
+                consecutiveGoMapFailures=0;
+                return true;
+            }
+            if(explicitGoMapResetGen>=myGen||(lastGoMapFailedTarget==targetMap&&consecutiveGoMapFailures>=1)){
+                clearFailedMapEdges();
+            }
+            activeGoMapThread=current;
+            activeGoMapDepth=1;
+            boolean ok=false;
+            try{
+                ok=Boolean.TRUE.equals(call(null,"cG","pbeOriginalGoMap",boolean.class,new Class<?>[]{int.class},targetMap));
+                return ok;
+            }catch(Exception ex){
+                return false;
+            }finally{
+                activeGoMapDepth=0;
+                activeGoMapThread=null;
+                try{
+                    set(null,"cG","a",boolean.class,false);
+                    set(null,"cG","o",int.class,-1);
+                    set(null,"cG","c",boolean.class,false);
+                }catch(Throwable ignored){}
+                if(ok&&currentMapIdDirect()==targetMap){
+                    lastGoMapFailedTarget=-1;
+                    consecutiveGoMapFailures=0;
+                }else{
+                    lastGoMapFailedTarget=targetMap;
+                    consecutiveGoMapFailures++;
+                    clearFailedMapEdges();
+                }
+            }
+        }
+    }
+    void npcMenu(int npcId,int menuIndex,int subIndex){
+        if(closed)return;
+        if(npcId!=7){
+            try{
+                call(null,"bP","pbeOriginalNpcMenu",void.class,new Class<?>[]{int.class,int.class,int.class},npcId,menuIndex,subIndex);
+            }catch(Exception ignored){}
+            return;
+        }
+        int beforeMap=currentMapIdDirect();
+        for(int attempt=0;attempt<2&&!closed;attempt++){
+            try{
+                Object npc=null;
+                long waitNpcDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(1200);
+                while(!closed&&System.nanoTime()<waitNpcDeadline){
+                    npc=call(null,"bP","b",type("cE"),new Class<?>[]{int.class},npcId);
+                    if(npc!=null)break;
+                    Thread.sleep(100);
+                }
+                if(npc==null)return;
+                int curMap=currentMapIdDirect();
+                if(beforeMap>=0&&curMap>=0&&curMap!=beforeMap)return;
+                int npcX=(Integer)field(npc,"aL","a",int.class);
+                int npcY=(Integer)field(npc,"aL","b",int.class);
+                call(null,"aL","a",boolean.class,new Class<?>[]{int.class,int.class},npcX,npcY);
+                Thread.sleep(150);
+                if(closed)return;
+                curMap=currentMapIdDirect();
+                if(beforeMap>=0&&curMap>=0&&curMap!=beforeMap)return;
+                Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
+                if(me!=null)set(me,"aL","a",type("cE"),npc);
+                Object net=call(null,"bK","a",type("bK"),new Class<?>[0]);
+                if(net!=null)call(net,"bK","a",void.class,new Class<?>[]{byte.class,int.class,int.class,int.class},(byte)0,npcId,menuIndex,subIndex);
+                long mapDeadline=System.nanoTime()+TimeUnit.MILLISECONDS.toNanos(1800);
+                while(!closed&&System.nanoTime()<mapDeadline){
+                    int nowMap=currentMapIdDirect();
+                    if(beforeMap>=0&&nowMap>=0&&nowMap!=beforeMap)return;
+                    if(!Boolean.TRUE.equals(field(null,"cG","a",boolean.class)))return;
+                    Thread.sleep(100);
+                }
+            }catch(InterruptedException ex){
+                Thread.currentThread().interrupt();
+                return;
+            }catch(Exception ignored){}
+        }
+    }
     static boolean isGroupMonsterCommand(String normalizedCmd) {
         return normalizedCmd != null && normalizedCmd.trim().toLowerCase(Locale.ROOT).startsWith("tsnx");
     }
@@ -1627,6 +1821,9 @@ public final class LegacyEngine implements AutoCloseable {
             }
             handled = true;
         } else {
+            if (parseExplicitGoMapTarget(normalized) >= 0) {
+                cancelActiveGoMap(true);
+            }
             handled = (Boolean) call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, normalized);
         }
         Object task = farmingTask();

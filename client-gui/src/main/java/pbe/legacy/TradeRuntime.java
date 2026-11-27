@@ -793,7 +793,9 @@ public final class TradeRuntime {
         try {
             int curMap = (Short) get(null, "cG", "a", short.class);
             if (isCaveBlocked(curMap)) return true;
-            if (e.dailyQuest() != null && e.dailyQuest().isRunning()) return true;
+            if (e.dailyQuest() != null && (e.dailyQuest().isRunning()
+                    || e.dailyQuest().isInProgress()
+                    || e.dailyQuest().pendingReturnToFarm())) return true;
             if (e.gear() != null && (e.gear().isBusyWithVillage() || e.gear().isPausingAuto())) return true;
             if (e.isPkNegativeActive()) return true;
             if (me != null) {
@@ -802,6 +804,39 @@ public final class TradeRuntime {
             }
         } catch (Throwable ignored) {}
         return false;
+    }
+
+    /** Yields travel, wait, and farm-return states when DailyQuest takes over or finishes. */
+    public void yieldToDailyQuest() {
+        synchronized (tradeLock) {
+            boolean windowOpen = false;
+            try { windowOpen = flag(null, "bP", "h"); } catch (Throwable ignored) {}
+            boolean inActiveWindow = windowOpen && (state == State.SENDER_WAIT_TRADE_OPEN
+                    || state == State.WAIT_PARTNER_LOCK_FIRST
+                    || state == State.RECEIVER_WAIT_TRADE_OPEN
+                    || state == State.WAIT_BOTH_LOCKED
+                    || state == State.WAIT_5S_BEFORE_CONFIRM
+                    || state == State.WAIT_TRADE_COMPLETE);
+            if (!inActiveWindow && (state == State.RETURNING_TO_FARM
+                    || state == State.SENDER_TRAVEL_TO_BUYER
+                    || state == State.SENDER_WAIT_PARTNER_ARRIVE
+                    || state == State.SENDER_WAIT_NEXT_COORDS
+                    || state == State.RECEIVER_WAIT_INVITE
+                    || state == State.SENDER_WAIT_TRADE_OPEN
+                    || state == State.RECEIVER_WAIT_TRADE_OPEN
+                    || state == State.COLLECTING_REPLIES)) {
+                state = State.IDLE;
+                resetCurrentTradeFields();
+            }
+            if (!inActiveWindow) {
+                pendingSellerQueue.clear();
+                pendingReceiverWins.clear();
+                pendingWinners.clear();
+                activeOffers.clear();
+            }
+            pausedAutoForTrade = false;
+            clearSavedFarm();
+        }
     }
 
     // --- Pause & Resume Farming Auto (2-Layer savedActive) ---

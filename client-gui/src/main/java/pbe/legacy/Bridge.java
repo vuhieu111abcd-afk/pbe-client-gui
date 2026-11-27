@@ -72,6 +72,8 @@ public final class Bridge {
     public static boolean filterReturn(){try{return !ownsGear()&&(Boolean)filter("c",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
     public static boolean nativeStone(){try{return !ownsGear()&&(Boolean)engine().field(null,"aL","N",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
     public static boolean auto50Gear(){try{return !ownsGear()&&(Boolean)engine().field(null,"Auto50Config","eC",boolean.class);}catch(Exception ex){throw new IllegalStateException(ex);}}
+    public static boolean goMap(int targetMap){return engine().goMap(targetMap);}
+    public static void npcMenu(int npcId,int menuIndex,int subIndex){engine().npcMenu(npcId,menuIndex,subIndex);}
     public static InputStream resource(Class<?> type, String path) {
         return engine().resource(path.startsWith("/") ? path.substring(1) : path);
     }

@@ -392,7 +392,9 @@ public final class CaveRuntime {
                 }
             }
             // 4. Đang làm nhiệm vụ hằng ngày
-            if (e.dailyQuest() != null && (e.dailyQuest().isRunning() || e.dailyQuest().isInProgress())) return true;
+            if (e.dailyQuest() != null && (e.dailyQuest().isRunning()
+                    || e.dailyQuest().isInProgress()
+                    || e.dailyQuest().pendingReturnToFarm())) return true;
         } catch (Throwable ignored) {}
         return false;
     }
@@ -1149,6 +1151,7 @@ public final class CaveRuntime {
                 final int restoreZone = effectiveZone;
                 final boolean fallbackApplied = savedFarmZone >= 0 && restoreZone != savedFarmZone;
                 e.resumeLocation(savedFarmMap, savedFarmZone);
+                e.resumeAutoTask(savedFarmCommand);
                 e.submit(() -> e.invokeLegacyAutoCommand(savedFarmCommand, savedFarmMap, restoreZone, fallbackApplied)).get(10, TimeUnit.SECONDS);
                 e.notice(String.format("[HANG ĐỘNG] Đã khôi phục tác vụ '%s' tại map %d khu %d!",
                         savedFarmCommand, savedFarmMap, restoreZone));

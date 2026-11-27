@@ -31,6 +31,7 @@ public final class DailyQuestTests {
             testClientRootMenuExclusion(tempDir);
             testTwoLayerSavedActiveAndFreshStart(tempDir);
             testDynamicOpcode40AndRikudouFeedback(tempDir);
+            testStaleProfileIsolationGoMapAndYields(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -646,6 +647,143 @@ public final class DailyQuestTests {
                     new LegacyEngine.Option("Hủy", null)
             ));
             check(dq.dismissSafeDialogOptions(), "dismissSafeDialogOptions picks Hủy rather than blind Xác nhận");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testStaleProfileIsolationGoMapAndYields(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "dq-regression-");
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, m -> {})) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            DailyQuestRuntime dq = e.dailyQuest();
+
+            // Prepare current farm profile at Map 67 Khu 18 running 'ts' (like after Cave return)
+            e.set(null, "cG", "a", short.class, (short) 67);
+            e.set(null, "cG", "b", byte.class, (byte) 18);
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            e.resumeLocation(67, 18);
+            e.resumeAutoTask("ts");
+
+            // Inject stale yesterday quest/farm state into DailyQuestRuntime fields before a fresh start
+            var inProgField = DailyQuestRuntime.class.getDeclaredField("inProgress");
+            inProgField.setAccessible(true);
+            var sMapField = DailyQuestRuntime.class.getDeclaredField("savedFarmMap");
+            sMapField.setAccessible(true);
+            var sZoneField = DailyQuestRuntime.class.getDeclaredField("savedFarmZone");
+            sZoneField.setAccessible(true);
+            var sCmdField = DailyQuestRuntime.class.getDeclaredField("savedFarmCommand");
+            sCmdField.setAccessible(true);
+            var qMapField = DailyQuestRuntime.class.getDeclaredField("currentQuestMap");
+            qMapField.setAccessible(true);
+            var qZoneField = DailyQuestRuntime.class.getDeclaredField("currentQuestZone");
+            qZoneField.setAccessible(true);
+            var qCmdField = DailyQuestRuntime.class.getDeclaredField("savedNvhnCommand");
+            qCmdField.setAccessible(true);
+
+            inProgField.setBoolean(dq, false);
+            dq.setDoneToday(false);
+            sMapField.setInt(dq, 16);
+            sZoneField.setInt(dq, 18);
+            sCmdField.set(dq, "tsx 47");
+            qMapField.setInt(dq, 16);
+            qZoneField.setInt(dq, 18);
+            qCmdField.set(dq, "tsx 47");
+
+            // 1. Fresh NVHN start captures genuine Layer 1 (Map 67 Khu 18 'ts', LTD 38), never stale Map 16 / 'tsx 47'
+            dq.start();
+            check(dq.savedFarmMap() == 67, "Fresh start captures real farm map 67 instead of stale 16");
+            check(dq.savedFarmZone() == 18, "Fresh start captures real farm zone 18");
+            check("ts".equals(dq.savedFarmCommand()), "Fresh start captures real command 'ts' instead of stale 'tsx 47'");
+            check(dq.savedHomeMap() == 72, "Default nearest village for Map 67 is Map 72");
+            check(dq.currentQuestMap() == -1 && "".equals(dq.savedNvhnCommand()),
+                    "Fresh start clears stale currentQuestMap and savedNvhnCommand");
+
+            // Running autoTaskCommand() during NVHN quest task must not overwrite LegacyEngine.resumeTaskCommand
+            e.submit(() -> {
+                Object questTask = e.type("v").getConstructor().newInstance();
+                e.set(questTask, "v", "f", int.class, 47);
+                e.set(questTask, "c", "a", int.class, 16);
+                e.set(null, "A", "a", e.type("c"), questTask);
+            }).get(5, TimeUnit.SECONDS);
+            qMapField.setInt(dq, 16);
+            qZoneField.setInt(dq, 18);
+            qCmdField.set(dq, "tsx 47");
+            String activeCmd = e.autoTaskCommand();
+            check("tsx 47".equals(activeCmd), "autoTaskCommand reports active quest command while NVHN is running");
+            e.submit(() -> e.set(null, "A", "a", e.type("c"), null)).get(5, TimeUnit.SECONDS);
+            dq.stopByUser();
+
+            // Verify raw LegacyEngine resume command remains 'ts' (unaffected by quest's tsx 47)
+            inProgField.setBoolean(dq, false);
+            var pendingReturnField = DailyQuestRuntime.class.getDeclaredField("pendingReturnToFarm");
+            pendingReturnField.setAccessible(true);
+            pendingReturnField.setBoolean(dq, false);
+            check("ts".equals(e.resumeTaskCommand()), "LegacyEngine Layer 1 resumeTaskCommand stayed 'ts'");
+
+            // 2. forceStopAllAutoTasks clears A.a, s.b, aL.R, cG.c, cG.a, cG.o and yields Gear/Trade navigation
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            e.set(null, "aL", "R", boolean.class, true);
+            e.set(null, "cG", "c", boolean.class, true);
+            e.set(null, "cG", "a", boolean.class, true);
+            e.set(null, "cG", "o", int.class, 67);
+            var retVillageField = GearRuntime.class.getDeclaredField("returningToVillage");
+            retVillageField.setAccessible(true);
+            var retFarmField = GearRuntime.class.getDeclaredField("returningToFarm");
+            retFarmField.setAccessible(true);
+            var inMaintField = GearRuntime.class.getDeclaredField("inVillageMaintenance");
+            inMaintField.setAccessible(true);
+            var gearFarmMapField = GearRuntime.class.getDeclaredField("farmMap");
+            gearFarmMapField.setAccessible(true);
+            gearFarmMapField.setInt(e.gear(), 67);
+            retVillageField.setBoolean(e.gear(), true);
+            retFarmField.setBoolean(e.gear(), true);
+            inMaintField.setBoolean(e.gear(), true);
+
+            dq.forceStopAllAutoTasks();
+            check(e.field(null, "A", "a", e.type("c")) == null, "forceStopAllAutoTasks clears A.a");
+            check(e.field(null, "s", "b", e.type("c")) == null, "forceStopAllAutoTasks clears s.b");
+            check(!Boolean.TRUE.equals(e.field(null, "aL", "R", boolean.class)), "forceStopAllAutoTasks turns off native remap aL.R");
+            check(!Boolean.TRUE.equals(e.field(null, "cG", "c", boolean.class)), "forceStopAllAutoTasks clears cG.c");
+            check(!Boolean.TRUE.equals(e.field(null, "cG", "a", boolean.class)), "forceStopAllAutoTasks clears cG.a");
+            check((Integer) e.field(null, "cG", "o", int.class) == -1, "forceStopAllAutoTasks resets cG.o to -1");
+            check(!e.gear().isReturningToVillage() && !e.gear().isReturningToFarm(),
+                    "forceStopAllAutoTasks clears GearRuntime village/farm return flags");
+
+            // pendingReturnToFarm suppresses GearRuntime pause and marks Cave busy
+            pendingReturnField.setBoolean(dq, true);
+            retVillageField.setBoolean(e.gear(), true);
+            inMaintField.setBoolean(e.gear(), true);
+            check(!e.gear().isPausingAuto(), "GearRuntime.isPausingAuto yields when dq.pendingReturnToFarm is true");
+            check(e.cave().isBusyAtVillageOrPk(), "CaveRuntime.isBusyAtVillageOrPk respects dq.pendingReturnToFarm");
+            pendingReturnField.setBoolean(dq, false);
+            e.gear().cancelReturn();
+
+            // 3. goMap/cancelActiveGoMap clears poisoned cG.a failed-edge cache (preventing Map 66 detour) & explicit gm stops conflicting ts
+            Hashtable<Object, Object> failedEdges = (Hashtable<Object, Object>) e.field(null, "cG", "a", Hashtable.class);
+            failedEdges.put("38-67", 2);
+            e.set(null, "cG", "B", int.class, 67);
+            e.set(null, "cG", "o", int.class, 67);
+            e.set(null, "cG", "a", boolean.class, true);
+            check(e.isGoMapActiveFor(67), "isGoMapActiveFor reports true while cG.a=true and cG.o=67");
+
+            e.cancelActiveGoMap(true);
+            check(failedEdges.isEmpty(), "cancelActiveGoMap(true) clears poisoned cG.a failed edges");
+            check(!e.isGoMapActiveFor(67), "cancelActiveGoMap stops active target check");
+            check((Integer) e.field(null, "cG", "o", int.class) == -1, "cancelActiveGoMap resets cG.o to -1");
+
+            // Explicitly reaching target map via goMap clears edges and resets cG.o
+            failedEdges.put("22-38", 2);
+            e.set(null, "cG", "a", short.class, (short) 38);
+            check(e.goMap(38), "goMap returns true when already on target map 38");
+            check((Integer) e.field(null, "cG", "o", int.class) == -1, "goMap resets cG.o on completion");
+
+            // Explicit gm command to different map stops conflicting farming task
+            e.set(null, "cG", "a", short.class, (short) 67);
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            check(e.field(null, "A", "a", e.type("c")) != null, "Precondition: ts task running at map 67");
+            e.command("gm38").get(5, TimeUnit.SECONDS);
+            check(e.field(null, "A", "a", e.type("c")) == null, "Explicit gm38 stops conflicting ts task for map 67");
+            e.cancelActiveGoMap(true);
         }
     }
 }

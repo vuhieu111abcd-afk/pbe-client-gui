@@ -157,11 +157,25 @@ public final class GearRuntime {
         }catch(Throwable ignored){}
         return false;
     }
+    /** Yields village/return navigation immediately when DailyQuest starts or returns to farm. */
+    public synchronized void yieldToDailyQuest(){
+        returningToVillage=false;
+        returningToFarm=false;
+        inVillageMaintenance=false;
+        returning=false;
+        kojinNavStartTime=0;
+        villageLootRetryCount=0;
+        villageCheckLogged=false;
+        resetZoneSwitch();
+    }
     public boolean isPausingAuto(){
         if(!enabled)return false;
         if(e.cave()!=null&&(e.cave().isRunning()||e.cave().shouldResumeOnReconnect()))return false;
         if(e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress()||e.dailyQuest().pendingReturnToFarm())){
-            if(returningToVillage||inVillageMaintenance){
+            if(e.dailyQuest().pendingReturnToFarm())return false;
+            int map=-1;
+            try{map=(Short)get(null,"cG","a",short.class);}catch(Throwable ignored){}
+            if(map==10&&inVillageMaintenance&&!returningToVillage&&!returningToFarm){
                 if(!e.closed)ensurePauseTicker();
                 return true;
             }
@@ -247,6 +261,7 @@ public final class GearRuntime {
             int iSlot=bagSlot(me,item);
             if(bSlot>=0&&iSlot>=0&&bSlot==iSlot)return true;
             if(baitSlot>=0&&iSlot==baitSlot&&id(item)==baitId)return true;
+            if(isPausingAuto())return false;
         }catch(Throwable ignored){}
         return false;
     }
@@ -1959,8 +1974,19 @@ public final class GearRuntime {
         syncUnequippedBodyItems(me);
         if(recoverUnequippedBodyGear(me,false))return true;
         boolean isTown=village();
+        boolean dqReturning=e.dailyQuest()!=null&&e.dailyQuest().pendingReturnToFarm();
+        if(dqReturning){
+            returningToVillage=false;
+            returningToFarm=false;
+            inVillageMaintenance=false;
+            returning=false;
+            kojinNavStartTime=0;
+            resetZoneSwitch();
+            return false;
+        }
         if(dqActive&&isTown&&map!=10)return false;
-        if(dqActive&&map==10&&!inVillageMaintenance&&!returningToVillage)return false;
+        if(dqActive&&map==10&&(returningToVillage||returningToFarm||!inVillageMaintenance))return false;
+        if(dqActive&&(returningToVillage||returningToFarm))return false;
         boolean remappingThroughTown=isTown&&isTaskRemappingToMonsterMap(task);
         if(remappingThroughTown&&free(me)>5){
             return false;
@@ -2286,7 +2312,7 @@ public final class GearRuntime {
             if(map!=targetMap){
                 returning=true;
                 long now=System.currentTimeMillis();
-                if(now-lastMapNavTime>=5000){
+                if(!e.isGoMapActiveFor(targetMap)&&now-lastMapNavTime>=5000||now-lastMapNavTime>=20000){
                     lastMapNavTime=now;
                     e.notice("Đập đồ riêng: đang di chuyển đến "+(targetMap==10?"Làng Kojin (Map 10)":"Làng Tone (Map 22)"));
                     navigateMap(task,targetMap);
@@ -2329,7 +2355,7 @@ public final class GearRuntime {
         if(returningToFarm){
             if(map!=farmMap){
                 long now=System.currentTimeMillis();
-                if(now-lastMapNavTime>=5000){
+                if(!e.isGoMapActiveFor(farmMap)&&now-lastMapNavTime>=5000||now-lastMapNavTime>=20000){
                     lastMapNavTime=now;
                     e.notice("Đập đồ riêng: đã xong việc tại làng, đang trở lại map "+farmMap+" khu "+(farmZone>=0?farmZone:20));
                     navigateMap(task,farmMap);
@@ -2594,6 +2620,7 @@ public final class GearRuntime {
                 }
                 return true;
             }
+            if(isPausingAuto())return false;
         }catch(Throwable ignored){}
         return false;
     }

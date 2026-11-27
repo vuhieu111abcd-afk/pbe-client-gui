@@ -109,6 +109,12 @@ class ClassFile:
    patches[('o','()Z')]=b'\x03\xac'
   if name=='bK':
    patches[('j','(Ljava/lang/String;)V')]=b'\xb1'
+  if name=='cG':
+   patches[('e','(I)Z')]=b'\x1a\xb8'+U2(self.method('goMap','(I)Z'))+b'\xac'
+   originals[('e','(I)Z')]='pbeOriginalGoMap'
+  if name=='bP':
+   patches[('a','(III)V')]=b'\x1a\x1b\x1c\xb8'+U2(self.method('npcMenu','(III)V'))+b'\xb1'
+   originals[('a','(III)V')]='pbeOriginalNpcMenu'
   self.i=self.end;out=self.take(6);n=self.u2();out+=U2(n)+self.take(2*n)
   n=self.u2();out+=U2(n)
   for _ in range(n):out+=self.take(6)+self.attrs()
