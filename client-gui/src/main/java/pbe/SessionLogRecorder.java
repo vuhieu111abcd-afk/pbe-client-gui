@@ -208,7 +208,7 @@ public final class SessionLogRecorder implements AutoCloseable {
     public void log(AccountSession session, String message, boolean immediate) {
         if (session == null) return;
         String clean = sanitizeLine(message);
-        if (clean.isEmpty()) return;
+        if (clean.isEmpty() || shouldIgnoreNotice(clean)) return;
         String now = TIME_FMT.format(ZonedDateTime.now(VN_ZONE));
         synchronized (lock) {
             if (closed) return;
@@ -419,6 +419,11 @@ public final class SessionLogRecorder implements AutoCloseable {
 
         return String.format("=== [TÀI KHOẢN: %s (%s) | Trạng thái: %s | Nhân vật: %s | Vị trí: %s | Auto: %s] ===",
             label, username, state, charName, mapText, autoText);
+    }
+
+    private static boolean shouldIgnoreNotice(String clean) {
+        String lower = clean.toLowerCase(Locale.ROOT);
+        return lower.contains("avatar musik::") || clean.matches("^Nhân vật #\\d+:.*");
     }
 
     private static String sanitizeLine(String text) {

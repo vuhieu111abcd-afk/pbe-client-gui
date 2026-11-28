@@ -306,7 +306,7 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
     public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
     public synchronized List<String> messages(){return List.copyOf(messages);}
-    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}trackServerNotice(text);if(gear!=null)gear.onNotice(text);if(cave!=null)cave.onNotice(text);}
+    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}trackServerNotice(text);if(gear!=null)gear.onNotice(text);if(trade!=null)trade.onServerNotice(text);if(cave!=null)cave.onNotice(text);}
     private void trackServerNotice(String text){
         if(text==null||text.isEmpty())return;
         String lower=text.toLowerCase(Locale.ROOT);

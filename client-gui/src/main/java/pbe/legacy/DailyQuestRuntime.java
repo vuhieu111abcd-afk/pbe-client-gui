@@ -69,6 +69,8 @@ public final class DailyQuestRuntime {
     private volatile boolean isRequestingRikuMenu = false;
     private volatile boolean rikudouExhaustedOrIneligible = false;
     private volatile String exhaustedReason = "";
+    private volatile String rikuBadMenuFeedback = null;
+    private volatile boolean loggedRikuStaticMenus = false;
 
     public int currentQuestMap() { return currentQuestMap; }
     public int currentQuestZone() { return currentQuestZone; }
@@ -621,6 +623,8 @@ public final class DailyQuestRuntime {
         cachedRikuMenuIndex = -1;
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
+        rikuBadMenuFeedback = null;
+        loggedRikuStaticMenus = false;
         try {
             synchronized (this) {
                 if (!running) return;
@@ -1121,12 +1125,16 @@ public final class DailyQuestRuntime {
             int msgIndexBefore = e.messages().size();
 
             dismissStuckDialogs();
+            rikuBadMenuFeedback = null;
             e.notice(String.format("[NVHN] Đang trả nhiệm vụ tại Rikudou (lần %d/3)...", attempt));
             talkNpcCompleteQuest();
 
             long deadline = System.currentTimeMillis() + 4000;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(400); } catch (Throwable ignored) {}
+                if (consumeBadRikuMenuFeedback(attempt)) {
+                    break;
+                }
                 handleConfirmDialog();
 
                 Object qAfter = getDailyQuest();
@@ -1166,7 +1174,21 @@ public final class DailyQuestRuntime {
         }
     }
 
+    private boolean consumeBadRikuMenuFeedback(int probeAttempt) {
+        String bad = rikuBadMenuFeedback;
+        if (bad == null) return false;
+        rikuBadMenuFeedback = null;
+        int cur = cachedRikuMenuIndex > 0 ? cachedRikuMenuIndex : 1;
+        int next = nextRikuMenuCandidate(cur);
+        cachedRikuMenuIndex = next;
+        dismissSafeDialogOptions();
+        e.notice(String.format("[NVHN] menuIdx=%d chưa nhận được NV (phản hồi: '%s') -> Dò sang menuIdx=%d (lần %d)",
+                cur, bad, next, probeAttempt));
+        return true;
+    }
+
     public boolean receiveQuestWithRetry() {
+        String lastBadFeedback = "";
         for (int attempt = 1; attempt <= 5; attempt++) {
             if (!running || e.isClosed()) return false;
             if (rikudouExhaustedOrIneligible) {
@@ -1176,6 +1198,7 @@ public final class DailyQuestRuntime {
             if (!ensureAtHarunaAlive()) return false;
 
             dismissSafeDialogOptions();
+            rikuBadMenuFeedback = null;
 
             // Mỗi lần gửi lại thực hiện đúng từ chỗ: Bot di chuyển sát Rikudou (moveToRikudou())
             moveToRikudou();
@@ -1183,12 +1206,21 @@ public final class DailyQuestRuntime {
             e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
+            boolean switchedMenu = false;
             long deadline = System.currentTimeMillis() + 1200;
             while (System.currentTimeMillis() < deadline) {
                 try { Thread.sleep(200); } catch (Throwable ignored) {}
                 if (rikudouExhaustedOrIneligible) {
                     e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
                     return false;
+                }
+                String pendingBad = rikuBadMenuFeedback;
+                if (pendingBad != null) {
+                    lastBadFeedback = pendingBad;
+                    if (consumeBadRikuMenuFeedback(attempt)) {
+                        switchedMenu = true;
+                        break;
+                    }
                 }
                 handleConfirmDialog();
                 if (getDailyQuest() != null) {
@@ -1197,8 +1229,11 @@ public final class DailyQuestRuntime {
             }
 
             if (attempt < 5) {
-                try { Thread.sleep(1000); } catch (Throwable ignored) {}
+                try { Thread.sleep(switchedMenu ? 300 : 1000); } catch (Throwable ignored) {}
             }
+        }
+        if (getDailyQuest() == null && !lastBadFeedback.isEmpty()) {
+            e.notice("[NVHN] Không nhận được NVHN qua các menu đã thử (phản hồi cuối: " + lastBadFeedback + ")");
         }
         return getDailyQuest() != null;
     }
@@ -1273,6 +1308,8 @@ public final class DailyQuestRuntime {
         cachedRikuMenuIndex = -1;
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
+        rikuBadMenuFeedback = null;
+        loggedRikuStaticMenus = false;
         saveSettings();
         String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";
         try {
@@ -1399,6 +1436,62 @@ public final class DailyQuestRuntime {
         return 25; // Standard Rikudou template ID in NSO is 25
     }
 
+    private static boolean isDailyQuestMenuLabel(String label) {
+        if (label == null || label.isBlank()) return false;
+        String lower = label.toLowerCase(Locale.ROOT);
+        if (lower.contains("tà thú") || lower.contains("ta thu")
+                || lower.contains("avatar") || lower.contains("quảng cáo")) {
+            return false;
+        }
+        return lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
+                || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
+                || lower.contains("mỗi ngày") || lower.contains("hằng ngày");
+    }
+
+    private static boolean isBadRikuMenuFeedbackText(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.contains("tải avatar musik")
+                || (lower.contains("avatar musik:") && lower.contains("đồng ý"))
+                || (lower.contains("nhóm trưởng") && lower.contains("nhận nhiệm vụ"))
+                || lower.contains("không phải là nhóm trưởng");
+    }
+
+    private static int nextRikuMenuCandidate(int current) {
+        if (current <= 0 || current >= 3) return 1;
+        return current + 1; // 1 -> 2 -> 3 -> 1 (bỏ qua 0 vì 0 luôn là Tải Avatar Musik trên PBE)
+    }
+
+    private String[][] readRikuStaticMenus() {
+        try {
+            int rikuId = findRikuNpcId();
+            Object cv = e.field(null, "bP", "n", e.type("cv"));
+            if (cv instanceof Vector<?> vec) {
+                for (Object obj : vec) {
+                    if (obj == null) continue;
+                    Object be = e.field(obj, "cE", "a", e.type("be"));
+                    if (be == null) continue;
+                    int templateId = (Integer) e.field(be, "be", "a", int.class);
+                    if (templateId == rikuId) {
+                        String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
+                        if (menus != null && !loggedRikuStaticMenus) {
+                            loggedRikuStaticMenus = true;
+                            StringBuilder sb = new StringBuilder();
+                            for (int i = 0; i < menus.length; i++) {
+                                if (i > 0) sb.append(", ");
+                                sb.append("[").append(i).append("]=")
+                                        .append(menus[i] != null ? Arrays.toString(menus[i]) : "null");
+                            }
+                            e.notice("[NVHN] Rikudou be.a menus: " + sb);
+                        }
+                        return menus;
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return null;
+    }
+
     /**
      * Quét chuỗi tìm index của menu "NV hằng ngày" / "NV mỗi ngày" tại NPC Rikudou:
      * - Ưu tiên 1: Quét từ e.screen().options() nếu menu UI đang mở trực tiếp từ server.
@@ -1415,55 +1508,27 @@ public final class DailyQuestRuntime {
             if (screen != null && !DailyQuestRuntime.isClientRootMenu(screen) && screen.options() != null && !screen.options().isEmpty()) {
                 List<LegacyEngine.Option> opts = screen.options();
                 for (int i = 0; i < opts.size(); i++) {
-                    String lbl = opts.get(i).label();
-                    if (lbl != null) {
-                        String lower = lbl.toLowerCase(Locale.ROOT);
-                        if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
-                                || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
-                                || lower.contains("mỗi ngày") || lower.contains("hằng ngày")) {
-                            return i;
-                        }
+                    if (isDailyQuestMenuLabel(opts.get(i).label())) {
+                        return i;
                     }
                 }
             }
         } catch (Throwable ignored) {}
 
         // 2. Quét từ bộ nhớ RAM của NPC Rikudou (cE.a hoặc npc.be.a)
-        try {
-            int rikuId = findRikuNpcId();
-            Object cv = e.field(null, "bP", "n", e.type("cv"));
-            if (cv instanceof Vector<?> vec) {
-                for (Object obj : vec) {
-                    if (obj == null) continue;
-                    Object be = e.field(obj, "cE", "a", e.type("be"));
-                    if (be != null) {
-                        int templateId = (Integer) e.field(be, "be", "a", int.class);
-                        if (templateId == rikuId) {
-                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
-                            if (menus != null) {
-                                for (int i = 0; i < menus.length; i++) {
-                                    if (menus[i] != null && menus[i].length > 0) {
-                                        for (int j = 0; j < menus[i].length; j++) {
-                                            String s = menus[i][j];
-                                            if (s != null) {
-                                                String lower = s.toLowerCase(Locale.ROOT);
-                                                if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
-                                                        || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
-                                                        || lower.contains("mỗi ngày") || lower.contains("hằng ngày")
-                                                        || lower.contains("nhiệm vụ")) {
-                                                    // Offset +1 vì server đã chèn thêm mục quảng cáo [0] "Tải Avatar Musik:"
-                                                    return Math.max(1, i + 1);
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        String[][] menus = readRikuStaticMenus();
+        if (menus != null) {
+            for (int i = 0; i < menus.length; i++) {
+                if (menus[i] != null) {
+                    for (String s : menus[i]) {
+                        if (isDailyQuestMenuLabel(s)) {
+                            // Offset +1 vì server luôn dành mục [0] cho "Tải Avatar Musik:"
+                            return Math.max(1, i + 1);
                         }
                     }
                 }
             }
-        } catch (Throwable ignored) {}
+        }
 
         return 1; // Fallback chuẩn trên server NSO là 1 ([1] NV mỗi ngày, mục 0 là quảng cáo)
     }
@@ -1513,33 +1578,38 @@ public final class DailyQuestRuntime {
 
             int dynamicCount = dynamicOptions.size();
             int foundIdx = -1;
+            boolean matchedDynamic = false;
 
             // 1. Tìm xem "NV mỗi ngày" có nằm trong danh sách động từ Opcode 40 không
             for (int i = 0; i < dynamicOptions.size(); i++) {
-                String opt = dynamicOptions.get(i).toLowerCase(Locale.ROOT);
-                if (opt.contains("nv mỗi ngày") || opt.contains("nhiệm vụ mỗi ngày")
-                        || opt.contains("nv hằng ngày") || opt.contains("nhiệm vụ hằng ngày")
-                        || opt.contains("mỗi ngày") || opt.contains("hằng ngày")) {
+                if (isDailyQuestMenuLabel(dynamicOptions.get(i))) {
                     foundIdx = i;
+                    matchedDynamic = true;
                     break;
                 }
             }
 
-            // 2. Nếu không có trong danh sách động, tìm index tĩnh trong be.a của NPC Rikudou
+            // 2. Nếu không có trong danh sách động, tìm index tĩnh trong be.a của NPC Rikudou.
+            // Lưu ý: Trên PBE ngay cả khi Opcode 40 trả 0 mục động [], server vẫn giữ menuIdx=0 là "Tải Avatar Musik:",
+            // nên nếu dynamicCount == 0 và chưa match trực tiếp trong dynamicOptions thì phải dùng >= 1 (staticIdx + 1).
             if (foundIdx < 0) {
                 int staticIdx = findStaticRikuQuestMenuIndex();
                 if (staticIdx >= 0) {
-                    foundIdx = dynamicCount + staticIdx;
+                    foundIdx = (dynamicCount > 0) ? (dynamicCount + staticIdx) : Math.max(1, staticIdx + 1);
                 }
             }
 
-            if (foundIdx < 0) {
-                foundIdx = 1;
+            if (foundIdx < 0 || (foundIdx == 0 && !matchedDynamic)) {
+                foundIdx = Math.max(1, dynamicCount);
             }
 
-            cachedRikuMenuIndex = foundIdx;
-            e.notice(String.format("[NVHN] Nhận gói Opcode 40 (%d mục động: %s) -> menuIdx='NV mỗi ngày' là %d",
-                    dynamicCount, dynamicOptions, foundIdx));
+            boolean shouldUpdateCache = isRequestingRikuMenu || cachedRikuMenuIndex < 0;
+            if (shouldUpdateCache) {
+                cachedRikuMenuIndex = foundIdx;
+            }
+            e.notice(String.format("[NVHN] Nhận gói Opcode 40 (%d mục động: %s) -> menuIdx='NV mỗi ngày' là %d%s",
+                    dynamicCount, dynamicOptions, foundIdx,
+                    shouldUpdateCache ? "" : (" (giữ cached=" + cachedRikuMenuIndex + ")")));
 
             if (rikuMenuLatch != null && !rikuMenuLatch.isDone()) {
                 rikuMenuLatch.complete(foundIdx);
@@ -1552,41 +1622,19 @@ public final class DailyQuestRuntime {
     }
 
     public int findStaticRikuQuestMenuIndex() {
-        try {
-            int rikuId = findRikuNpcId();
-            Object cv = e.field(null, "bP", "n", e.type("cv"));
-            if (cv instanceof Vector<?> vec) {
-                for (Object obj : vec) {
-                    if (obj == null) continue;
-                    Object be = e.field(obj, "cE", "a", e.type("be"));
-                    if (be != null) {
-                        int templateId = (Integer) e.field(be, "be", "a", int.class);
-                        if (templateId == rikuId) {
-                            String[][] menus = (String[][]) e.field(be, "be", "a", String[][].class);
-                            if (menus != null) {
-                                for (int i = 0; i < menus.length; i++) {
-                                    if (menus[i] != null && menus[i].length > 0) {
-                                        for (int j = 0; j < menus[i].length; j++) {
-                                            String s = menus[i][j];
-                                            if (s != null) {
-                                                String lower = s.toLowerCase(Locale.ROOT);
-                                                if (lower.contains("nv mỗi ngày") || lower.contains("nhiệm vụ mỗi ngày")
-                                                        || lower.contains("nv hằng ngày") || lower.contains("nhiệm vụ hằng ngày")
-                                                        || lower.contains("mỗi ngày") || lower.contains("hằng ngày")
-                                                        || lower.contains("nhiệm vụ")) {
-                                                    return i;
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
+        String[][] menus = readRikuStaticMenus();
+        if (menus != null) {
+            for (int i = 0; i < menus.length; i++) {
+                if (menus[i] != null) {
+                    for (String s : menus[i]) {
+                        if (isDailyQuestMenuLabel(s)) {
+                            return i;
                         }
                     }
                 }
             }
-        } catch (Throwable ignored) {}
-        return 0;
+        }
+        return -1;
     }
 
     public int resolveRikuMenuIndex() {
@@ -1642,13 +1690,20 @@ public final class DailyQuestRuntime {
 
     public void onServerDialog(String text, Object... commands) {
         if (text == null || text.isEmpty()) return;
-        e.notice("[NVHN] Rikudou phản hồi: " + text);
-        onRikudouMessageReceived(text);
+        String lower = text.toLowerCase(Locale.ROOT);
+        boolean isGlobalMusicAd = lower.startsWith("avatar musik::") && !lower.contains("đồng ý");
+        if (!isGlobalMusicAd) {
+            e.notice("[NVHN] Rikudou phản hồi: " + text);
+            onRikudouMessageReceived(text);
+        }
         dismissSafeDialogOptions();
     }
 
     public void onRikudouMessageReceived(String text) {
         if (text == null || text.isEmpty()) return;
+        if (isBadRikuMenuFeedbackText(text)) {
+            rikuBadMenuFeedback = text;
+        }
         String lower = text.toLowerCase(Locale.ROOT);
         if (lower.contains("làm hết nhiệm vụ")
                 || lower.contains("hoàn thành hết nhiệm vụ")

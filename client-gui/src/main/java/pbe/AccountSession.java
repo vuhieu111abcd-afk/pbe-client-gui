@@ -2,6 +2,7 @@ package pbe;
 
 import java.io.*;
 import pbe.legacy.LegacyEngine;
+import pbe.legacy.TradeRuntime;
 import java.net.*;
 import java.nio.file.*;
 import java.util.*;
@@ -613,7 +614,9 @@ public final class AccountSession implements AutoCloseable {
             String sender = in.readUTF(), message = in.readUTF();
             GameState.end(in);
             g.notice = sender + ": " + message; log.event(c.generation, g.notice);
-            pendingNotices.add(new PendingNotice(g.notice, cmd == -22));
+            // Exclude public world/party/clan chat and unsolicited/ad-bot PMs from session-log.txt;
+            // keep only Menu 18 auto-trade handshake PMs while forwarding all chat to live listeners.
+            pendingNotices.add(new PendingNotice(g.notice, cmd == -22 && TradeRuntime.isTradeProtocolMessage(message)));
         } else if (cmd == -16 || cmd == -17) {
             g.mapReady = false; g.entities = List.of(); g.menu = List.of(); g.menuRevision++;
             setState(State.ENTERING, "Đang chuyển bản đồ");

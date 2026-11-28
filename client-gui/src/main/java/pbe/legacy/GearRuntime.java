@@ -720,6 +720,9 @@ public final class GearRuntime {
             }
         }catch(Throwable ignored){}
     }
+    void syncGearCachesNow(Object me){
+        syncGearCaches(me);
+    }
     private void updateGearCacheForItem(Object me,Object item){
         if(me==null||item==null)return;
         try{

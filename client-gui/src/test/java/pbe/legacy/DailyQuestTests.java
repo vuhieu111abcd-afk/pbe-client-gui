@@ -600,15 +600,39 @@ public final class DailyQuestTests {
             cacheField.setAccessible(true);
             cacheField.setInt(dq, -1);
 
-            // 2. Test Opcode 40 with 0 ad items -> consumed, menuIdx = 0 (0 + 0)
+            // 2. Test Opcode 40 with 0 ad items -> NEVER picks 0 (Tải Avatar Musik:), stays safely at >= 1
             boolean consumed2 = !dq.beforeReceive(Protocol.packet(40, out -> {}));
             check(consumed2, "Opcode 40 with 0 ads is intercepted");
-            check(dq.resolveRikuMenuIndex() == 0, "Opcode 40 with 0 ads computes menuIdx = 0");
+            check(dq.findStaticRikuQuestMenuIndex() == -1,
+                    "findStaticRikuQuestMenuIndex returns -1 when Rikudou be.a has no NV mỗi ngày row");
+            check(dq.resolveRikuMenuIndex() == 1,
+                    "Opcode 40 with 0 ads never picks menuIdx=0 (falls back safely to menuIdx=1)");
+
+            // Late Opcode 40 (0 items) arriving after fallback/probe menuIdx=2 must NOT clobber cachedRikuMenuIndex!
+            cacheField.setInt(dq, 2);
+            reqField.setBoolean(dq, false);
+            dq.beforeReceive(Protocol.packet(40, out -> {}));
+            check(cacheField.getInt(dq) == 2,
+                    "Late Opcode 40 (0 items) does not overwrite existing menuIdx=2");
+
+            // Bad feedback probing: hitting Avatar Musik or Chỉ có nhóm trưởng rotates menuIdx 1 -> 2 -> 3
+            var consumeMethod = DailyQuestRuntime.class.getDeclaredMethod("consumeBadRikuMenuFeedback", int.class);
+            consumeMethod.setAccessible(true);
+            cacheField.setInt(dq, 1);
+            dq.onRikudouMessageReceived("Chỉ có nhóm trưởng mới được nhận nhiệm vụ. Con không phải là nhóm trưởng.");
+            boolean switched1 = (Boolean) consumeMethod.invoke(dq, 1);
+            check(switched1 && cacheField.getInt(dq) == 2,
+                    "Feedback 'Chỉ có nhóm trưởng' on menuIdx=1 rotates probe to menuIdx=2");
+            dq.onRikudouMessageReceived("Tải Avatar Musik:. Bạn có đồng ý không?");
+            boolean switched2 = (Boolean) consumeMethod.invoke(dq, 2);
+            check(switched2 && cacheField.getInt(dq) == 3,
+                    "Feedback 'Tải Avatar Musik' on menuIdx=2 rotates probe to menuIdx=3");
 
             // Reset cached
             cacheField.setInt(dq, -1);
 
             // 3. Test Opcode 40 with direct "NV mỗi ngày" at index 1 -> computes 1
+            reqField.setBoolean(dq, true);
             boolean consumed3 = !dq.beforeReceive(Protocol.packet(40, out -> {
                 out.writeUTF("Sự kiện");
                 out.writeUTF("NV mỗi ngày");
@@ -633,10 +657,14 @@ public final class DailyQuestTests {
             check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa đủ cấp độ 20")),
                     "Opcode 39 NPC speech logged as Rikudou phản hồi");
 
-            // 6. Test onServerDialog logs Rikudou phản hồi and dismisses safe options
+            // 6. Test onServerDialog logs genuine NPC feedback, suppresses global Avatar Musik:: song marquee
+            notices.clear();
             e.customMenu("Hộp thoại NPC", List.of(
                     new LegacyEngine.Option("Đóng", null)
             ));
+            dq.onServerDialog("Avatar Musik:: Nơi Này Có Anh, Love is...");
+            check(notices.stream().noneMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("Avatar Musik::")),
+                    "Global Avatar Musik:: music marquee is NOT logged as Rikudou phản hồi");
             dq.onServerDialog("Con chưa hoàn thành nhiệm vụ trước!");
             check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa hoàn thành")),
                     "onServerDialog logs Rikudou phản hồi");

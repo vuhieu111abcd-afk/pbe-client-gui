@@ -3470,6 +3470,104 @@ public final class GearTests {
             tick(e);
             check(sent.stream().noneMatch(p -> p.command() == -22),
                 "Subsequent tick does not duplicate the fresh 1-hour broadcast");
+
+            // 6. Test production anti-flood pacing, non-friend blacklist, and bagReloaded active-offer preservation
+            try (LegacyEngine fresh = new LegacyEngine(root.resolve("M18FloodAndReload"), p -> {}, s -> {}, errors::add)) {
+                fresh.initialize().get();
+                check(((Long) field(fresh.trade(), "chodoPmDelayMs")) == 1500L,
+                    "Default chodoPmDelayMs is 1500ms (>= 1000ms) to prevent server PM flood cooldown");
+            }
+
+            e.onServerNotice("Không thể gửi tin nhắn khi cả 2 chưa kết bạn");
+            Thread.sleep(230);
+            sent.clear();
+            tick(e);
+            check(sent.stream().filter(p -> p.command() == -22).count() == 1,
+                "Server notice 'chưa kết bạn' blacklists last unreachable target for subsequent broadcasts");
+
+            // Case A: Bag reloads at same slot 0 -> syncGearCachesNow restores uninspected item and sends 'xin chúc mừng id141' immediately
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }));
+            run(e, () -> {
+                Object me = me(e);
+                Object[] oldBag = (Object[]) e.field(me, "aL", "a", e.type("[LaS;"));
+                Object[] reloadedBag = array(e, oldBag.length);
+                Object uninspectedCopy = item(e, 141, 2, 0, 100);
+                e.set(uninspectedCopy, "aS", "a", boolean.class, false);
+                e.set(uninspectedCopy, "aS", "c", boolean.class, false);
+                reloadedBag[0] = uninspectedCopy;
+                e.set(me, "aL", "a", reloadedBag.getClass(), reloadedBag);
+            });
+            Thread.sleep(90);
+            sent.clear();
+            tick(e);
+            check(e.messages().stream().noneMatch(m -> m.contains("Hủy rao id141")),
+                "Active offer with needers is NOT dropped when bag reloads uninspected item at slot 0");
+            check(sent.stream().anyMatch(p -> {
+                if (p.command() != -22) return false;
+                try {
+                    var pin = p.reader();
+                    return "hjeuvu1".equals(pin.readUTF()) && "xin chúc mừng id141".equals(pin.readUTF());
+                } catch (Exception ex) { return false; }
+            }), "Auto-restored reloaded bag[0] immediately picks 'hjeuvu1' and sends 'xin chúc mừng id141'");
+
+            // Case B: Ambiguous bag reload (two id141 items with differing verdicts moved to new slots) -> defers expiry & requests cmd 42!
+            run(e, () -> {
+                e.trade().configure(false);
+                e.trade().configure(true);
+                e.trade().setTimingsForTest(60L, 80L, 10_000L);
+                e.trade().setUnwantedCooldownForTest(5_000L);
+                e.trade().setWinnerCoordTimeoutForTest(300L, 100L);
+                Object me = me(e);
+                Object[] bag = array(e, 36);
+                Object good141 = item(e, 141, 2, 0, 100);
+                goodArmor(e, good141);
+                e.set(good141, "aS", "a", boolean.class, false);
+                Object bad141 = item(e, 141, 2, 1, 100);
+                e.set(bad141, "aS", "a", boolean.class, false);
+                bag[0] = good141;
+                bag[1] = bad141;
+                e.set(me, "aL", "a", bag.getClass(), bag);
+            });
+            tick(e); // Broadcasts id141 and populates bagCache
+            receive(e, Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }));
+            run(e, () -> {
+                ((Map<?, ?>) field(e.gear(), "bagCache")).clear();
+                Object me = me(e);
+                Object[] swapped = array(e, 36);
+                Object u2 = item(e, 141, 2, 2, 100);
+                e.set(u2, "aS", "a", boolean.class, false);
+                e.set(u2, "aS", "c", boolean.class, false);
+                Object u3 = item(e, 141, 2, 3, 100);
+                e.set(u3, "aS", "a", boolean.class, false);
+                e.set(u3, "aS", "c", boolean.class, false);
+                swapped[2] = u2;
+                swapped[3] = u3;
+                e.set(me, "aL", "a", swapped.getClass(), swapped);
+            });
+            set(e.trade(), "nextAutoInspectAt", 0L);
+            Thread.sleep(90);
+            sent.clear();
+            tick(e);
+            check(e.messages().stream().noneMatch(m -> m.contains("Hủy rao id141")),
+                "Ambiguous uninspected reload does NOT drop active offer with needers");
+            check(sent.stream().anyMatch(p -> p.command() == 42 && p.bytes()[0] == 3 && p.bytes()[1] == 2),
+                "Defers expiry cleanly and requests opcode 42 inspect for reloaded bag[2]");
+            run(e, () -> {
+                Object[] swapped = (Object[]) e.field(me(e), "aL", "a", e.type("[LaS;"));
+                goodArmor(e, swapped[2]);
+                e.set(swapped[2], "aS", "a", boolean.class, false);
+                e.set(swapped[2], "aS", "c", boolean.class, true);
+            });
+            sent.clear();
+            tick(e);
+            check(sent.stream().anyMatch(p -> {
+                if (p.command() != -22) return false;
+                try {
+                    var pin = p.reader();
+                    return "hjeuvu1".equals(pin.readUTF()) && "xin chúc mừng id141".equals(pin.readUTF());
+                } catch (Exception ex) { return false; }
+            }), "Once reloaded item finishes inspect, preserved offer picks 'hjeuvu1' and sends 'xin chúc mừng id141'");
+
             check(errors.isEmpty(), "No decoder errors in Menu 18 1h passive offer tests");
         }
     }

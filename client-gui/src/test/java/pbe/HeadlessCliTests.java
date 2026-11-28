@@ -26,6 +26,7 @@ public final class HeadlessCliTests {
         testCloneAccountAndSettings();
         testPasswordAndAutoCharacterLogin();
         testSessionLogFileAndCleanTransitions();
+        testSessionLogFiltersPublicAndSpamChatPackets();
         testConcurrentReceiveAndFlushNeverDeadlocks();
         testLegacyStderrNoiseSuppressed();
         System.out.println("PASS · " + checks + " headless CLI assertions · status, menus, forms, options, commands");
@@ -730,6 +731,98 @@ public final class HeadlessCliTests {
                 var r2Field = HeadlessCli.class.getDeclaredField("recorder");
                 r2Field.setAccessible(true);
                 ((SessionLogRecorder) r2Field.get(cli2)).close();
+            }
+        } finally {
+            deleteRecursive(root);
+        }
+    }
+
+    private static void testSessionLogFiltersPublicAndSpamChatPackets() throws Exception {
+        Path root = Files.createTempDirectory("pbe-cli-chat-filter-test");
+        Path logFile = root.resolve("session-log.txt");
+        try {
+            ProfileStore store = new ProfileStore(root);
+            Profile acc = new Profile(UUID.randomUUID(), "acc1", "hjeuvua7", "localhost", 14444, "hjeuvu1", true, 4, 0);
+            store.save(acc);
+
+            PrintStream silentOut = new PrintStream(OutputStream.nullOutputStream(), true, StandardCharsets.UTF_8);
+            try (SessionManager manager = new SessionManager(root)) {
+                AccountSession s = manager.add(acc);
+                List<String> liveSeen = Collections.synchronizedList(new ArrayList<>());
+                s.addNoticeListener(liveSeen::add);
+                HeadlessCli cli = new HeadlessCli(manager, store, root, silentOut, logFile);
+
+                Class<?> runType = Class.forName("pbe.AccountSession$Run");
+                var runCtor = runType.getDeclaredConstructor(long.class, Profile.class, char[].class);
+                runCtor.setAccessible(true);
+                Object run = runCtor.newInstance(1L, acc, new char[0]);
+                setField(s, "run", run);
+                setField(s, "generation", 1L);
+
+                var receiveMethod = AccountSession.class.getDeclaredMethod("receive", runType, Protocol.Packet.class, List.class);
+                receiveMethod.setAccessible(true);
+                var dispatchPrivate = AccountSession.class.getDeclaredMethod("dispatchNotice", String.class, boolean.class);
+                dispatchPrivate.setAccessible(true);
+                Class<?> pendingType = Class.forName("pbe.AccountSession$PendingNotice");
+                Field msgField = pendingType.getDeclaredField("message");
+                Field recField = pendingType.getDeclaredField("recordToLog");
+                msgField.setAccessible(true);
+                recField.setAccessible(true);
+
+                List<Protocol.Packet> packets = List.of(
+                    // Map chat (-23), World chat (-21), Party (-20), Clan (-19) -> excluded from session log
+                    Protocol.packet(-23, o -> { o.writeInt(777); o.writeUTF("ai ban xu ko"); }),
+                    Protocol.packet(-21, o -> { o.writeUTF("WorldSpammer"); o.writeUTF("ban luong sll"); }),
+                    Protocol.packet(-20, o -> { o.writeUTF("PartyMember"); o.writeUTF("di hang dong nao"); }),
+                    Protocol.packet(-19, o -> { o.writeUTF("ClanMember"); o.writeUTF("online ko ae"); }),
+                    // Ad bots abusing private PM (-22) + random stranger chat -> excluded from session log
+                    Protocol.packet(-22, o -> { o.writeUTF("chanlewinu"); o.writeUTF("UyW: + Bán Xu tự động trên wed ( taphoa.ninja )"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("cxxxx11"); o.writeUTF("@74: Nsolive,net - web dctk lay ket qua csvk"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("okvqnn5834"); o.writeUTF("KO4: + Bán Expxe6x 150k/500lv + SHop bán đồ ttts, tttt"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("RandomPlayer"); o.writeUTF("alo ban oi cho xin it yen"); }),
+                    // Server broadcast marquee & genuine server alert
+                    Protocol.packet(-25, o -> o.writeUTF("Avatar Musik:: Nơi Này Có Anh, Love is...")),
+                    Protocol.packet(-24, o -> o.writeUTF("Hành trang không đủ chỗ")),
+                    // Menu 18 auto-trade handshakes via -22 -> preserved in session log
+                    Protocol.packet(-22, o -> { o.writeUTF("hjeuvu2"); o.writeUTF("bán đồ dcs id141 quan tâm ib"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("i need id141"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("hjeuvu2"); o.writeUTF("xin chúc mừng id141"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("hjeuvu1"); o.writeUTF("id141 67-18-120:180"); }),
+                    Protocol.packet(-22, o -> { o.writeUTF("hjeuvu2"); o.writeUTF("về làng kojin 10-20 id141"); })
+                );
+
+                for (Protocol.Packet p : packets) {
+                    List<Object> pending = new ArrayList<>();
+                    receiveMethod.invoke(s, run, p, pending);
+                    for (Object n : pending) {
+                        dispatchPrivate.invoke(s, (String) msgField.get(n), (boolean) recField.get(n));
+                    }
+                }
+
+                var recorderField = HeadlessCli.class.getDeclaredField("recorder");
+                recorderField.setAccessible(true);
+                ((SessionLogRecorder) recorderField.get(cli)).close();
+
+                String fileText = Files.readString(logFile, StandardCharsets.UTF_8);
+                check(!fileText.contains("Nhân vật #777: ai ban xu ko"), "Map chat (-23) omitted from session log");
+                check(!fileText.contains("WorldSpammer: ban luong sll"), "World chat (-21) omitted from session log");
+                check(!fileText.contains("PartyMember: di hang dong nao"), "Party chat (-20) omitted from session log");
+                check(!fileText.contains("ClanMember: online ko ae"), "Clan chat (-19) omitted from session log");
+                check(!fileText.contains("chanlewinu:"), "Ad-bot PM spam chanlewinu omitted from session log");
+                check(!fileText.contains("cxxxx11:"), "Ad-bot PM spam Nsolive omitted from session log");
+                check(!fileText.contains("okvqnn5834:"), "Ad-bot PM spam SHop bán đồ omitted from session log");
+                check(!fileText.contains("RandomPlayer:"), "Unsolicited stranger PM omitted from session log");
+                check(!fileText.contains("Avatar Musik::"), "Avatar Musik marquee omitted from session log");
+                check(fileText.contains("Server: Hành trang không đủ chỗ"), "Genuine server alert kept in session log");
+                check(fileText.contains("hjeuvu2: bán đồ dcs id141 quan tâm ib"), "Trade offer PM kept in session log");
+                check(fileText.contains("hjeuvu1: i need id141"), "Trade request PM kept in session log");
+                check(fileText.contains("hjeuvu2: xin chúc mừng id141"), "Trade winner PM kept in session log");
+                check(fileText.contains("hjeuvu1: id141 67-18-120:180"), "Trade coordinates PM kept in session log");
+                check(fileText.contains("hjeuvu2: về làng kojin 10-20 id141"), "Trade Kojin fallback PM kept in session log");
+                check(liveSeen.stream().anyMatch(m -> m.contains("WorldSpammer: ban luong sll")),
+                    "World chat still reaches live notice listeners");
+                check(liveSeen.stream().anyMatch(m -> m.contains("chanlewinu:")),
+                    "Private chat still reaches live notice listeners");
             }
         } finally {
             deleteRecursive(root);
