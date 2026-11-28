@@ -657,17 +657,63 @@ public final class DailyQuestTests {
             check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa đủ cấp độ 20")),
                     "Opcode 39 NPC speech logged as Rikudou phản hồi");
 
-            // 6. Test onServerDialog logs genuine NPC feedback, suppresses global Avatar Musik:: song marquee
+            // 6. Test onServerDialog and Opcode 38/39 log genuine NPC feedback, suppress global Avatar Musik:: song marquee
             notices.clear();
             e.customMenu("Hộp thoại NPC", List.of(
                     new LegacyEngine.Option("Đóng", null)
             ));
             dq.onServerDialog("Avatar Musik:: Nơi Này Có Anh, Love is...");
+            dq.received(Protocol.packet(38, out -> {
+                out.writeShort(25);
+                out.writeUTF("Avatar Musik:: Nơi Này Có Anh, Love is...");
+            }));
             check(notices.stream().noneMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("Avatar Musik::")),
-                    "Global Avatar Musik:: music marquee is NOT logged as Rikudou phản hồi");
+                    "Global Avatar Musik:: music marquee is NOT logged via dialog or Opcode 38");
             dq.onServerDialog("Con chưa hoàn thành nhiệm vụ trước!");
             check(notices.stream().anyMatch(n -> n.contains("Rikudou phản hồi:") && n.contains("chưa hoàn thành")),
                     "onServerDialog logs Rikudou phản hồi");
+
+            // 7. Test delayed quest assignment response during receiveQuestWithRetry() (acc6 scenario)
+            var exFlag = DailyQuestRuntime.class.getDeclaredField("rikudouExhaustedOrIneligible");
+            exFlag.setAccessible(true);
+            exFlag.setBoolean(dq, false);
+            var exReasonField = DailyQuestRuntime.class.getDeclaredField("exhaustedReason");
+            exReasonField.setAccessible(true);
+            exReasonField.set(dq, "");
+            dq.setReceiveTimingsForTest(180L, 60L, 600L);
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            e.submit(() -> {
+                e.set(null, "cG", "a", short.class, (short) 27);
+                e.set(me, "aL", "q", int.class, 100);
+                e.set(me, "aL", "s", int.class, 100);
+                if (e.field(null, "bP", "a", e.type("[Lap;")) == null) {
+                    e.set(null, "bP", "a", e.type("[Lap;"), java.lang.reflect.Array.newInstance(e.type("ap"), 30));
+                }
+            }).get(2, TimeUnit.SECONDS);
+            Object questVec = e.field(me, "aL", "e", e.type("cv"));
+            ((Vector<?>) questVec).clear();
+            Thread delayedServer = new Thread(() -> {
+                try {
+                    Thread.sleep(480);
+                    dq.onRikudouMessageReceived("Đây là lần nhận nhiệm vụ thứ 1 trong ngày hôm nay. Mỗi ngày được nhận tối đa 20 lần con nhé.");
+                    Thread.sleep(160);
+                    e.receive(Protocol.packet(96, o -> {
+                        o.writeByte(0);
+                        o.writeInt(0);
+                        o.writeInt(20);
+                        o.writeUTF("Tieu diet Oc sen");
+                        o.writeUTF("Tai Nui Ontake");
+                        o.writeByte(48);
+                        o.writeByte(68);
+                    }));
+                } catch (Throwable ignored) {}
+            }, "test-delayed-quest-packet");
+            delayedServer.start();
+            boolean delayedReceived = dq.receiveQuestWithRetry();
+            delayedServer.join(3000);
+            check(delayedReceived && dq.getDailyQuest() != null,
+                    "receiveQuestWithRetry picks up delayed Opcode 38 + Opcode 96 quest instead of failing after 5 tries");
+            ((Vector<?>) questVec).clear();
 
             // 7. Test safe dialog dismissal: does NOT click OK on non-quest dialogs
             e.customMenu("Hộp thoại lạ", List.of(

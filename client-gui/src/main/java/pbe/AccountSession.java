@@ -99,13 +99,13 @@ public final class AccountSession implements AutoCloseable {
     public void dispatchNotice(String message) { dispatchNotice(message, true); }
     private void dispatchNotice(String message, boolean recordToLog) {
         if (message == null) return;
+        // Skip public chat, unsolicited ad-bot PMs, and music marquees from both live CLI feed and session logs.
+        if (!recordToLog || SessionLogRecorder.isIgnoredBroadcastOrPublicChat(message)) return;
         for (Consumer<String> l : noticeListeners) {
             try { l.accept(message); } catch (Throwable ignored) {}
         }
-        if (recordToLog) {
-            for (Consumer<String> l : logListeners) {
-                try { l.accept(message); } catch (Throwable ignored) {}
-            }
+        for (Consumer<String> l : logListeners) {
+            try { l.accept(message); } catch (Throwable ignored) {}
         }
     }
     public synchronized State state() { return state; }

@@ -53,7 +53,7 @@ public final class HeadlessCli {
     }
 
     private void onNewNotice(AccountSession session, String text) {
-        if (!liveMessages || text == null || text.isBlank()) return;
+        if (!liveMessages || SessionLogRecorder.isIgnoredBroadcastOrPublicChat(text)) return;
         if (!allSelected && session != selected) return;
         String prefix = allSelected ? "[" + session.profile().label() + "] " : "";
         while (liveMessagesQueue.size() > 500) liveMessagesQueue.poll();
@@ -834,7 +834,10 @@ public final class HeadlessCli {
                 out.println("--- Thông báo gần nhất ---");
                 int start = Math.max(0, history.size() - count);
                 for (int i = start; i < history.size(); i++) {
-                    out.println(history.get(i));
+                    String line = history.get(i);
+                    if (!SessionLogRecorder.isIgnoredBroadcastOrPublicChat(line)) {
+                        out.println(line);
+                    }
                 }
             }
         }

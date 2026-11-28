@@ -421,9 +421,17 @@ public final class SessionLogRecorder implements AutoCloseable {
             label, username, state, charName, mapText, autoText);
     }
 
-    private static boolean shouldIgnoreNotice(String clean) {
+    /** Returns true when a notice is public map chat or noisy global music marquee spam. */
+    public static boolean isIgnoredBroadcastOrPublicChat(String text) {
+        String clean = sanitizeLine(text);
+        if (clean.isEmpty()) return true;
         String lower = clean.toLowerCase(Locale.ROOT);
-        return lower.contains("avatar musik::") || clean.matches("^Nhân vật #\\d+:.*");
+        return (lower.contains("avatar musik::") && !lower.contains("đồng ý"))
+            || clean.matches("^Nhân vật #\\d+:.*");
+    }
+
+    private static boolean shouldIgnoreNotice(String clean) {
+        return isIgnoredBroadcastOrPublicChat(clean);
     }
 
     private static String sanitizeLine(String text) {

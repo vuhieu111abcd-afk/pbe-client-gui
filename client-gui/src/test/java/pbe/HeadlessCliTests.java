@@ -819,10 +819,12 @@ public final class HeadlessCliTests {
                 check(fileText.contains("hjeuvu2: xin chúc mừng id141"), "Trade winner PM kept in session log");
                 check(fileText.contains("hjeuvu1: id141 67-18-120:180"), "Trade coordinates PM kept in session log");
                 check(fileText.contains("hjeuvu2: về làng kojin 10-20 id141"), "Trade Kojin fallback PM kept in session log");
-                check(liveSeen.stream().anyMatch(m -> m.contains("WorldSpammer: ban luong sll")),
-                    "World chat still reaches live notice listeners");
-                check(liveSeen.stream().anyMatch(m -> m.contains("chanlewinu:")),
-                    "Private chat still reaches live notice listeners");
+                check(liveSeen.stream().noneMatch(m -> m.contains("WorldSpammer: ban luong sll")),
+                    "World chat excluded from live notice listeners as well");
+                check(liveSeen.stream().noneMatch(m -> m.contains("chanlewinu:")),
+                    "Ad-bot private chat excluded from live notice listeners as well");
+                check(liveSeen.stream().anyMatch(m -> m.contains("hjeuvu1: i need id141")),
+                    "Menu 18 trade PM still reaches live notice listeners");
             }
         } finally {
             deleteRecursive(root);

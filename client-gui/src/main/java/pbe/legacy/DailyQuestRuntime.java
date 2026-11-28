@@ -70,7 +70,11 @@ public final class DailyQuestRuntime {
     private volatile boolean rikudouExhaustedOrIneligible = false;
     private volatile String exhaustedReason = "";
     private volatile String rikuBadMenuFeedback = null;
+    private volatile boolean rikuQuestAssignedOrPendingSync = false;
     private volatile boolean loggedRikuStaticMenus = false;
+    private volatile long receiveAttemptWaitMs = 3200L;
+    private volatile long receiveRetryGapMs = 1000L;
+    private volatile long receiveFinalGraceMs = 2500L;
 
     public int currentQuestMap() { return currentQuestMap; }
     public int currentQuestZone() { return currentQuestZone; }
@@ -624,6 +628,7 @@ public final class DailyQuestRuntime {
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
         rikuBadMenuFeedback = null;
+        rikuQuestAssignedOrPendingSync = false;
         loggedRikuStaticMenus = false;
         try {
             synchronized (this) {
@@ -1187,10 +1192,17 @@ public final class DailyQuestRuntime {
         return true;
     }
 
+    public void setReceiveTimingsForTest(long attemptWaitMs, long retryGapMs, long finalGraceMs) {
+        this.receiveAttemptWaitMs = Math.max(50L, attemptWaitMs);
+        this.receiveRetryGapMs = Math.max(0L, retryGapMs);
+        this.receiveFinalGraceMs = Math.max(0L, finalGraceMs);
+    }
+
     public boolean receiveQuestWithRetry() {
         String lastBadFeedback = "";
         for (int attempt = 1; attempt <= 5; attempt++) {
             if (!running || e.isClosed()) return false;
+            if (getDailyQuest() != null) return true;
             if (rikudouExhaustedOrIneligible) {
                 e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
                 return false;
@@ -1199,17 +1211,18 @@ public final class DailyQuestRuntime {
 
             dismissSafeDialogOptions();
             rikuBadMenuFeedback = null;
+            rikuQuestAssignedOrPendingSync = false;
 
-            // Mỗi lần gửi lại thực hiện đúng từ chỗ: Bot di chuyển sát Rikudou (moveToRikudou())
             moveToRikudou();
 
             e.notice(String.format("[NVHN] Đang nhận nhiệm vụ tại Rikudou (lần %d/5)...", attempt));
             talkNpcReceiveQuest();
 
             boolean switchedMenu = false;
-            long deadline = System.currentTimeMillis() + 1200;
-            while (System.currentTimeMillis() < deadline) {
-                try { Thread.sleep(200); } catch (Throwable ignored) {}
+            boolean extendedForAssignedNotice = false;
+            long deadline = System.currentTimeMillis() + receiveAttemptWaitMs;
+            while (running && !e.isClosed() && System.currentTimeMillis() < deadline) {
+                try { Thread.sleep(150); } catch (Throwable ignored) {}
                 if (rikudouExhaustedOrIneligible) {
                     e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
                     return false;
@@ -1226,10 +1239,34 @@ public final class DailyQuestRuntime {
                 if (getDailyQuest() != null) {
                     return true;
                 }
+                // If Rikudou already confirmed quest assignment/existing active quest (cmd 38),
+                // allow Packet 96 (bm) extra time to land instead of hammering duplicate requests.
+                if (rikuQuestAssignedOrPendingSync && !extendedForAssignedNotice) {
+                    extendedForAssignedNotice = true;
+                    deadline = Math.max(deadline, System.currentTimeMillis() + Math.min(2500L, receiveAttemptWaitMs));
+                }
             }
 
-            if (attempt < 5) {
-                try { Thread.sleep(switchedMenu ? 300 : 1000); } catch (Throwable ignored) {}
+            if (attempt < 5 && running && !e.isClosed()) {
+                long gap = switchedMenu ? Math.min(300L, receiveRetryGapMs) : receiveRetryGapMs;
+                if (gap > 0) {
+                    try { Thread.sleep(gap); } catch (Throwable ignored) {}
+                }
+                if (getDailyQuest() != null) return true;
+            }
+        }
+        if (running && !e.isClosed() && getDailyQuest() == null && !rikudouExhaustedOrIneligible && receiveFinalGraceMs > 0) {
+            long graceDeadline = System.currentTimeMillis() + receiveFinalGraceMs;
+            while (running && !e.isClosed() && System.currentTimeMillis() < graceDeadline) {
+                try { Thread.sleep(150); } catch (Throwable ignored) {}
+                if (rikudouExhaustedOrIneligible) {
+                    e.notice("[NVHN] Rikudou từ chối cấp NV: " + exhaustedReason);
+                    return false;
+                }
+                handleConfirmDialog();
+                if (getDailyQuest() != null) {
+                    return true;
+                }
             }
         }
         if (getDailyQuest() == null && !lastBadFeedback.isEmpty()) {
@@ -1309,6 +1346,7 @@ public final class DailyQuestRuntime {
         rikudouExhaustedOrIneligible = false;
         exhaustedReason = "";
         rikuBadMenuFeedback = null;
+        rikuQuestAssignedOrPendingSync = false;
         loggedRikuStaticMenus = false;
         saveSettings();
         String restoreCmd = (savedFarmCommand != null && !savedFarmCommand.isEmpty()) ? savedFarmCommand : "ts";
@@ -1673,6 +1711,12 @@ public final class DailyQuestRuntime {
         return fallback;
     }
 
+    private static boolean isNoiseMusicMarquee(String text) {
+        if (text == null || text.isEmpty()) return false;
+        String lower = text.toLowerCase(Locale.ROOT);
+        return lower.startsWith("avatar musik::") && !lower.contains("đồng ý");
+    }
+
     public void received(Protocol.Packet packet) {
         if (!running || e.isClosed()) return;
         if (packet.command() == 38 || packet.command() == 39) {
@@ -1680,7 +1724,7 @@ public final class DailyQuestRuntime {
                 var in = packet.reader();
                 short npcId = in.readShort();
                 String text = in.readUTF();
-                if (npcId == 25 || npcId == findRikuNpcId()) {
+                if ((npcId == 25 || npcId == findRikuNpcId()) && !isNoiseMusicMarquee(text)) {
                     e.notice("[NVHN] Rikudou phản hồi: " + text);
                     onRikudouMessageReceived(text);
                 }
@@ -1690,9 +1734,7 @@ public final class DailyQuestRuntime {
 
     public void onServerDialog(String text, Object... commands) {
         if (text == null || text.isEmpty()) return;
-        String lower = text.toLowerCase(Locale.ROOT);
-        boolean isGlobalMusicAd = lower.startsWith("avatar musik::") && !lower.contains("đồng ý");
-        if (!isGlobalMusicAd) {
+        if (!isNoiseMusicMarquee(text)) {
             e.notice("[NVHN] Rikudou phản hồi: " + text);
             onRikudouMessageReceived(text);
         }
@@ -1705,6 +1747,12 @@ public final class DailyQuestRuntime {
             rikuBadMenuFeedback = text;
         }
         String lower = text.toLowerCase(Locale.ROOT);
+        if (lower.contains("đây là lần nhận nhiệm vụ thứ")
+                || lower.contains("day la lan nhan nhiem vu thu")
+                || lower.contains("nhiệm vụ lần trước ta giao")
+                || lower.contains("nhiem vu lan truoc ta giao")) {
+            rikuQuestAssignedOrPendingSync = true;
+        }
         if (lower.contains("làm hết nhiệm vụ")
                 || lower.contains("hoàn thành hết nhiệm vụ")
                 || lower.contains("hết nhiệm vụ ta giao")
@@ -1816,6 +1864,12 @@ public final class DailyQuestRuntime {
                     if (me != null) {
                         int px = (Integer) e.field(me, "aL", "a", int.class);
                         int py = (Integer) e.field(me, "aL", "b", int.class);
+                        Object focused = null;
+                        try { focused = e.field(me, "aL", "a", e.type("cE")); } catch (Throwable ignored) {}
+                        if (px == nx && py == ny && focused == npc) {
+                            future.complete(false); // already positioned & focused on Rikudou; avoid duplicate move packet/sleep
+                            return;
+                        }
                         int dist = Math.max(Math.abs(px - nx), Math.abs(py - ny));
                         if (dist > 30) {
                             e.notice(String.format("[NVHN] Di chuyển tới Rikudou: Player=(%d,%d) -> Rikudou=(%d,%d) [kc: %dpx]", px, py, nx, ny, dist));
@@ -1838,13 +1892,9 @@ public final class DailyQuestRuntime {
                     future.complete(false);
                 }
             });
-            boolean res = future.get(3, TimeUnit.SECONDS);
-            if (res) {
-                Thread.sleep(700);
-            } else {
-                Thread.sleep(200);
-            }
-            return res;
+            boolean moved = future.get(3, TimeUnit.SECONDS);
+            Thread.sleep(moved ? 700 : 120);
+            return true;
         } catch (Throwable ignored) {
             return false;
         }
