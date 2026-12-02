@@ -29,6 +29,7 @@ public final class CaveTests {
             testPeriodicCaveChestFromAutoMenu(tempDir.resolve("periodic-chest"));
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
+            testCaveCapturesFreshFarmAfterPreviousRun(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -428,6 +429,89 @@ public final class CaveTests {
             e2.command("cave stop").get(5, TimeUnit.SECONDS);
             check(!cave2.inCaveProgress(), "cave stop (stopByUser) clears inCaveProgress");
             check(!cave2.shouldResumeOnReconnect(), "shouldResumeOnReconnect false after cave stop");
+            check(cave2.savedFarmMap() == -1, "cave stop clears savedFarmMap");
+            check(cave2.savedFarmZone() == -1, "cave stop clears savedFarmZone");
+            check("".equals(cave2.savedFarmCommand()), "cave stop clears savedFarmCommand");
+        }
+    }
+
+    private static void testCaveCapturesFreshFarmAfterPreviousRun(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "cave-stale-farm-");
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        // 1. Giả lập CaveSettings.bin từ lượt đi hang trước còn sót savedFarmMap=16, savedFarmCommand='tsx 47'
+        try (LegacyEngine eSeed = new LegacyEngine(subRoot, p -> {}, m -> {})) {
+            eSeed.initialize().get(5, TimeUnit.SECONDS);
+            java.util.Properties p = new java.util.Properties();
+            p.setProperty("enabled", "true");
+            p.setProperty("scheduleTimes", "03:30");
+            p.setProperty("cavesCompletedToday", "1");
+            p.setProperty("inCaveProgress", "false");
+            p.setProperty("pendingReturnToFarm", "false");
+            p.setProperty("savedFarmMap", "16");
+            p.setProperty("savedFarmZone", "18");
+            p.setProperty("savedFarmCommand", "tsx 47");
+            var out = new java.io.ByteArrayOutputStream();
+            p.store(out, "Stale cave state");
+            eSeed.record("CaveSettings", out.toByteArray());
+        }
+
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Khi loadSettings() nạp file cũ không dở dang (!inCaveProgress && !pendingReturnToFarm) -> phải dọn sạch cache cũ
+            check(cave.savedFarmMap() == -1, "loadSettings clears stale savedFarmMap when cave is not in progress");
+            check(cave.savedFarmZone() == -1, "loadSettings clears stale savedFarmZone when cave is not in progress");
+            check("".equals(cave.savedFarmCommand()), "loadSettings clears stale savedFarmCommand when cave is not in progress");
+
+            // 2. Người dùng chuyển tay sang Map 67 Khu 18 bật 'ts', đồng thời tiêm lại cache cũ (16 / 18 / 'tsx 47') trong RAM
+            e.set(null, "cG", "a", short.class, (short) 67);
+            e.set(null, "cG", "b", byte.class, (byte) 18);
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            e.resumeLocation(67, 18);
+            e.resumeAutoTask("ts");
+
+            var sMapField = CaveRuntime.class.getDeclaredField("savedFarmMap");
+            sMapField.setAccessible(true);
+            sMapField.setInt(cave, 16);
+            var sZoneField = CaveRuntime.class.getDeclaredField("savedFarmZone");
+            sZoneField.setAccessible(true);
+            sZoneField.setInt(cave, 18);
+            var sCmdField = CaveRuntime.class.getDeclaredField("savedFarmCommand");
+            sCmdField.setAccessible(true);
+            sCmdField.set(cave, "tsx 47");
+
+            // Gọi cave.start() giống checkSchedule() lúc 03:30: phải capture đúng 67 / 18 / 'ts', không tự đọc lại 16 / 'tsx 47'
+            cave.start();
+            long deadline = System.currentTimeMillis() + 3000;
+            while (notices.stream().noneMatch(n -> n.contains("[HANG ĐỘNG] Bắt đầu tiến trình.")) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            check(cave.savedFarmMap() == 67, "Cave start captures real farm map 67 instead of stale 16");
+            check(cave.savedFarmZone() == 18, "Cave start captures real farm zone 18");
+            check("ts".equals(cave.savedFarmCommand()), "Cave start captures real command 'ts' instead of stale 'tsx 47'");
+            check(notices.stream().anyMatch(n -> n.contains("Map farm: 67, Khu: 18, Lệnh: 'ts'")),
+                    "Start log prints captured Map 67, Khu 18, Lệnh 'ts'");
+
+            cave.stopByUser();
+            check(cave.savedFarmMap() == -1 && cave.savedFarmZone() == -1 && "".equals(cave.savedFarmCommand()),
+                    "stopByUser clears captured farm state after interrupting run");
+
+            // 3. Qua 00:00 ngày mới trên checkSchedule() cũng phải dọn sạch savedFarm* còn sót
+            sMapField.setInt(cave, 16);
+            sZoneField.setInt(cave, 18);
+            sCmdField.set(cave, "tsx 47");
+            var lastDayField = CaveRuntime.class.getDeclaredField("lastDayChecked");
+            lastDayField.setAccessible(true);
+            lastDayField.setInt(cave, -1);
+            int nonMatchingHour = (java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Bangkok")).getHour() + 12) % 24;
+            cave.setScheduleTimes(String.format("%02d:00", nonMatchingHour));
+            cave.setEnabled(true);
+            cave.checkSchedule();
+            check(cave.cavesCompletedToday() == 0, "Midnight checkSchedule resets cavesCompletedToday");
+            check(cave.savedFarmMap() == -1 && cave.savedFarmZone() == -1 && "".equals(cave.savedFarmCommand()),
+                    "Midnight checkSchedule clears stale savedFarm fields");
         }
     }
 

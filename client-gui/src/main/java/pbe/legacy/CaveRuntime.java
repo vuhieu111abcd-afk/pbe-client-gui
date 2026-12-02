@@ -68,6 +68,7 @@ public final class CaveRuntime {
     private volatile String savedFarmCommand = "";
     private volatile boolean pendingReturnToFarm = false;
     private volatile boolean inCaveProgress = false;
+    private volatile boolean capturingInitialFarm = false;
 
     // Shared coordination state across sessions in the same VM
     private static final Map<String, CaveRuntime> ACTIVE_RUNTIMES = new ConcurrentHashMap<>();
@@ -124,7 +125,7 @@ public final class CaveRuntime {
         e.notice("[HANG ĐỘNG] Tự động mở rương sau nhận (> 5 ô trống): " + (auto ? "BẬT" : "TẮT"));
     }
 
-    public boolean isRunning() { return running; }
+    public boolean isRunning() { return running && !capturingInitialFarm; }
     public boolean inCaveProgress() { return inCaveProgress; }
     public void setInCaveProgress(boolean p) { this.inCaveProgress = p; saveSettings(); }
     public boolean pendingReturnToFarm() { return pendingReturnToFarm; }
@@ -169,6 +170,13 @@ public final class CaveRuntime {
             e.notice("[HANG ĐỘNG] Client chưa sẵn sàng.");
             return;
         }
+        LegacyEngine.LiveStats cur = e.liveStats();
+        if (cur == null || cur.mapId() < 0) {
+            e.notice("[HANG ĐỘNG] Không xác định được vị trí nhân vật hiện tại.");
+            return;
+        }
+        // Capture current farm state while isRunning() is still false so LegacyEngine cannot reflect stale CaveRuntime state back.
+        captureInitialFarmState();
         running = true;
         runStartTime = System.currentTimeMillis();
         startMessageIndex = e.messages().size();
@@ -181,8 +189,7 @@ public final class CaveRuntime {
     }
 
     public synchronized void stopByUser() {
-        inCaveProgress = false;
-        pendingReturnToFarm = false;
+        resetTransientCaveRunState();
         saveSettings();
         if (!running) {
             e.notice("[HANG ĐỘNG] Đã xóa trạng thái dở dang hang động.");
@@ -230,7 +237,7 @@ public final class CaveRuntime {
                 returnToOriginalFarm();
             } catch (Throwable ignored) {
             } finally {
-                pendingReturnToFarm = false;
+                resetTransientCaveRunState();
                 saveSettings();
                 running = false;
             }
@@ -258,8 +265,7 @@ public final class CaveRuntime {
                 returnToOriginalFarm();
             } catch (Throwable ignored) {
             } finally {
-                pendingReturnToFarm = false;
-                inCaveProgress = false;
+                resetTransientCaveRunState();
                 saveSettings();
                 running = false;
             }
@@ -308,8 +314,7 @@ public final class CaveRuntime {
             if (lastDayChecked != currentDay) {
                 lastDayChecked = currentDay;
                 cavesCompletedToday = 0;
-                inCaveProgress = false;
-                pendingReturnToFarm = false;
+                resetTransientCaveRunState();
                 triggeredToday.clear();
                 saveSettings();
             }
@@ -487,32 +492,46 @@ public final class CaveRuntime {
         return members;
     }
 
+    private void resetTransientCaveRunState() {
+        inCaveProgress = false;
+        pendingReturnToFarm = false;
+        savedFarmMap = -1;
+        savedFarmZone = -1;
+        savedFarmCommand = "";
+    }
+
     private void captureInitialFarmState() {
         if ((inCaveProgress || pendingReturnToFarm) && savedFarmMap > 0 && savedFarmMap != 27 && !isCaveMapId(savedFarmMap)) {
             return;
         }
-        LegacyEngine.LiveStats cur = e.liveStats();
-        int curMap = cur != null ? cur.mapId() : getMapId();
-        int curZone = cur != null ? cur.zone() : 0;
-        int rMap = e.resumeMapId();
-        int rZone = e.resumeZone();
-        if (rMap > 0 && rMap != 27 && !isCaveMapId(rMap) && !e.isVillage(rMap)) {
-            savedFarmMap = rMap;
-            savedFarmZone = rZone >= 0 ? rZone : curZone;
-        } else if (curMap > 0 && curMap != 27 && !isCaveMapId(curMap) && !e.isVillage(curMap)) {
-            savedFarmMap = curMap;
-            savedFarmZone = curZone;
-        } else if (e.gear() != null && e.gear().farmMap() > 0 && e.gear().farmMap() != 27 && !isCaveMapId(e.gear().farmMap())) {
-            savedFarmMap = e.gear().farmMap();
-            savedFarmZone = e.gear().farmZone() >= 0 ? e.gear().farmZone() : 20;
-        } else if (rMap > 0 && rMap != 27 && !isCaveMapId(rMap)) {
-            savedFarmMap = rMap;
-            savedFarmZone = rZone >= 0 ? rZone : curZone;
+        capturingInitialFarm = true;
+        try {
+            resetTransientCaveRunState();
+            LegacyEngine.LiveStats cur = e.liveStats();
+            int curMap = cur != null ? cur.mapId() : getMapId();
+            int curZone = cur != null ? cur.zone() : 0;
+            int rMap = e.resumeMapId();
+            int rZone = e.resumeZone();
+            if (rMap > 0 && rMap != 27 && !isCaveMapId(rMap) && !e.isVillage(rMap)) {
+                savedFarmMap = rMap;
+                savedFarmZone = rZone >= 0 ? rZone : curZone;
+            } else if (curMap > 0 && curMap != 27 && !isCaveMapId(curMap) && !e.isVillage(curMap)) {
+                savedFarmMap = curMap;
+                savedFarmZone = curZone;
+            } else if (e.gear() != null && e.gear().farmMap() > 0 && e.gear().farmMap() != 27 && !isCaveMapId(e.gear().farmMap())) {
+                savedFarmMap = e.gear().farmMap();
+                savedFarmZone = e.gear().farmZone() >= 0 ? e.gear().farmZone() : 20;
+            } else if (rMap > 0 && rMap != 27 && !isCaveMapId(rMap)) {
+                savedFarmMap = rMap;
+                savedFarmZone = rZone >= 0 ? rZone : curZone;
+            }
+            String cmd = e.autoTaskCommand();
+            if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
+            if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
+            saveSettings();
+        } finally {
+            capturingInitialFarm = false;
         }
-        String cmd = e.autoTaskCommand();
-        if (cmd != null && !cmd.isEmpty()) savedFarmCommand = cmd;
-        if (savedFarmCommand == null || savedFarmCommand.isEmpty()) savedFarmCommand = "ts";
-        saveSettings();
     }
 
     /**
@@ -523,16 +542,8 @@ public final class CaveRuntime {
             runStartTime = System.currentTimeMillis();
             startMessageIndex = e.messages().size();
 
-            // 1. Lưu lại map farm, khu farm và lệnh auto ban đầu
+            // 1. Lưu lại map farm, khu farm và lệnh auto ban đầu (đã capture trước khi running=true)
             currentStep = "Lưu trạng thái farm ban đầu";
-            LegacyEngine.LiveStats cur = e.liveStats();
-            if (cur == null || cur.mapId() < 0) {
-                e.notice("[HANG ĐỘNG] Không xác định được vị trí nhân vật hiện tại.");
-                running = false;
-                return;
-            }
-            captureInitialFarmState();
-
             e.notice(String.format("[HANG ĐỘNG] Bắt đầu tiến trình. Map farm: %d, Khu: %d, Lệnh: '%s'.",
                     savedFarmMap, savedFarmZone, savedFarmCommand));
 
@@ -1161,8 +1172,7 @@ public final class CaveRuntime {
         } catch (Throwable ignored) {
         } finally {
             if (!e.isClosed()) {
-                pendingReturnToFarm = false;
-                inCaveProgress = false;
+                resetTransientCaveRunState();
                 saveSettings();
             }
         }
@@ -2408,6 +2418,11 @@ public final class CaveRuntime {
             if (p.containsKey("savedFarmZone")) savedFarmZone = Integer.parseInt(p.getProperty("savedFarmZone"));
             if (p.containsKey("savedFarmCommand")) savedFarmCommand = p.getProperty("savedFarmCommand");
             if (p.containsKey("pendingReturnToFarm")) pendingReturnToFarm = Boolean.parseBoolean(p.getProperty("pendingReturnToFarm"));
+            if (!inCaveProgress && !pendingReturnToFarm) {
+                savedFarmMap = -1;
+                savedFarmZone = -1;
+                savedFarmCommand = "";
+            }
             if (p.containsKey("runStartTime")) runStartTime = Long.parseLong(p.getProperty("runStartTime"));
             if (p.containsKey("triggeredToday")) {
                 triggeredToday.clear();
