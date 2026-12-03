@@ -30,6 +30,7 @@ public final class CaveTests {
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
             testCaveCapturesFreshFarmAfterPreviousRun(tempDir);
+            testScheduleNotBlockedByPkAmLevelWithPositiveTotalExp(tempDir);
         } finally {
             try (var walk = Files.walk(tempDir)) {
                 walk.sorted(Comparator.reverseOrder()).forEach(p -> {
@@ -512,6 +513,76 @@ public final class CaveTests {
             check(cave.cavesCompletedToday() == 0, "Midnight checkSchedule resets cavesCompletedToday");
             check(cave.savedFarmMap() == -1 && cave.savedFarmZone() == -1 && "".equals(cave.savedFarmCommand()),
                     "Midnight checkSchedule clears stale savedFarm fields");
+        }
+    }
+
+    private static void testScheduleNotBlockedByPkAmLevelWithPositiveTotalExp(Path root) throws Exception {
+        Path subRoot = Files.createTempDirectory(root, "cave-pkam-");
+        List<String> notices = new CopyOnWriteArrayList<>();
+
+        try (LegacyEngine e = new LegacyEngine(subRoot, p -> {}, notices::add)) {
+            e.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime cave = e.cave();
+
+            // Giả lập nhân vật Lv 49, tích lũy EXP tổng (aL.b) > 0, đang bật autoPkAmLevel = 49 (giống acc1..acc6 ngày 03/12)
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            e.set(null, "cG", "a", short.class, (short) 67);
+            e.set(null, "cG", "b", byte.class, (byte) 18);
+            e.set(me, "aL", "n", int.class, 49);
+            e.set(me, "aL", "b", long.class, 15_000_000L);
+            e.set(me, "aL", "q", int.class, 1000);
+            e.set(me, "aL", "s", int.class, 1000);
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            e.resumeLocation(67, 18);
+            e.resumeAutoTask("ts");
+
+            e.setAutoPkAmLevel(49);
+            check(e.isPkNegativeEnabled(), "PK am flag A.k enabled at trigger level 49");
+            check(!e.isPkNegativeActive(), "PK am task 's' is NOT actively running during normal farm");
+            check(!cave.isBusyAtVillageOrPk(), "Lv 49 with normal positive total EXP must NOT block cave schedule");
+
+            // Ngay cả khi vừa kiệt sức ở bãi cày thường (không phải task 's') cũng không chặn isBusyAtVillageOrPk()
+            e.set(me, "aL", "q", int.class, 0);
+            e.set(me, "aL", "f", int.class, 14);
+            check(!cave.isBusyAtVillageOrPk(), "Transient death on farm map without active task 's' must NOT block cave");
+            e.set(me, "aL", "q", int.class, 1000);
+            e.set(me, "aL", "f", int.class, 1);
+
+            java.time.ZonedDateTime now = java.time.ZonedDateTime.now(java.time.ZoneId.of("Asia/Bangkok"));
+            java.time.ZonedDateTime slotTime = (now.getHour() == 0 && now.getMinute() == 0) ? now : now.minusMinutes(1);
+            String slot = String.format("%02d:%02d", slotTime.getHour(), slotTime.getMinute());
+            cave.setScheduleTimes(slot);
+            cave.setEnabled(true);
+
+            // 1. Khi Task 's' thực sự đang chạy -> phải trì hoãn (chỉ log 1 lần) và không đánh dấu đã chạy xong slot
+            Object pkTask = e.type("s").getConstructor().newInstance();
+            e.submit(() -> e.set(null, "A", "a", e.type("c"), pkTask)).get(5, TimeUnit.SECONDS);
+            check(e.isPkNegativeActive(), "Active task 's' makes isPkNegativeActive true");
+            check(cave.isBusyAtVillageOrPk(), "Active task 's' defers cave schedule cleanly");
+
+            notices.clear();
+            cave.checkSchedule();
+            cave.checkSchedule();
+            long busyNotices = notices.stream().filter(n -> n.contains("Auto PK âm đang chạy")).count();
+            check(busyNotices == 1, "Deferral logs exactly once per delayed slot");
+            check(!cave.isRunning(), "Cave did not start while task 's' was active");
+
+            // 2. Khi Task 's' xong (trở về farm 'ts') dù vẫn Lv 49 & A.k=true & aL.b > 0 -> checkSchedule kích hoạt đi hang ngay!
+            e.submit(() -> e.set(null, "A", "a", e.type("c"), null)).get(5, TimeUnit.SECONDS);
+            e.command("ts").get(5, TimeUnit.SECONDS);
+            cave.checkSchedule();
+
+            long deadline = System.currentTimeMillis() + 3000;
+            while (notices.stream().noneMatch(n -> n.contains("[HANG ĐỘNG] Bắt đầu tiến trình.")) && System.currentTimeMillis() < deadline) {
+                Thread.sleep(20);
+            }
+            check(notices.stream().anyMatch(n -> n.contains("[HANG ĐỘNG] Đã đến giờ đi hang động (" + slot + ")")),
+                    "Scheduled cave triggers at Lv 49 once task 's' is inactive");
+            check(cave.savedFarmMap() == 67 && cave.savedFarmZone() == 18 && "ts".equals(cave.savedFarmCommand()),
+                    "Cave captures 67 / 18 / 'ts' cleanly on scheduled start");
+
+            cave.stopByUser();
+            Thread.sleep(50);
         }
     }
 

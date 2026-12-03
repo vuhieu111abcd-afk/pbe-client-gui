@@ -61,6 +61,7 @@ public final class CaveRuntime {
     private final java.util.concurrent.atomic.AtomicBoolean openingChests = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long lastPeriodicChestCheckAt = 0L;
     private volatile Thread periodicChestThread;
+    private volatile String lastBusyDelaySlot = "";
 
     // State preserved during cave sequence
     private volatile int savedFarmMap = -1;
@@ -314,6 +315,7 @@ public final class CaveRuntime {
             if (lastDayChecked != currentDay) {
                 lastDayChecked = currentDay;
                 cavesCompletedToday = 0;
+                lastBusyDelaySlot = "";
                 resetTransientCaveRunState();
                 triggeredToday.clear();
                 saveSettings();
@@ -367,9 +369,15 @@ public final class CaveRuntime {
 
             if (matchedSlot != null) {
                 if (isBusyAtVillageOrPk()) {
+                    if (!matchedSlot.equals(lastBusyDelaySlot)) {
+                        lastBusyDelaySlot = matchedSlot;
+                        e.notice(String.format("[HANG ĐỘNG] Đã đến giờ (%s) nhưng đang bận (%s) -> chờ xong trong cửa sổ 15 phút.",
+                                matchedSlot, describeBusyReason()));
+                    }
                     return; // Đang bận tại làng / PK âm / NVHN -> chờ xong rồi kích hoạt trong cửa sổ 15p!
                 }
 
+                lastBusyDelaySlot = "";
                 triggeredToday.add(matchedSlot);
                 saveSettings();
                 e.notice("[HANG ĐỘNG] Đã đến giờ đi hang động (" + matchedSlot + ") -> Chuẩn bị về Trường Haruna!");
@@ -378,8 +386,20 @@ public final class CaveRuntime {
         } catch (Throwable ignored) {}
     }
 
+    private String describeBusyReason() {
+        try {
+            if (e.gear() != null && e.gear().isBusyWithVillage()) return "Đập đồ riêng tại làng";
+            if (e.trade() != null && e.trade().isTrading()) return "Giao dịch";
+            if (e.isPkNegativeActive()) return "Auto PK âm đang chạy";
+            if (e.dailyQuest() != null && (e.dailyQuest().isRunning()
+                    || e.dailyQuest().isInProgress()
+                    || e.dailyQuest().pendingReturnToFarm())) return "NVHN";
+        } catch (Throwable ignored) {}
+        return "Bận khác";
+    }
+
     /**
-     * Checks if character is currently busy with village operations or negative PK.
+     * Checks if character is currently busy with village operations or active negative PK.
      */
     public boolean isBusyAtVillageOrPk() {
         try {
@@ -387,15 +407,8 @@ public final class CaveRuntime {
             if (e.gear() != null && e.gear().isBusyWithVillage()) return true;
             // 2. Đang giao dịch trang bị
             if (e.trade() != null && e.trade().isTrading()) return true;
-            // 3. Đang PK âm giữ cấp (Task 's' đang kích hoạt hoặc exp dương ở mốc giữ cấp)
+            // 3. Đang PK âm giữ cấp (chỉ tính bận khi Task 's' thực sự đang chạy; không check cur.exp() > 0 vì aL.b là tổng EXP tích lũy luôn > 0)
             if (e.isPkNegativeActive()) return true;
-            if (e.pkNegative() != null && e.isPkNegativeEnabled()) {
-                LegacyEngine.LiveStats cur = e.liveStats();
-                int trigger = e.autoPkAmLevel();
-                if (trigger > 0 && cur != null && cur.level() >= trigger) {
-                    if (cur.exp() > 0 || e.isDead()) return true;
-                }
-            }
             // 4. Đang làm nhiệm vụ hằng ngày
             if (e.dailyQuest() != null && (e.dailyQuest().isRunning()
                     || e.dailyQuest().isInProgress()
