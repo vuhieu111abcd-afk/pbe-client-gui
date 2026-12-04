@@ -725,7 +725,7 @@ public final class LegacyEngine implements AutoCloseable {
                 if(taskMap>=0&&taskZone>=0&&!isVillage(taskMap)&&!CaveRuntime.isCaveMapId(taskMap)){
                     if(preferredFarmMap<0){
                         preferredFarmMap=taskMap;
-                        preferredFarmZone=taskZone;
+                        preferredFarmZone=(resumeMapId==taskMap&&resumeZone>=0)?resumeZone:taskZone;
                     }
                     if(curMap>=0&&(isVillage(curMap)||curMap!=taskMap)){
                         sawNonTargetFarmState=true;
@@ -854,12 +854,22 @@ public final class LegacyEngine implements AutoCloseable {
         if(CaveRuntime.isCaveMapId(resumeMapId))return -1;
         return resumeMapId;
     }
+    int preferredZoneForMap(int mapId,int fallbackZone){
+        if(mapId>=0&&zoneFallbackActive&&preferredFarmMap==mapId&&preferredFarmZone>=0){
+            return preferredFarmZone;
+        }
+        return fallbackZone;
+    }
     public int resumeZone(){
         if(cave!=null&&(cave.isRunning()||cave.shouldResumeOnReconnect())&&cave.savedFarmZone()>=0){
             return cave.savedFarmZone();
         }
         if(dailyQuest!=null&&(dailyQuest.isInProgress()||dailyQuest.pendingReturnToFarm())&&dailyQuest.savedActiveZone()>=0){
             return dailyQuest.savedActiveZone();
+        }
+        if(zoneFallbackActive&&preferredFarmMap>=0&&preferredFarmZone>=0
+                &&(resumeMapId<0||resumeMapId==preferredFarmMap)){
+            return preferredFarmZone;
         }
         if(resumeZone<0&&gear!=null&&gear.farmZone()>=0){
             return gear.farmZone();
@@ -1837,8 +1847,13 @@ public final class LegacyEngine implements AutoCloseable {
             }
         }
         if (fallbackApplied && targetZone >= 0) {
-            if (preferredFarmMap < 0 && targetMapId >= 0) preferredFarmMap = targetMapId;
-            if (preferredFarmZone < 0 && resumeZone >= 0) preferredFarmZone = resumeZone;
+            if (targetMapId >= 0 && resumeMapId == targetMapId && resumeZone >= 0 && resumeZone != targetZone) {
+                preferredFarmMap = targetMapId;
+                preferredFarmZone = resumeZone;
+            } else {
+                if (preferredFarmMap < 0 && targetMapId >= 0) preferredFarmMap = targetMapId;
+                if (preferredFarmZone < 0 && resumeZone >= 0) preferredFarmZone = resumeZone;
+            }
             zoneFallbackActive = preferredFarmZone >= 0 && preferredFarmZone != targetZone;
             remapCyclePendingZoneRetry = false;
             resetNativeZoneRetryState();
