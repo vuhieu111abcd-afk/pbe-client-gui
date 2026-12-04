@@ -2158,7 +2158,8 @@ public final class GearRuntime {
             try{taskMap=number(task,"c","a");taskZone=number(task,"c","b");}catch(Throwable ignored){}
             if(taskMap>=0&&!e.isVillage(taskMap)){
                 farmMap=taskMap;
-                farmZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                int baseZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                farmZone=e.preferredZoneForMap(farmMap,baseZone);
                 e.resumeLocation(farmMap,farmZone);
             }
             boolean isAuto50=e.auto50Running();
@@ -2223,11 +2224,13 @@ public final class GearRuntime {
                 try{taskMap=number(task,"c","a");taskZone=number(task,"c","b");}catch(Throwable ignored){}
                 if(remapReviving&&taskMap>0&&!e.isVillage(taskMap)&&map!=taskMap){
                     farmMap=taskMap;
-                    farmZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                    int baseZone=taskZone>=0?taskZone:(e.resumeZone()>=0?e.resumeZone():20);
+                    farmZone=e.preferredZoneForMap(farmMap,baseZone);
                 } else {
                     remapReviving=false;
                     farmMap=map;
-                    farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+                    int baseZone=(taskMap==map&&taskZone>=0)?taskZone:(zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20));
+                    farmZone=e.preferredZoneForMap(farmMap,baseZone);
                 }
                 boolean isAuto50=e.auto50Running();
                 if(!isAuto50){
@@ -2279,7 +2282,8 @@ public final class GearRuntime {
             }
             if(farmMap<0||e.isVillage(farmMap)){
                 farmMap=map;
-                farmZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+                int baseZone=zone>=0?zone:(e.resumeZone()>=0?e.resumeZone():20);
+                farmZone=e.preferredZoneForMap(farmMap,baseZone);
             }
             e.resumeLocation(farmMap,farmZone);
             boolean isAuto50=e.auto50Running();
