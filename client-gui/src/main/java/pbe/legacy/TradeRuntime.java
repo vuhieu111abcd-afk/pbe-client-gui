@@ -1016,7 +1016,14 @@ public final class TradeRuntime {
                         targetMap = activeMap;
                         targetZone = e.savedActiveZone() >= 0 ? e.savedActiveZone() : 20;
                     }
+                } else if (task != null && targetMap >= 0) {
+                    try {
+                        int taskMap = (Integer) get(task, "c", "a", int.class);
+                        int taskZone = (Integer) get(task, "c", "b", int.class);
+                        if (taskMap == targetMap && taskZone >= 0) targetZone = taskZone;
+                    } catch (Throwable ignored) {}
                 }
+                targetZone = e.preferredZoneForMap(targetMap, targetZone);
                 savedFarmMap = targetMap;
                 savedFarmZone = targetZone >= 0 ? targetZone : 20;
                 savedFarmCommand = cmd;
@@ -1178,7 +1185,7 @@ public final class TradeRuntime {
                 if (!e.isOnline() && finalZone >= 0 && curMap == finalMap && curZone != finalZone) {
                     try { e.call(null, "A", "f", boolean.class, new Class<?>[]{String.class}, "k" + finalZone); } catch (Throwable ignored) {}
                 }
-                startFarmAutoNow(resumeCmd, finalMap, finalZone);
+                startFarmAutoNow(resumeCmd, finalMap, finalZone, false);
                 return;
             }
 
@@ -1196,7 +1203,8 @@ public final class TradeRuntime {
                         boolean switched = e.switchZoneWithRetry(finalMap, finalZone, 3, e.zoneSwitchWaitMs, e.zoneSwitchRetryDelayMs,
                             () -> !e.closed && state == State.RETURNING_TO_FARM);
                         if (!switched) {
-                            effZone = e.currentZoneDirect();
+                            int actualZone = e.currentZoneDirect();
+                            if (actualZone >= 0) effZone = actualZone;
                         }
                     }
                     if (e.closed || state != State.RETURNING_TO_FARM) return;
@@ -1206,7 +1214,11 @@ public final class TradeRuntime {
                         state = State.IDLE;
                     }
                     if (!isCaveBlocked(e.currentMapIdDirect())) {
-                        startFarmAutoNow(resumeCmd, finalMap, effZone);
+                        boolean fallbackApplied = finalZone >= 0 && effZone >= 0 && effZone != finalZone;
+                        if (finalMap >= 0 && finalZone >= 0 && !e.isVillage(finalMap)) {
+                            e.resumeLocation(finalMap, finalZone);
+                        }
+                        startFarmAutoNow(resumeCmd, finalMap, effZone, fallbackApplied);
                     }
                 } catch (InterruptedException ignored) {
                 } catch (Throwable ignored) {
@@ -1281,12 +1293,12 @@ public final class TradeRuntime {
             || (e.currentMapIdDirect() == targetMap && e.currentZoneDirect() == targetZone);
     }
 
-    private void startFarmAutoNow(String cmd, int targetMap, int targetZone) {
+    private void startFarmAutoNow(String cmd, int targetMap, int targetZone, boolean fallbackApplied) {
         try {
             if ("auto50 on".equalsIgnoreCase(cmd) || "auto50".equalsIgnoreCase(cmd) || "as50".equalsIgnoreCase(cmd)) {
                 e.startAuto50();
             } else {
-                e.invokeLegacyAutoCommand(cmd, targetMap, targetZone, false);
+                e.invokeLegacyAutoCommand(cmd, targetMap, targetZone, fallbackApplied);
             }
             int curMap = (Short) get(null, "cG", "a", short.class);
             int curZone = (Byte) get(null, "cG", "b", byte.class);
