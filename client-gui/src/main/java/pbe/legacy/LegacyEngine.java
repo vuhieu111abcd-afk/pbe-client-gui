@@ -111,7 +111,7 @@ public final class LegacyEngine implements AutoCloseable {
     public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events, Consumer<String> fatal) {
         this.root=root; this.outgoing=outgoing; this.events=events; this.fatal=fatal;
         group=new LogicThreadGroup("pbe-logic-"+root.getFileName(),events);
-        loader=new ClassLoader(LegacyEngine.class.getClassLoader()) {
+        loader=new EngineLoader(LegacyEngine.class.getClassLoader()) {
             protected synchronized Class<?> loadClass(String name,boolean resolve)throws ClassNotFoundException {
                 if (!BUNDLE.containsKey(name.replace('.','/')+".class")) return super.loadClass(name,resolve);
                 Class<?> c=findLoadedClass(name);if(c==null)c=findClass(name);if(resolve)resolveClass(c);return c;
@@ -130,6 +130,11 @@ public final class LegacyEngine implements AutoCloseable {
         receiver=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(LOGIC_QUEUE_CAPACITY),r->{
             Thread t=new Thread(group,r,"pbe-logic-receive");t.setDaemon(true);t.setContextClassLoader(loader);return t;
         });
+    }
+    /** ClassLoader riêng mỗi engine; chỉ thêm khả năng hỏi "class đã nạp chưa" cho lệnh memscan. */
+    private static class EngineLoader extends ClassLoader {
+        EngineLoader(ClassLoader parent){super(parent);}
+        final boolean isLoaded(String name){return findLoadedClass(name)!=null;}
     }
     private static Map<String,byte[]> bundle() {
         Map<String,byte[]> result=new HashMap<>();
@@ -166,18 +171,42 @@ public final class LegacyEngine implements AutoCloseable {
     }
     @FunctionalInterface public interface Throwing {void run()throws Exception;}
     public InputStream resource(String name){byte[] b=BUNDLE.get(name);return b==null?null:new ByteArrayInputStream(b);}
-    public Class<?> type(String name)throws ClassNotFoundException{return Class.forName(name,true,loader);}
+    // Cache reflection theo engine: trước đây mỗi call()/field()/set() quét getDeclaredMethods()/getDeclaredFields()
+    // (hàng trăm đối tượng Method/Field mới mỗi lần), liveStats() gọi hàng chục lần cho mỗi vật phẩm.
+    private final Map<String,Class<?>> typeCache=new ConcurrentHashMap<>();
+    private final Map<String,Method> methodCache=new ConcurrentHashMap<>();
+    private final Map<String,Field> fieldCache=new ConcurrentHashMap<>();
+    private static String signature(Class<?>[] args){StringBuilder b=new StringBuilder();for(Class<?> a:args)b.append(a.getName()).append(',');return b.toString();}
+    public Class<?> type(String name)throws ClassNotFoundException{
+        Class<?> c=typeCache.get(name);
+        if(c==null){c=Class.forName(name,true,loader);typeCache.put(name,c);}
+        return c;
+    }
     public Object call(Object target,String cls,String name,Class<?> result,Class<?>[] args,Object... values)throws Exception {
-        for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);return m.invoke(target,values);}
-        throw new NoSuchMethodException(cls+"."+name+" -> "+result);
+        String key=cls+'#'+name+'#'+result.getName()+'#'+signature(args);
+        Method found=methodCache.get(key);
+        if(found==null){
+            for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);found=m;break;}
+            if(found==null)throw new NoSuchMethodException(cls+"."+name+" -> "+result);
+            methodCache.put(key,found);
+        }
+        return found.invoke(target,values);
+    }
+    private Field cachedField(String cls,String name,Class<?> kind)throws Exception {
+        String key=cls+'#'+name+'#'+kind.getName();
+        Field found=fieldCache.get(key);
+        if(found==null){
+            for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);found=f;break;}
+            if(found==null)throw new NoSuchFieldException(cls+"."+name+":"+kind);
+            fieldCache.put(key,found);
+        }
+        return found;
     }
     Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
-        for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);return f.get(target);}
-        throw new NoSuchFieldException(cls+"."+name+":"+kind);
+        return cachedField(cls,name,kind).get(target);
     }
     void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
-        for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);f.set(target,value);return;}
-        throw new NoSuchFieldException(cls+"."+name);
+        try{cachedField(cls,name,kind).set(target,value);}catch(NoSuchFieldException e){throw new NoSuchFieldException(cls+"."+name);}
     }
     private void refreshInput()throws Exception {
         Screen s=screen;
@@ -225,7 +254,10 @@ public final class LegacyEngine implements AutoCloseable {
         thread.setContextClassLoader(loader);
         thread.start();
     }
-    public LiveStats liveStats() {
+    public LiveStats liveStats() { return liveStats(true); }
+    /** Như liveStats() nhưng không dựng danh sách túi đồ (bag rỗng, bagUsed vẫn đúng). Dùng cho log/giám sát định kỳ. */
+    public LiveStats liveStatsLite() { return liveStats(false); }
+    private LiveStats liveStats(boolean withBag) {
         if(!ready||closed)return null;
         return withEngineClassLoader(() -> {
             if(!ready||closed)return null;
@@ -258,7 +290,9 @@ public final class LegacyEngine implements AutoCloseable {
                 Object[] rawBag=(Object[])field(me,"aL","a",type("[LaS;"));
                 int bagCapacity=rawBag!=null?rawBag.length:0;
                 List<LiveItem> bag=new ArrayList<>();
-                if(rawBag!=null){
+                int liteCount=0;
+                if(rawBag!=null&&!withBag){for(Object o:rawBag)if(o!=null)liteCount++;}
+                if(rawBag!=null&&withBag){
                     for(int i=0;i<rawBag.length;i++){
                         Object item=rawBag[i];
                         if(item==null)continue;
@@ -271,7 +305,7 @@ public final class LegacyEngine implements AutoCloseable {
                         bag.add(new LiveItem(i,itemId,itemName,qty,locked,upgrade));
                     }
                 }
-                return new LiveStats(name,clan,school,level,exp,hp,maxHp,mp,maxMp,coin,yen,gold,map,mapId,zone,x,y,bag.size(),bagCapacity,act,List.copyOf(bag));
+                return new LiveStats(name,clan,school,level,exp,hp,maxHp,mp,maxMp,coin,yen,gold,map,mapId,zone,x,y,(withBag?bag.size():liteCount),bagCapacity,act,List.copyOf(bag));
             }catch(Exception|Bridge.EngineClosed e){
                 return null;
             }
@@ -298,6 +332,63 @@ public final class LegacyEngine implements AutoCloseable {
         return activity;
     }
     public String characterName(){return characterName;}
+    /** Lệnh chẩn đoán RAM: liệt kê các static field (mảng/Vector/Map) lớn nhất của các class game đã nạp trong engine này. */
+    public List<String> memScan(){
+        record Row(long bytes,String text){}
+        List<Row> rows=new ArrayList<>();
+        int scanned=0;
+        for(String entry:BUNDLE.keySet()){
+            if(!entry.endsWith(".class"))continue;
+            String name=entry.substring(0,entry.length()-6).replace('/','.');
+            if(!((EngineLoader)loader).isLoaded(name))continue;
+            Class<?> c;
+            try{c=Class.forName(name,false,loader);}catch(Throwable t){continue;}
+            scanned++;
+            java.lang.reflect.Field[] fields;
+            try{fields=c.getDeclaredFields();}catch(Throwable t){continue;}
+            for(java.lang.reflect.Field f:fields){
+                if(!java.lang.reflect.Modifier.isStatic(f.getModifiers())||f.getType().isPrimitive())continue;
+                try{
+                    f.setAccessible(true);Object v=f.get(null);if(v==null)continue;
+                    Map<String,Integer> kinds=new TreeMap<>();
+                    long[] w=weigh(v,0,kinds);
+                    if(w[0]<32&&w[1]<16384)continue;
+                    StringBuilder k=new StringBuilder();
+                    kinds.entrySet().stream().sorted((a,b)->b.getValue()-a.getValue()).limit(3).forEach(e->k.append(' ').append(e.getKey()).append('x').append(e.getValue()));
+                    rows.add(new Row(w[1],String.format("%s.%s : %s | %d phần tử | ~%d KB |%s",name,f.getName(),f.getType().getSimpleName(),w[0],w[1]/1024,k)));
+                }catch(Throwable ignored){}
+            }
+        }
+        rows.sort((a,b)->Long.compare(b.bytes(),a.bytes()));
+        List<String> out=new ArrayList<>();
+        out.add("Đã quét "+scanned+" class game đã nạp; top static field theo dung lượng ước tính:");
+        for(int i=0;i<Math.min(30,rows.size());i++)out.add(String.format("%2d. %s",i+1,rows.get(i).text()));
+        return out;
+    }
+    /** {số phần tử, byte ước tính}; kinds đếm loại phần tử trực tiếp của mảng/tập hợp. Chỉ ước lượng, không chính xác tuyệt đối. */
+    private static long[] weigh(Object v,int depth,Map<String,Integer> kinds){
+        Class<?> k=v.getClass();
+        if(k==byte[].class)return new long[]{((byte[])v).length,((byte[])v).length};
+        if(k==boolean[].class)return new long[]{((boolean[])v).length,((boolean[])v).length};
+        if(k==short[].class)return new long[]{((short[])v).length,2L*((short[])v).length};
+        if(k==char[].class)return new long[]{((char[])v).length,2L*((char[])v).length};
+        if(k==int[].class)return new long[]{((int[])v).length,4L*((int[])v).length};
+        if(k==float[].class)return new long[]{((float[])v).length,4L*((float[])v).length};
+        if(k==long[].class)return new long[]{((long[])v).length,8L*((long[])v).length};
+        if(k==double[].class)return new long[]{((double[])v).length,8L*((double[])v).length};
+        Iterable<?> items=null;long count=0;long fixed=0;
+        if(v instanceof Object[] arr){List<Object> l=new ArrayList<>(arr.length);for(Object o:arr)if(o!=null)l.add(o);items=l;count=arr.length;fixed=8L*arr.length;}
+        else if(v instanceof Collection<?> col){try{List<Object> l=new ArrayList<>(col);items=l;count=l.size();fixed=8L*count;}catch(RuntimeException e){return new long[]{0,0};}}
+        else if(v instanceof Map<?,?> map){try{List<Object> l=new ArrayList<>(map.values());items=l;count=l.size();fixed=48L*count;}catch(RuntimeException e){return new long[]{0,0};}}
+        else return new long[]{1,16};
+        long bytes=fixed;
+        for(Object o:items){
+            kinds.merge(o.getClass().getSimpleName(),1,Integer::sum);
+            if(depth<2&&(o instanceof Object[]||o instanceof Collection||o instanceof Map||o.getClass().isArray()))bytes+=weigh(o,depth+1,new TreeMap<>())[1];
+            else bytes+=o.getClass().isArray()?weigh(o,depth+1,new TreeMap<>())[1]:32;
+        }
+        return new long[]{count,bytes};
+    }
     public Screen screen(){return screen;}
     public boolean ready(){return ready&&!closed;}
     public boolean isOnline(){return ticking&&!closed;}
@@ -2023,5 +2114,5 @@ public final class LegacyEngine implements AutoCloseable {
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
     public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
     public int threadCount(){return group.activeCount();}
-    @Override public void close(){closed=true;ready=false;if(cave!=null)cave.stop();if(dailyQuest!=null)dailyQuest.stop();if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+    @Override public void close(){closed=true;ready=false;if(cave!=null)cave.stop();if(dailyQuest!=null)dailyQuest.stop();if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();typeCache.clear();methodCache.clear();fieldCache.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
 }
