@@ -140,7 +140,7 @@ public final class AccountSession implements AutoCloseable {
             catch (InterruptedException e) { Thread.currentThread().interrupt(); }
             catch (Throwable error) {
                 synchronized (this) {
-                    if (current(next)) fail(next, "Lỗi luồng kết nối (" + error.getClass().getSimpleName() + ")", state != State.AUTHENTICATING);
+                    if (current(next)) fail(next, "Lỗi luồng kết nối (" + error.getClass().getSimpleName() + ")", true);
                 }
             }
         });
@@ -259,11 +259,11 @@ public final class AccountSession implements AutoCloseable {
             Thread.currentThread().interrupt();
         } catch (IOException | RuntimeException e) {
             synchronized (this) {
-                if (current(c)) fail(c, networkError(e), state != State.AUTHENTICATING);
+                if (current(c)) fail(c, networkError(e), true);
             }
         } catch (Throwable error) {
             synchronized (this) {
-                if (current(c)) fail(c, "Lỗi kết nối (" + error.getClass().getSimpleName() + ")", state != State.AUTHENTICATING);
+                if (current(c)) fail(c, "Lỗi kết nối (" + error.getClass().getSimpleName() + ")", true);
             }
         } finally {
             if (watch != null) watch.cancel(false);
@@ -347,8 +347,29 @@ public final class AccountSession implements AutoCloseable {
         if (c.writer != null) c.writer.interrupt();
         releasePermit(c);
     }
-    private static boolean isFatalAuthError(String reason) {
+    private static final java.util.regex.Pattern RETRY_AFTER_DURATION_PATTERN =
+        java.util.regex.Pattern.compile("sau\\s+(\\d+)\\s*(s|sec|giây|giay|p|phút|phut|m|min|h|giờ|gio)\\b",
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.UNICODE_CASE);
+
+    static boolean isTemporaryLockError(String reason) {
+        if (reason == null || reason.isBlank()) return false;
+        String lower = reason.toLowerCase(Locale.ROOT);
+        if (lower.contains("vĩnh viễn") || lower.contains("vinh vien")) return false;
+        if (lower.contains("đăng nhập lại sau") || lower.contains("dang nhap lai sau")
+                || lower.contains("chỉ có thể đăng nhập") || lower.contains("chi co the dang nhap")
+                || lower.contains("thử lại sau") || lower.contains("thu lai sau")
+                || lower.contains("tạm khoá") || lower.contains("tạm khóa") || lower.contains("tam khoa")
+                || lower.contains("tạm thời bị khoá") || lower.contains("tạm thời bị khóa")
+                || lower.contains("gây lag") || lower.contains("gay lag")) {
+            return true;
+        }
+        boolean mentionsLock = lower.contains("bị khóa") || lower.contains("bị khoá") || lower.contains("bi khoa");
+        return mentionsLock && RETRY_AFTER_DURATION_PATTERN.matcher(lower).find();
+    }
+
+    static boolean isFatalAuthError(String reason) {
         if (reason == null) return false;
+        if (isTemporaryLockError(reason)) return false;
         String lower = reason.toLowerCase(Locale.ROOT);
         if (lower.contains("bảo trì") || lower.contains("bao tri")) return false;
         return lower.contains("mật khẩu") || lower.contains("mat khau")
@@ -392,7 +413,10 @@ public final class AccountSession implements AutoCloseable {
             int attemptNo = ++attempts;
             long delaySeconds;
             String waitDetail;
-            if (attemptNo <= fastLimit) {
+            if (isTemporaryLockError(reason)) {
+                delaySeconds = 300; // Tài khoản tạm khóa -> kiểm tra lại mỗi 5 phút rồi tự đăng nhập lại
+                waitDetail = reason + " · tài khoản tạm khoá, thử lại sau 5 phút (lần #" + attemptNo + ")";
+            } else if (attemptNo <= fastLimit) {
                 delaySeconds = Math.min(30, 2 << (attemptNo - 1)) + 5;
                 waitDetail = reason + " · thử lại nhanh lần " + attemptNo + "/" + fastLimit + " sau " + delaySeconds + "s";
             } else {
