@@ -18,9 +18,9 @@ public final class SessionLogRecorder implements AutoCloseable {
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
     private static final int MAX_HEAD_LINES = 150;
-    private static final int MAX_TAIL_LINES = 2350;
+    private static final int MAX_TAIL_LINES = 600;
     private static final int MAX_DIAG_LINES = 300;
-    private static final long FLUSH_INTERVAL_MS = 1500L;
+    private static final long FLUSH_INTERVAL_MS = 10_000L;
 
     private static final class LogLine {
         final String time;
@@ -400,7 +400,7 @@ public final class SessionLogRecorder implements AutoCloseable {
             state = snap.state().name();
             var engine = entry.session.legacy();
             var live = (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline())
-                ? engine.liveStats() : null;
+                ? engine.liveStatsLite() : null;
             if (live != null && !live.name().isEmpty()) {
                 charName = live.name() + " (Lv " + live.level() + ")";
                 mapText = (live.map().isEmpty() ? "Map" : live.map()) + " [ID:" + live.mapId()
