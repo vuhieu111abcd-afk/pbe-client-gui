@@ -329,8 +329,14 @@ public final class HeadlessCli {
                 // 1. Check state changes across ALL sessions (login & reconnect collapsed into clean 2-line lifecycle)
                 for (AccountSession session : manager.all()) {
                     UUID id = session.profile().id();
-                    AccountSession.Snapshot snap = session.snapshot();
+                    // Không dựng snapshot (copy túi đồ/skill/entity) mỗi 150ms cho mọi acc khi trạng thái không đổi.
+                    AccountSession.State quickState = session.state();
                     AccountSession.State prevState = lastStates.get(id);
+                    if (prevState == quickState && quickState != AccountSession.State.CHARACTERS
+                            && !(tick % 14 == 0 && quickState == AccountSession.State.ONLINE)) {
+                        continue;
+                    }
+                    AccountSession.Snapshot snap = session.snapshot();
 
                     if (prevState != snap.state()) {
                         lastStates.put(id, snap.state());
@@ -501,7 +507,7 @@ public final class HeadlessCli {
     private void checkAutoStall(AccountSession session, AccountSession.Snapshot snap) {
         LegacyEngine engine = session.legacy();
         if (engine == null || !engine.ready() || !engine.autoTaskRunning()) return;
-        LegacyEngine.LiveStats live = engine.liveStats();
+        LegacyEngine.LiveStats live = engine.liveStatsLite();
         if (live == null || live.hp() <= 0 || live.mapId() <= 0 || engine.isVillage(live.mapId())) {
             stallTrackers.remove(snap.profile().id());
             return;
@@ -603,6 +609,7 @@ public final class HeadlessCli {
         switch (cmd) {
             case "help", "h", "?" -> handleHelp();
             case "status", "stat", "st" -> handleStatus(args);
+            case "memscan" -> handleMemScan(args);
             case "acc", "accounts", "list", "ls" -> handleAccountsList();
             case "select", "sel" -> handleSelectAccount(args);
             case "add" -> handleAddAccount(args);
@@ -856,6 +863,14 @@ public final class HeadlessCli {
         out.println("🔴 [LIVE LOG: TẮT] Đã dừng xem log real-time. (Gõ 'messages' khi cần xem lại).");
     }
 
+    /** Chẩn đoán RAM: in các static field lớn nhất của engine. Chỉ đọc, dùng khi acc đã online. */
+    private void handleMemScan(String arg) {
+        AccountSession target = resolveSession(arg);
+        if (target == null) { out.println("Chưa chọn tài khoản. Dùng '\\select <tên/số>' hoặc '\\memscan <tên/số>'."); return; }
+        LegacyEngine engine = target.legacy();
+        if (engine == null || !engine.ready()) { out.println("Tài khoản chưa có engine sẵn sàng (chưa đăng nhập?)."); return; }
+        for (String line : engine.memScan()) out.println(line);
+    }
     private void handleStatus(String arg) {
         AccountSession target = resolveSession(arg);
         if (target == null) {
