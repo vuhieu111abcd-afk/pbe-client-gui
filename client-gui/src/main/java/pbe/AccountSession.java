@@ -349,7 +349,7 @@ public final class AccountSession implements AutoCloseable {
     }
     private static final java.util.regex.Pattern RETRY_AFTER_DURATION_PATTERN =
         java.util.regex.Pattern.compile("sau\\s+(\\d+)\\s*(s|sec|giây|giay|p|phút|phut|m|min|h|giờ|gio)\\b",
-            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.UNICODE_CASE);
+            java.util.regex.Pattern.CASE_INSENSITIVE | java.util.regex.Pattern.UNICODE_CASE);
 
     static boolean isTemporaryLockError(String reason) {
         if (reason == null || reason.isBlank()) return false;
