@@ -25,9 +25,17 @@ if [ -z "$JAVA" ]; then
     exit 1
 fi
 
-exec "$JAVA" -Dfile.encoding=UTF-8 \
+# Có thể đổi trần heap: PBE_XMX=400m ./run-headless.sh  (mặc định 512m cho VPS 1GB: cộng thêm Metaspace/thread/native ~150-200MB và OS ~150-200MB vẫn còn dư chống OOM)
+# MALLOC_ARENA_MAX giảm phân mảnh bộ nhớ native của glibc khi nhiều thread.
+MALLOC_ARENA_MAX=2 exec "$JAVA" -Dfile.encoding=UTF-8 \
              -Djava.awt.headless=true \
              -XX:+UseSerialGC \
              -Xss512k \
              -Xms16m \
+             -Xmx"${PBE_XMX:-512m}" \
+             -XX:MinHeapFreeRatio=10 \
+             -XX:MaxHeapFreeRatio=25 \
+             -XX:TieredStopAtLevel=1 \
+             -XX:ReservedCodeCacheSize=48m \
+             -XX:-UsePerfData \
              -jar dist/PBE-Client.jar "$@"
