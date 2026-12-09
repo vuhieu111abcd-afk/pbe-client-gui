@@ -2,6 +2,7 @@ package pbe;
 
 import java.io.*;
 import java.net.*;
+import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 
 /** Credentials and SOCKS5 negotiation belong to one account, never a JVM-wide Authenticator. */
@@ -38,34 +39,7 @@ public record SocksProxy(String host, int port, String username, String password
         try {
             socket.connect(new InetSocketAddress(host, port), timeout);
             socket.setSoTimeout(timeout);
-            DataInputStream in = new DataInputStream(socket.getInputStream());
-            DataOutputStream out = new DataOutputStream(socket.getOutputStream());
-            int method = username.isEmpty() ? 0 : 2;
-            out.write(new byte[]{5, 1, (byte)method}); out.flush();
-            if (in.readUnsignedByte() != 5 || in.readUnsignedByte() != method)
-                throw new IOException("Proxy SOCKS5 không chấp nhận kiểu xác thực đã cấu hình");
-            if (method == 2) {
-                byte[] user = username.getBytes(StandardCharsets.UTF_8), secret = password.getBytes(StandardCharsets.UTF_8);
-                try {
-                    out.writeByte(1); out.writeByte(user.length); out.write(user);
-                    out.writeByte(secret.length); out.write(secret); out.flush();
-                } finally { java.util.Arrays.fill(secret, (byte)0); }
-                if (in.readUnsignedByte() != 1 || in.readUnsignedByte() != 0)
-                    throw new IOException("Proxy SOCKS5 từ chối user/pass");
-            }
-            // Resolve the game hostname at the proxy, not through the local DNS resolver.
-            byte[] address = IDN.toASCII(target).getBytes(StandardCharsets.US_ASCII);
-            if (address.length == 0 || address.length > 255) throw new IOException("Tên server quá dài cho SOCKS5");
-            out.write(new byte[]{5, 1, 0, 3}); out.writeByte(address.length); out.write(address); out.writeShort(targetPort); out.flush();
-            if (in.readUnsignedByte() != 5) throw new IOException("Phản hồi SOCKS5 không hợp lệ");
-            int reply = in.readUnsignedByte();
-            if (reply != 0) throw new IOException("Proxy SOCKS5 không kết nối được server (mã " + reply + ")");
-            if (in.readUnsignedByte() != 0) throw new IOException("Phản hồi SOCKS5 không hợp lệ");
-            int size = switch (in.readUnsignedByte()) {
-                case 1 -> 4; case 4 -> 16; case 3 -> in.readUnsignedByte();
-                default -> throw new IOException("Địa chỉ phản hồi SOCKS5 không hợp lệ");
-            };
-            in.readFully(new byte[size + 2]);
+            handshake(new DataInputStream(socket.getInputStream()), new DataOutputStream(socket.getOutputStream()), target, targetPort);
             socket.setSoTimeout(0);
         } catch (IOException | RuntimeException error) {
             try { socket.close(); } catch (IOException ignored) {}
@@ -73,5 +47,38 @@ public record SocksProxy(String host, int port, String username, String password
                 throw new Failure(error.getMessage());
             throw new Failure("Kết nối proxy SOCKS5 thất bại (" + error.getClass().getSimpleName() + ")");
         }
+    }
+
+    public void connect(SocketChannel channel, String target, int targetPort, int timeout) throws IOException {
+        connect(channel.socket(), target, targetPort, timeout);
+    }
+
+    private void handshake(DataInputStream in, DataOutputStream out, String target, int targetPort) throws IOException {
+        int method = username.isEmpty() ? 0 : 2;
+        out.write(new byte[]{5, 1, (byte)method}); out.flush();
+        if (in.readUnsignedByte() != 5 || in.readUnsignedByte() != method)
+            throw new IOException("Proxy SOCKS5 không chấp nhận kiểu xác thực đã cấu hình");
+        if (method == 2) {
+            byte[] user = username.getBytes(StandardCharsets.UTF_8), secret = password.getBytes(StandardCharsets.UTF_8);
+            try {
+                out.writeByte(1); out.writeByte(user.length); out.write(user);
+                out.writeByte(secret.length); out.write(secret); out.flush();
+            } finally { java.util.Arrays.fill(secret, (byte)0); }
+            if (in.readUnsignedByte() != 1 || in.readUnsignedByte() != 0)
+                throw new IOException("Proxy SOCKS5 từ chối user/pass");
+        }
+        // Resolve the game hostname at the proxy, not through the local DNS resolver.
+        byte[] address = IDN.toASCII(target).getBytes(StandardCharsets.US_ASCII);
+        if (address.length == 0 || address.length > 255) throw new IOException("Tên server quá dài cho SOCKS5");
+        out.write(new byte[]{5, 1, 0, 3}); out.writeByte(address.length); out.write(address); out.writeShort(targetPort); out.flush();
+        if (in.readUnsignedByte() != 5) throw new IOException("Phản hồi SOCKS5 không hợp lệ");
+        int reply = in.readUnsignedByte();
+        if (reply != 0) throw new IOException("Proxy SOCKS5 không kết nối được server (mã " + reply + ")");
+        if (in.readUnsignedByte() != 0) throw new IOException("Phản hồi SOCKS5 không hợp lệ");
+        int size = switch (in.readUnsignedByte()) {
+            case 1 -> 4; case 4 -> 16; case 3 -> in.readUnsignedByte();
+            default -> throw new IOException("Địa chỉ phản hồi SOCKS5 không hợp lệ");
+        };
+        in.readFully(new byte[size + 2]);
     }
 }

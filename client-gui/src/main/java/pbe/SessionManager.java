@@ -7,9 +7,16 @@ import java.util.concurrent.*;
 
 public final class SessionManager implements AutoCloseable {
     private final Map<UUID, AccountSession> sessions = new LinkedHashMap<>();
-    private final ScheduledExecutorService scheduler = Executors.newScheduledThreadPool(4, r -> {
-        Thread t = new Thread(r, "pbe-scheduler"); t.setDaemon(true); return t;
-    });
+    private final ScheduledExecutorService scheduler = createScheduler();
+    private static ScheduledExecutorService createScheduler() {
+        ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(2, r -> {
+            Thread t = new Thread(r, "pbe-scheduler"); t.setDaemon(true); return t;
+        });
+        exec.setKeepAliveTime(30L, TimeUnit.SECONDS);
+        exec.allowCoreThreadTimeOut(true);
+        exec.setRemoveOnCancelPolicy(true);
+        return exec;
+    }
     private final Semaphore gate = new Semaphore(8, true);
     private long nextLoginAt;
     private final java.nio.file.Path dataRoot;

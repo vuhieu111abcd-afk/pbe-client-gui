@@ -25,17 +25,17 @@ if [ -z "$JAVA" ]; then
     exit 1
 fi
 
-# Có thể đổi trần heap: PBE_XMX=384m ./run-headless.sh (mặc định 256m; RSS còn gồm Metaspace/thread/native).
+# Có thể đổi trần heap: PBE_XMX=256m ./run-headless.sh
 # MALLOC_ARENA_MAX giảm phân mảnh bộ nhớ native của glibc khi nhiều thread.
 MALLOC_ARENA_MAX=2 exec "$JAVA" -Dfile.encoding=UTF-8 \
              -Djava.awt.headless=true \
              -XX:+UseSerialGC \
-             -Xss512k \
+             -Xss192k \
              -Xms16m \
              -Xmx"${PBE_XMX:-256m}" \
-             -XX:MinHeapFreeRatio=10 \
-             -XX:MaxHeapFreeRatio=25 \
+             -XX:MinHeapFreeRatio=5 \
+             -XX:MaxHeapFreeRatio=15 \
              -XX:TieredStopAtLevel=1 \
-             -XX:ReservedCodeCacheSize=48m \
+             -XX:ReservedCodeCacheSize=16m \
              -XX:-UsePerfData \
              -jar dist/PBE-Client.jar "$@"

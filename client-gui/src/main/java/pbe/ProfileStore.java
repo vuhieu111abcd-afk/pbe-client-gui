@@ -18,22 +18,19 @@ public final class ProfileStore {
         errors.clear();
         try (var files = Files.list(directory)) {
             for (Path file : files.filter(p -> p.toString().endsWith(".properties")).sorted().toList()) {
-                try {
-                    Properties p = new Properties();
-                    try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) { p.load(reader); }
+                try (Reader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
+                    Properties p = new Properties(); p.load(reader);
                     String schema = p.getProperty("schemaVersion");
                     if (!"1".equals(schema) && !"2".equals(schema)) throw new IOException("Schema không hỗ trợ");
                     if ("2".equals(schema) && p.getProperty("proxy", "").isBlank()) throw new IOException("Thiếu proxy đã cấu hình");
                     UUID id = UUID.fromString(p.getProperty("id"));
                     if (!file.getFileName().toString().equals(id + ".properties")) throw new IOException("ID không khớp file");
-                    Profile profile = new Profile(id, p.getProperty("label"), p.getProperty("username"),
+                    String pass = p.getProperty("password", "");
+                    result.add(new Profile(id, p.getProperty("label"), p.getProperty("username"),
                         p.getProperty("host"), Integer.parseInt(p.getProperty("port")),
                         p.getProperty("character", ""), Boolean.parseBoolean(p.getProperty("reconnect")),
                         Integer.parseInt(p.getProperty("retries", "4")), Integer.parseInt(p.getProperty("serverId", "0")),
-                        SocksProxy.parse(p.getProperty("proxy", "")), "");
-                    result.add(profile);
-                    // Migrate older profiles without ever reading the old game secret into memory.
-                    if (p.containsKey("password")) save(profile);
+                        SocksProxy.parse(p.getProperty("proxy", "")), pass));
                 } catch (Exception e) { errors.add(file.getFileName() + ": cấu hình không hợp lệ"); }
             }
         }
@@ -48,7 +45,7 @@ public final class ProfileStore {
         p.setProperty("character", profile.character()); p.setProperty("reconnect", "" + profile.reconnect());
         p.setProperty("retries", "" + profile.retries()); p.setProperty("serverId", "" + profile.serverId());
         if (profile.proxy() != null) p.setProperty("proxy", profile.proxy().inputValue());
-        // Game passwords are session-only secrets and must never be persisted.
+        if (profile.password() != null && !profile.password().isEmpty()) p.setProperty("password", profile.password());
         Path temp = Files.createTempFile(directory, ".profile-", ".tmp");
         try {
             if (Files.getFileStore(temp).supportsFileAttributeView("posix"))

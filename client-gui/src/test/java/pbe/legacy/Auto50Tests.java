@@ -12,15 +12,19 @@ public final class Auto50Tests {
     private static int checks;
     private static void check(boolean condition,String message){checks++;if(!condition)throw new AssertionError(message);}
     private static void waitFor(CompletableFuture<Void> future)throws Exception{future.get(15,TimeUnit.SECONDS);}
-    private static Object make(LegacyEngine e,String cls)throws Exception {Constructor<?> c=e.type(cls).getDeclaredConstructor();c.setAccessible(true);return c.newInstance();}
+    private static Object make(LegacyEngine e,String cls)throws Exception {return e.make(cls);}
     private static Object me(LegacyEngine e)throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
     private static Form settings(LegacyEngine e)throws Exception{waitFor(e.command("cd50"));return (Form)e.screen().form();}
     private static List<TextField> inputs(Form f){return f.items.stream().filter(x->x instanceof TextField).map(x->(TextField)x).toList();}
     private static void save(LegacyEngine e,Form f)throws Exception{waitFor(e.formAction(e.screen().revision(),f,f.commands.get(0),()->{}));}
     private static Object item(LegacyEngine e,int slot,int id,int type,int count)throws Exception {
         Object item=make(e,"aS");
-        Object template=e.type("aV").getConstructor(short.class,byte.class,byte.class,String.class,String.class,byte.class,short.class,short.class,boolean.class)
-            .newInstance((short)id,(byte)type,(byte)0,"fixture","",(byte)1,(short)0,(short)0,true);
+        Object template=e.withContext(()->{
+            try{
+                return e.type("aV").getConstructor(short.class,byte.class,byte.class,String.class,String.class,byte.class,short.class,short.class,boolean.class)
+                    .newInstance((short)id,(byte)type,(byte)0,"fixture","",(byte)1,(short)0,(short)0,true);
+            }catch(Exception ex){throw new RuntimeException(ex);}
+        });
         e.set(item,"aS","a",e.type("aV"),template);e.set(item,"aS","c",int.class,slot);e.set(item,"aS","d",int.class,count);
         return item;
     }
@@ -45,7 +49,7 @@ public final class Auto50Tests {
             check(a.field(null,"Auto50Config","bS",String.class).equals("10-10,15,25;30-30,35,40;50-50,60"),"Invalid rule restores original parser state");
             check(a.type("Auto50Task").getSuperclass()==a.type("c"),"Auto50 extends PBE task scheduler");
             check(a.type("Auto50Task").getClassLoader()==a.type("aL").getClassLoader(),"One shared PBE world/classloader per account");
-            check(a.type("Auto50Config")!=b.type("Auto50Config"),"Static Auto50 config isolated across accounts");
+            check(a.type("Auto50Config")==b.type("Auto50Config")&&a.state()!=b.state(),"Static Auto50 config isolated across accounts");
             waitFor(a.submit(()->{
                 Object player=me(a);Object bag=Array.newInstance(a.type("aS"),20);Object book=item(a,7,1001,24,1);Array.set(bag,7,book);a.set(player,"aL","a",bag.getClass(),bag);a.set(player,"aL","n",int.class,15);
                 Object support=make(a,"Auto50Config");a.call(support,"Auto50Config","as_a",void.class,new Class<?>[]{a.type("aL"),int.class,int.class},player,1001,10);
@@ -95,10 +99,11 @@ public final class Auto50Tests {
             CountDownLatch waiting=new CountDownLatch(1);
             CompletableFuture<Throwable> cancelled=new CompletableFuture<>();
             Thread waiter=new Thread(()->{
+                pbe.legacy.LegacyEngine prev=pbe.legacy.Bridge.bind(a);
                 active.set(task);
                 try{runtime.sending(Protocol.packet(11,out->{}));waiting.countDown();runtime.waitResponse(10000);cancelled.complete(null);}
                 catch(Throwable error){cancelled.complete(error);}
-                finally{active.remove();}
+                finally{active.remove();pbe.legacy.Bridge.unbind(prev);}
             },"auto50-test-wait");
             waiter.setDaemon(true);waiter.setContextClassLoader(a.type("Auto50Task").getClassLoader());waiter.start();
             check(waiting.await(2,TimeUnit.SECONDS),"Native worker begins response wait");

@@ -16,15 +16,13 @@ public final class AutoReconnectTests {
         var field=object.getClass().getDeclaredField(name);field.setAccessible(true);field.set(object,value);
     }
     private static void legacySet(LegacyEngine e,Object target,String cls,String name,Class<?> type,Object value)throws Exception {
-        for(var field:e.type(cls).getDeclaredFields())if(field.getName().equals(name)&&field.getType()==type){field.setAccessible(true);field.set(target,value);return;}
-        throw new NoSuchFieldException(cls+"."+name);
+        e.set(target,cls,name,type,value);
     }
     private static void location(LegacyEngine e,int map,int zone)throws Exception {
         legacySet(e,null,"cG","a",short.class,(short)map);legacySet(e,null,"cG","b",byte.class,(byte)zone);
     }
     private static Object legacyGet(LegacyEngine e,Object target,String cls,String name,Class<?> type)throws Exception {
-        for(var field:e.type(cls).getDeclaredFields())if(field.getName().equals(name)&&field.getType()==type){field.setAccessible(true);return field.get(target);}
-        throw new NoSuchFieldException(cls+"."+name);
+        return e.field(target,cls,name,type);
     }
     private static void restore(LegacyEngine e)throws Exception {
         var method=LegacyEngine.class.getDeclaredMethod("resumeAutomation");method.setAccessible(true);method.invoke(e);
@@ -53,7 +51,7 @@ public final class AutoReconnectTests {
             first.initialize().get(10,TimeUnit.SECONDS);location(first,52,23);
             first.command("ts").get(10,TimeUnit.SECONDS);
             Object farming=legacyGet(first,null,"A","a",first.type("c"));
-            Object pk=first.type("s").getConstructor().newInstance();
+            Object pk=first.make("s");
             legacySet(first,null,"s","b",first.type("c"),farming);legacySet(first,null,"A","a",first.type("c"),pk);
             location(first,28,2);
             Object run=attach(session,first,1);((GameState)get(run,"game")).name="FixtureHero";
@@ -101,7 +99,7 @@ public final class AutoReconnectTests {
             location(first, 52, 23);
             first.command("ts").get(10, TimeUnit.SECONDS);
             Object farming = legacyGet(first, null, "A", "a", first.type("c"));
-            Object pk = first.type("s").getConstructor().newInstance();
+            Object pk = first.make("s");
             legacySet(first, null, "s", "b", first.type("c"), farming);
             legacySet(first, null, "A", "a", first.type("c"), pk);
             location(first, 28, 2);
@@ -261,7 +259,7 @@ public final class AutoReconnectTests {
             location(e,52,23);e.command("ts").get(10,TimeUnit.SECONDS);
             // Model native PK taking over immediately after auto starts, with missing command metadata.
             Object farming=legacyGet(e,null,"A","a",e.type("c"));
-            Object pk=e.type("s").getConstructor().newInstance();
+            Object pk=e.make("s");
             legacySet(e,null,"s","b",e.type("c"),farming);legacySet(e,null,"A","a",e.type("c"),pk);
             location(e,28,2);e.resumeAutoTask("");e.resumeLocation(-1,-1);
             check(e.autoTaskCommand().equals("ts"),"PK reconnect recovers the underlying farming command");
@@ -274,6 +272,7 @@ public final class AutoReconnectTests {
             lifecycle(root.resolve("lifecycle"));
             multiDisconnectPkScenario(root.resolve("multi-disconnect"));
             fiveMinuteMaintenanceRetryScenario(root.resolve("five-min-retry"));
+            temporaryLockFiveMinuteRetryScenario(root.resolve("temp-lock-retry"));
             tsxResumeAndZoneFallbackScenario(root.resolve("tsx-zone-fallback"));
             burstReceiveWithoutQueueFullScenario(root.resolve("burst-receive"));
             cgPreloadAndCrossLoaderSafetyScenario(root.resolve("cg-preload"));
@@ -414,6 +413,94 @@ public final class AutoReconnectTests {
         } finally {
             singlePermit.release();
             sched.shutdownNow();
+        }
+    }
+
+    private static void temporaryLockFiveMinuteRetryScenario(Path root) throws Exception {
+        String modLagLock = "Tài khoản của bạn đang bị khoá do sử dụng phiên bản mod gây lag máy chủ. Bạn chỉ có thể đăng nhập lại sau 229s";
+        check(AccountSession.isTemporaryLockError(modLagLock), "Mod/lag cooldown message is recognized as temporary lock");
+        check(!AccountSession.isFatalAuthError(modLagLock), "Temporary mod/lag lock is NOT treated as fatal despite mentioning 'phiên bản' and 'bị khoá'");
+        check(AccountSession.isTemporaryLockError("Tài khoản đang bị khóa, vui lòng thử lại sau 10 phút"), "10-minute lock message is recognized as temporary lock");
+        check(!AccountSession.isFatalAuthError("Tài khoản tạm khoá 5 phút"), "Explicit temporary lock is non-fatal");
+
+        check(!AccountSession.isTemporaryLockError("Tài khoản của bạn đã bị khóa vĩnh viễn"), "Permanent ban is not temporary");
+        check(AccountSession.isFatalAuthError("Tài khoản của bạn đã bị khóa vĩnh viễn"), "Permanent ban remains fatal");
+        check(AccountSession.isFatalAuthError("Tài khoản của bạn đã bị khóa"), "Unqualified lock without cooldown remains fatal");
+        check(AccountSession.isFatalAuthError("Vui lòng tải phiên bản mới"), "Actual version mismatch remains fatal");
+        check(AccountSession.isFatalAuthError("Sai thông tin đăng nhập"), "Wrong password remains fatal");
+
+        try (SessionManager manager = new SessionManager(root)) {
+            Profile profile = new Profile(UUID.randomUUID(), "LockAcc", "lockuser", "localhost", 14444, "HeroLock", true, 4, 0);
+            AccountSession session = manager.add(profile);
+
+            var failMethod = AccountSession.class.getDeclaredMethod("fail",
+                Arrays.stream(AccountSession.class.getDeclaredClasses()).filter(c -> c.getSimpleName().equals("Run")).findFirst().orElseThrow(),
+                String.class, boolean.class);
+            failMethod.setAccessible(true);
+
+            // Even on attempt #1 (everOnline=false), receiving a temporary lock message must schedule a 5-minute check (not 7s fast retry, not ATTENTION).
+            LegacyEngine first = new LegacyEngine(root.resolve("lock1"), p -> {}, s -> {});
+            first.initialize().get(10, TimeUnit.SECONDS);
+            location(first, 67, 20);
+            first.command("ts").get(10, TimeUnit.SECONDS);
+            Object run = attach(session, first, 1);
+            set(session, "state", AccountSession.State.AUTHENTICATING);
+            failMethod.invoke(session, run, modLagLock, !AccountSession.isFatalAuthError(modLagLock));
+            ScheduledFuture<?> r1 = (ScheduledFuture<?>) get(session, "retry");
+            long delay1 = r1 != null ? r1.getDelay(TimeUnit.SECONDS) : -1;
+            if (r1 != null) r1.cancel(false);
+            check(session.state() == AccountSession.State.RETRY_WAIT, "Temporary lock on attempt #1 enters RETRY_WAIT instead of ATTENTION");
+            check(delay1 >= 295 && delay1 <= 300, "Temporary lock immediately schedules ~300s (5 minutes) wait, got " + delay1);
+            check("ts".equals(get(session, "resumeTaskCommand")) && (Integer) get(session, "resumeMapId") == 67,
+                "Temporary lock preserves farming resume intent");
+
+            // Simulate repeated 5-minute lock checks (e.g., 10-minute lock across attempts #2 and #3) before finally unlocking.
+            for (int attempt = 2; attempt <= 3; attempt++) {
+                LegacyEngine retryEng = new LegacyEngine(root.resolve("lock" + attempt), p -> {}, s -> {});
+                retryEng.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+                retryEng.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+                retryEng.initialize().get(10, TimeUnit.SECONDS);
+                run = attach(session, retryEng, attempt);
+                set(session, "state", AccountSession.State.AUTHENTICATING);
+                failMethod.invoke(session, run, modLagLock, !AccountSession.isFatalAuthError(modLagLock));
+                ScheduledFuture<?> r = (ScheduledFuture<?>) get(session, "retry");
+                long delay = r != null ? r.getDelay(TimeUnit.SECONDS) : -1;
+                if (r != null) r.cancel(false);
+                check(session.state() == AccountSession.State.RETRY_WAIT, "Temporary lock attempt #" + attempt + " keeps checking in RETRY_WAIT");
+                check(delay >= 295 && delay <= 300, "Temporary lock attempt #" + attempt + " keeps 5-minute interval, got " + delay);
+            }
+
+            // Once unlocked, entering ONLINE resets attempts to 0 and recovers automation.
+            LegacyEngine unlocked = new LegacyEngine(root.resolve("unlocked"), p -> {}, s -> {});
+            unlocked.resumeAutoTask((String) get(session, "resumeTaskCommand"));
+            unlocked.resumeLocation((Integer) get(session, "resumeMapId"), (Integer) get(session, "resumeZone"));
+            unlocked.initialize().get(10, TimeUnit.SECONDS);
+            location(unlocked, 67, 20);
+            run = attach(session, unlocked, 4);
+            GameState g = (GameState) get(run, "game");
+            g.name = "HeroLock";
+            g.characterReady = true;
+            g.mapReady = true;
+            set(unlocked, "ticking", true);
+            var online = AccountSession.class.getDeclaredMethod("onlineIfReady", run.getClass());
+            online.setAccessible(true);
+            online.invoke(session, run);
+            unlocked.awaitIdle();
+            check(session.state() == AccountSession.State.ONLINE && (Integer) get(session, "attempts") == 0,
+                "Unlocking and entering ONLINE succeeds and resets attempts");
+
+            // Fresh session encountering recoverable network EOF during AUTHENTICATING also retries rather than stopping at ATTENTION.
+            session.disconnect();
+            LegacyEngine fresh = new LegacyEngine(root.resolve("fresh"), p -> {}, s -> {});
+            fresh.initialize().get(10, TimeUnit.SECONDS);
+            Object freshRun = attach(session, fresh, 5);
+            set(session, "everOnline", false);
+            set(session, "state", AccountSession.State.AUTHENTICATING);
+            failMethod.invoke(session, freshRun, "Server đóng kết nối", true);
+            ScheduledFuture<?> rf = (ScheduledFuture<?>) get(session, "retry");
+            if (rf != null) rf.cancel(false);
+            check(session.state() == AccountSession.State.RETRY_WAIT, "Fresh login socket drop during AUTHENTICATING retries in RETRY_WAIT");
+            session.disconnect();
         }
     }
 }

@@ -1,25 +1,5 @@
 # Kết quả xác minh
 
-## Live 2 account · `ts` → `nvhn` → Auto50 · 30 phút — 08/12/2026
-
-- Chạy hai account thật trong cùng một tiến trình trên macOS/Java 17, server `nj3.teamobi.com:14444`, `SerialGC`, `-Xms16m -Xmx256m -Xss512k`. Tự chọn nhân vật đầu tiên: A Lv45/Quạt, B Lv24/Phi Tiêu.
-- `ts` chạy 08:37:45–08:47:47 UTC; `nvhn` chạy 08:47:47–08:57:57; Auto50 chạy 08:57:57–09:07:57. Cả hai account nhận và trả được NVHN; Auto50 được cấu hình đúng phái, bật nhặt/đập đồ, cộng điểm, thức ăn và tùy chọn reconnect. Cuối giai đoạn cả hai đều có Auto50 hoạt động; `nvhn stop`, `auto50 off`, logout hoàn tất.
-- Lấy **186 mẫu RSS** bằng `ps` mỗi 10 giây và peak bằng `/usr/bin/time -l`. Peak: **101.351.424 byte = 96,6 MiB**. Trung bình 181 mẫu trong 30 phút auto: **90,1 MiB**, min/max **79,8/96,5 MiB**. Chi tiết từng giai đoạn và bảng số liệu nằm trong [README gốc](../../README.md#kết-quả-live-2-account--30-phút-auto--08122026); [186 mẫu RSS/VSZ thô](live-rss-2026-12-08.csv).
-- Sau logout + full GC: heap used 15,9 → 7,0 MiB; metaspace used 14,0 → 10,2 MiB; loaded classes 3.494 → 3.122; cumulative unloaded classes 128 → 500; threads 12. Không suy diễn RSS cuối từ peak của `time`.
-- Phát hiện từ live test và đã sửa: `auto50 on` bị mở nhầm menu, `as50` không được nhận diện, `\nvhn stop`/`\cave stop` dùng nhầm stop dành cho reconnect nên tác vụ có thể tự tiếp tục. `HeadlessCli.handleInput` có regression test cho cả bốn đường lệnh này; preflight live xác nhận `auto50 on/off` và `nvhn stop` trước bài đo 30 phút.
-- Kiểm tra file test phát hiện `ProfileStore` ghi password game dù tài liệu nói không lưu. Đã xóa key khỏi toàn bộ hồ sơ test, sửa store không ghi password và tự loại key khỏi hồ sơ cũ khi nạp mà không đọc secret cũ vào RAM. Test xác nhận password không được lưu, hồ sơ cũ được scrub, login cùng tiến trình vẫn dùng password trong RAM.
-- Kết quả này không chứng minh hết leak dài hạn, không phải số đo VPS và không được nhân tuyến tính lên 100 account. Mục tiêu 100 account dưới 500/200 MB vẫn chưa nghiệm thu.
-
-## Tối ưu vòng đời và chẩn đoán RSS online — 07/12/2026
-
-- Sửa `CaveRuntime.ACTIVE_RUNTIMES` giữ strong reference tới engine/classloader sau logout hoặc reconnect; đóng một runtime chỉ xóa đúng runtime đó và chặn race đăng ký lại khi đang đóng. Test weak-loader hiện đăng ký Cave trước khi đóng, test hai engine xác nhận account còn sống không bị xóa khỏi coordination.
-- `GearRuntime` dùng weak keys cho item inspect/skip để item đã bán, bỏ hoặc rời world không bị auto giữ lại; cooldown theo key được dọn khi hết hạn ở mỗi tick, cache/history được xóa khi đóng. Test xác nhận item cũ được GC và key hết hạn bị xóa mà không cần lookup lại.
-- Item/map/skill/experience template của `GameState` được parse thành dữ liệu bất biến dùng chung theo host/port/server/bộ version; tối đa 8 bundle trong cache truy cập gần đây, session hiện dùng vẫn giữ bundle của mình. Túi đồ, nhân vật và world vẫn tách riêng. Test nhiều account cùng version chỉ tạo một bundle, version mới tạo bundle riêng.
-- Giảm allocation mỗi frame: packet giữ quyền sở hữu buffer, accessor công khai vẫn trả defensive copy, đường decode nội bộ dùng buffer read-only; tái sử dụng list notice và bỏ snapshot túi đồ định kỳ không cần thiết. Giới hạn log mỗi account còn 100 dòng đầu + 300 dòng cuối, ghi chú phiên tối đa 200 dòng; thông báo urgent được gom vào nhịp ghi 10 giây thay vì render/ghi lại toàn bộ file sau mỗi tin.
-- Worker menu được phép timeout sau 30 giây idle khi world/receiver đã chạy. Launcher headless mặc định `-Xmx256m`, giữ `PBE_XMX` để đổi; đây chỉ là trần heap, không phải trần RSS.
-- Thêm `\memory`, `\memory gc` và mẫu `[MEMORY]` mỗi 60 giây trong `session-log.txt`: RSS/VmHWM trên Linux, heap used/committed, metaspace, class unload và thread. Đây là số đo tiến trình đang chạy, thay cho việc suy diễn RAM online từ benchmark khởi tạo offline.
-- `sh build.sh test` đạt toàn bộ test Java 17 sau thay đổi. Các test vẫn là mô phỏng/unit test; **chưa live test 100 account, chưa xác nhận dưới 500 MB hoặc dưới 200 MB**. Cần đo online cùng auto trong 30–60 phút và qua reconnect/logout.
-
 ## Mồi và tìm seed thử nghiệm — 14/10/2026
 
 - Thêm `c2` riêng từng account: giữ một đồ rác +0, đá mồi cấp 1–4 (ID 0–3) tách khỏi phần giữ cho món chính, nhận kết quả nâng rồi tách về +0.

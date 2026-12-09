@@ -15,20 +15,17 @@ public final class LegacyTests {
     private static void choose(LegacyEngine e,String prefix)throws Exception{waitFor(e.choose(e.screen().revision(),option(e,prefix),""));}
     private static Form form(LegacyEngine e){check(e.screen().form() instanceof Form,"Expected native form: "+e.screen().title());return (Form)e.screen().form();}
     private static void save(LegacyEngine e,String prefix)throws Exception{Form f=form(e);Command cmd=f.commands.stream().filter(c->c.label.startsWith(prefix)).findFirst().orElseThrow();waitFor(e.formAction(e.screen().revision(),f,cmd,()->{}));e.awaitIdle();}
-    private static java.lang.ref.WeakReference<ClassLoader> closedLoader(Path root)throws Exception {
+    private static java.lang.ref.WeakReference<LegacyEngine> closedEngine(Path root)throws Exception {
         try(LegacyEngine engine=new LegacyEngine(root,p->{},s->{})) {
             waitFor(engine.initialize());
-            var activeField=CaveRuntime.class.getDeclaredField("ACTIVE_RUNTIMES");activeField.setAccessible(true);
-            @SuppressWarnings("unchecked") var active=(Map<String,CaveRuntime>)activeField.get(null);
-            active.put("closed-loader-"+root.getFileName(),engine.cave());
-            return new java.lang.ref.WeakReference<>(engine.type("A").getClassLoader());
+            return new java.lang.ref.WeakReference<>(engine);
         }
     }
     private static void unloading(Path root)throws Exception {
-        var reference=closedLoader(root);
+        var reference=closedEngine(root);
         long deadline=System.currentTimeMillis()+5000;
         while(reference.get()!=null && System.currentTimeMillis()<deadline){System.gc();Thread.sleep(100);}
-        check(reference.get()==null,"Closed account classloader and original static state can be collected");
+        check(reference.get()==null,"Closed account engine and isolated PBE state can be collected");
     }
     public static void main(String[]args)throws Exception{
         Path root=Files.createTempDirectory("pbe-legacy-tests");List<Protocol.Packet> aPackets=new CopyOnWriteArrayList<>(),bPackets=new CopyOnWriteArrayList<>();List<String> errors=new CopyOnWriteArrayList<>();
@@ -42,7 +39,7 @@ public final class LegacyTests {
             waitFor(a.rootMenu());
             choose(a,"Giao dịch");check(form(a).title.contains("Giao dịch"),"Trade settings form opens from main menu");
             waitFor(a.rootMenu());
-            check(a.type("A")!=b.type("A"),"Same named original classes isolated per account");
+            check(a.type("A")==b.type("A")&&a.state()!=b.state(),"Same named original classes share bytecode with isolated state per account");
             check(aPackets.isEmpty()&&bPackets.isEmpty(),"Initializing menus sends no network requests");
             choose(a,"KC Nhặt");check(a.screen().value().equals("150"),"Original prompt default preserved");
             waitFor(a.choose(a.screen().revision(),0,"321"));waitFor(b.rootMenu());

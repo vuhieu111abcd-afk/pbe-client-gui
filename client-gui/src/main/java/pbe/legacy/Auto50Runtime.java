@@ -129,9 +129,12 @@ final class Auto50Runtime {
         Pending request=pending;if(request!=null&&request.matches(packet))request.done=true;
     }
     boolean waitResponse(long millis)throws Exception {
-        Pending request=pending;long until=System.nanoTime()+millis*1_000_000L;
-        while((request==null||!request.done)&&System.nanoTime()<until){checkActive();Bridge.sleep(50);}
-        return request!=null&&request.done;
+        LegacyEngine prev=Bridge.bind(engine);
+        try{
+            Pending request=pending;long until=System.nanoTime()+millis*1_000_000L;
+            while((request==null||!request.done)&&System.nanoTime()<until){checkActive();Bridge.sleep(50);}
+            return request!=null&&request.done;
+        }finally{Bridge.unbind(prev);}
     }
     void requestReconnect(){engine.reconnectAuto50();}
 }

@@ -6,7 +6,7 @@ import java.util.*;
 /** Owned by one connection; accessed under its AccountSession monitor. */
 final class GameState {
     record CharacterInfo(String name, String school, int level) { @Override public String toString() { return name + " · Lv " + level + " · " + school; } }
-    record ItemTemplate(int id, int type, String name, int level, int icon) {
+    record ItemTemplate(int id, int type, String name, String description, int level, int icon) {
         boolean upgraded(boolean initial) { return type <= 15 || type == 34 || (initial && type >= 29 && type <= 33); }
     }
     record Item(int slot, int id, String name, int quantity, boolean locked, boolean expires, int upgrade, int type) {}
@@ -18,30 +18,10 @@ final class GameState {
                 boolean characterReady, boolean mapReady, boolean inventoryReady, long inventoryRevision,
                 List<CharacterInfo> characters, List<Item> bag, List<Skill> skills, List<Entity> entities,
                 List<Zone> zones, List<String> menu, long menuRevision, String notice, int templates) {}
-    record TemplateKey(String host, int port, int serverId, int dataVersion, int mapVersion,
-                       int skillVersion, int itemVersion) {
-        TemplateKey {
-            host = host.toLowerCase(Locale.ROOT);
-        }
-    }
-    private static final int MAX_SHARED_TEMPLATE_BUNDLES = 8;
-    private static final long[] NO_EXPERIENCE_REQUIREMENTS = new long[0];
-    private static final Map<TemplateKey, SharedTemplates> SHARED_TEMPLATES =
-        new LinkedHashMap<>(16, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<TemplateKey, SharedTemplates> eldest) {
-                return size() > MAX_SHARED_TEMPLATE_BUNDLES;
-            }
-        };
-    private static final class SharedTemplates {
-        volatile long[] experienceRequirements;
-        volatile Map<Integer, ItemTemplate> items;
-        volatile Map<Integer, Skill> skills;
-        volatile Map<Integer, String> npcs, mobs;
-    }
-    private SharedTemplates sharedTemplates;
-    private volatile Map<Integer, ItemTemplate> items = Map.of();
-    private volatile Map<Integer, Skill> skillTemplates = Map.of();
-    private volatile Map<Integer, String> npcs = Map.of(), mobs = Map.of();
+    record MapTemplates(Map<Integer, String> npcs, Map<Integer, String> mobs) {}
+    Map<Integer, ItemTemplate> items = Map.of();
+    Map<Integer, Skill> skillTemplates = Map.of();
+    Map<Integer, String> npcs = Map.of(), mobs = Map.of();
     List<CharacterInfo> characters = List.of();
     final TreeMap<Integer, Item> bag = new TreeMap<>();
     List<Skill> skills = List.of();
@@ -51,24 +31,8 @@ final class GameState {
     String name = "", clan = "", map = "", notice = "";
     int hp, maxHp, mp, maxMp, coin, yen, gold, zone, x, y, bagCapacity, charId;
     long exp, inventoryRevision, menuRevision;
-    private long[] experienceRequirements = NO_EXPERIENCE_REQUIREMENTS;
+    private long[] experienceRequirements = new long[0];
     boolean characterReady, mapReady, inventoryReady;
-
-    void useSharedTemplates(TemplateKey key) {
-        SharedTemplates selected;
-        synchronized (SHARED_TEMPLATES) {
-            selected = SHARED_TEMPLATES.computeIfAbsent(key, ignored -> new SharedTemplates());
-        }
-        sharedTemplates = selected;
-        experienceRequirements = selected.experienceRequirements == null ? NO_EXPERIENCE_REQUIREMENTS : selected.experienceRequirements;
-        items = selected.items == null ? Map.of() : selected.items;
-        skillTemplates = selected.skills == null ? Map.of() : selected.skills;
-        npcs = selected.npcs == null ? Map.of() : selected.npcs;
-        mobs = selected.mobs == null ? Map.of() : selected.mobs;
-    }
-    static int sharedTemplateBundleCount() {
-        synchronized (SHARED_TEMPLATES) { return SHARED_TEMPLATES.size(); }
-    }
 
     View view() {
         return new View(name, clan, hp, maxHp, mp, maxMp, exp, coin, yen, gold, map, zone, x, y,
@@ -78,12 +42,7 @@ final class GameState {
     static void end(DataInputStream in) throws IOException {
         if (in.available() != 0) throw new IOException("Schema còn " + in.available() + " byte chưa hiểu");
     }
-    void readExperienceRequirements(DataInputStream in) throws IOException {
-        SharedTemplates shared = sharedTemplates;
-        if (shared != null && shared.experienceRequirements != null) {
-            experienceRequirements = shared.experienceRequirements;
-            return;
-        }
+    static long[] parseExperienceRequirements(DataInputStream in) throws IOException {
         in.readUnsignedByte(); // Data version.
         for (int i = 0; i < 5; i++) {
             int size = in.readInt();
@@ -97,15 +56,14 @@ final class GameState {
             requirements[i] = in.readLong();
             if (requirements[i] < 0) throw new IOException("Invalid experience requirement");
         }
-        if (shared == null) {
-            experienceRequirements = requirements;
-        } else {
-            synchronized (shared) {
-                if (shared.experienceRequirements == null) shared.experienceRequirements = requirements;
-                experienceRequirements = shared.experienceRequirements;
-            }
-        }
+        return requirements;
         // Remaining upgrade tables are consumed by the legacy engine.
+    }
+    void readExperienceRequirements(DataInputStream in) throws IOException {
+        applyExperienceRequirements(parseExperienceRequirements(in));
+    }
+    void applyExperienceRequirements(long[] requirements) {
+        experienceRequirements = requirements == null ? new long[0] : requirements;
     }
 
     double experiencePercent(long total) {
@@ -118,12 +76,7 @@ final class GameState {
         return Double.NaN;
     }
 
-    void readItems(DataInputStream in) throws IOException {
-        SharedTemplates shared = sharedTemplates;
-        if (shared != null && shared.items != null) {
-            items = shared.items;
-            return;
-        }
+    static Map<Integer, ItemTemplate> parseItems(DataInputStream in) throws IOException {
         in.readUnsignedByte();
         int options = in.readUnsignedByte();
         for (int i = 0; i < options; i++) { in.readUTF(); in.readByte(); }
@@ -131,29 +84,21 @@ final class GameState {
         Map<Integer, ItemTemplate> result = new HashMap<>();
         for (int id = 0; id < count; id++) {
             int type = in.readUnsignedByte(); in.readByte();
-            String name = in.readUTF(); in.readUTF(); // Description is not used by the headless UI.
+            String name = in.readUTF(), description = in.readUTF();
             int level = in.readUnsignedByte(), icon = in.readUnsignedShort();
             in.readShort(); in.readBoolean();
-            result.put(id, new ItemTemplate(id, type, name, level, icon));
+            result.put(id, new ItemTemplate(id, type, name, description, level, icon));
         }
         end(in);
-        Map<Integer, ItemTemplate> parsed = Map.copyOf(result);
-        if (shared == null) {
-            items = parsed;
-        } else {
-            synchronized (shared) {
-                if (shared.items == null) shared.items = parsed;
-                items = shared.items;
-            }
-        }
+        return Map.copyOf(result);
     }
-    void readMaps(DataInputStream in) throws IOException {
-        SharedTemplates shared = sharedTemplates;
-        if (shared != null && shared.npcs != null && shared.mobs != null) {
-            npcs = shared.npcs;
-            mobs = shared.mobs;
-            return;
-        }
+    void readItems(DataInputStream in) throws IOException {
+        applyItems(parseItems(in));
+    }
+    void applyItems(Map<Integer, ItemTemplate> parsed) {
+        items = parsed == null ? Map.of() : parsed;
+    }
+    static MapTemplates parseMaps(DataInputStream in) throws IOException {
         in.readUnsignedByte();
         int count = in.readUnsignedByte();
         for (int i = 0; i < count; i++) in.readUTF();
@@ -172,25 +117,21 @@ final class GameState {
             in.readByte(); mobNames.put(i, in.readUTF()); in.readInt(); in.readByte(); in.readByte();
         }
         end(in);
-        Map<Integer, String> parsedNpcs = Map.copyOf(names), parsedMobs = Map.copyOf(mobNames);
-        if (shared == null) {
-            npcs = parsedNpcs;
-            mobs = parsedMobs;
+        return new MapTemplates(Map.copyOf(names), Map.copyOf(mobNames));
+    }
+    void readMaps(DataInputStream in) throws IOException {
+        applyMaps(parseMaps(in));
+    }
+    void applyMaps(MapTemplates parsed) {
+        if (parsed == null) {
+            npcs = Map.of();
+            mobs = Map.of();
         } else {
-            synchronized (shared) {
-                if (shared.npcs == null) shared.npcs = parsedNpcs;
-                if (shared.mobs == null) shared.mobs = parsedMobs;
-                npcs = shared.npcs;
-                mobs = shared.mobs;
-            }
+            npcs = parsed.npcs();
+            mobs = parsed.mobs();
         }
     }
-    void readSkills(DataInputStream in) throws IOException {
-        SharedTemplates shared = sharedTemplates;
-        if (shared != null && shared.skills != null) {
-            skillTemplates = shared.skills;
-            return;
-        }
+    static Map<Integer, Skill> parseSkills(DataInputStream in) throws IOException {
         in.readUnsignedByte();
         int options = in.readUnsignedByte();
         for (int i = 0; i < options; i++) in.readUTF();
@@ -213,15 +154,13 @@ final class GameState {
             }
         }
         end(in);
-        Map<Integer, Skill> parsed = Map.copyOf(result);
-        if (shared == null) {
-            skillTemplates = parsed;
-        } else {
-            synchronized (shared) {
-                if (shared.skills == null) shared.skills = parsed;
-                skillTemplates = shared.skills;
-            }
-        }
+        return Map.copyOf(result);
+    }
+    void readSkills(DataInputStream in) throws IOException {
+        applySkills(parseSkills(in));
+    }
+    void applySkills(Map<Integer, Skill> parsed) {
+        skillTemplates = parsed == null ? Map.of() : parsed;
     }
     void readCharacters(DataInputStream in) throws IOException {
         int count = in.readUnsignedByte();

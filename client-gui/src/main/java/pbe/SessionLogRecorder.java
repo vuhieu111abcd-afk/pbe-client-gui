@@ -17,10 +17,9 @@ public final class SessionLogRecorder implements AutoCloseable {
     private static final ZoneId VN_ZONE = ZoneId.of("Asia/Bangkok");
     private static final DateTimeFormatter DT_FMT = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
     private static final DateTimeFormatter TIME_FMT = DateTimeFormatter.ofPattern("HH:mm:ss");
-    private static final int MAX_HEAD_LINES = 100;
-    private static final int MAX_TAIL_LINES = 300;
-    private static final int MAX_SESSION_NOTES = 200;
-    private static final int MAX_DIAG_LINES = 300;
+    private static final int MAX_HEAD_LINES = 60;
+    private static final int MAX_TAIL_LINES = 180;
+    private static final int MAX_DIAG_LINES = 150;
     private static final long FLUSH_INTERVAL_MS = 10_000L;
 
     private static final class LogLine {
@@ -191,7 +190,6 @@ public final class SessionLogRecorder implements AutoCloseable {
         String now = TIME_FMT.format(ZonedDateTime.now(VN_ZONE));
         synchronized (lock) {
             if (closed) return;
-            if (sessionNotes.size() >= MAX_SESSION_NOTES) sessionNotes.remove(0);
             sessionNotes.add("[" + now + "] " + clean);
             if (targets != null) {
                 for (AccountSession s : targets) {
@@ -263,9 +261,9 @@ public final class SessionLogRecorder implements AutoCloseable {
             synchronized (lock) {
                 while (!closed) {
                     long now = System.currentTimeMillis();
-                    // urgent notices wake the flusher but are coalesced into the same bounded interval;
-                    // explicit flushNow(), notes and close still write immediately.
-                    if (dirty && now - lastFlushAt >= FLUSH_INTERVAL_MS) break;
+                    if (flushRequested || (dirty && now - lastFlushAt >= FLUSH_INTERVAL_MS)) {
+                        break;
+                    }
                     long waitMs = dirty ? Math.max(50L, FLUSH_INTERVAL_MS - (now - lastFlushAt)) : 5000L;
                     try {
                         lock.wait(waitMs);

@@ -4,9 +4,11 @@ import java.io.*;
 import pbe.legacy.LegacyEngine;
 import pbe.legacy.TradeRuntime;
 import java.net.*;
+import java.nio.channels.SocketChannel;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.*;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.Consumer;
 
 public final class AccountSession implements AutoCloseable {
@@ -21,18 +23,32 @@ public final class AccountSession implements AutoCloseable {
     public record Snapshot(Profile profile, long generation, State state, String status,
                            GameState.View game, long received, long sent, long lastReceived) {}
     @FunctionalInterface private interface Action { Protocol.Packet create(GameState game) throws IOException; }
+    private static final int MAX_OUTGOING_QUEUE = 1024;
+    private static final ThreadPoolExecutor CONNECT_POOL = createConnectPool();
+    private static ThreadPoolExecutor createConnectPool() {
+        var counter = new AtomicInteger();
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(6, 6, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            Thread t = new Thread(r, "pbe-connect-" + counter.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
     private static final class Run {
         final long generation;
         final Profile profile;
         final char[] password;
-        final BlockingQueue<Action> outgoing = new ArrayBlockingQueue<>(1024);
+        final ArrayDeque<Action> outgoing = new ArrayDeque<>(4);
         final GameState game = new GameState();
         final Set<Integer> pending = new HashSet<>();
         final Map<Integer,Integer> versions = new HashMap<>();
-        final List<PendingNotice> pendingNotices = new ArrayList<>(1);
-        volatile Socket socket;
+        volatile SocketChannel channel;
+        volatile NioSocketMux.Handle mux;
+        volatile ScheduledFuture<?> watch;
+        volatile ScheduledFuture<?> delayedStart;
+        volatile Future<?> connectFuture;
         volatile LegacyEngine legacy;
-        volatile Thread reader, writer;
         volatile boolean stopped;
         volatile long writingSince;
         Protocol.Cipher cipher;
@@ -136,19 +152,25 @@ public final class AccountSession implements AutoCloseable {
         run = next; sent = received = lastReceived = 0;
         setState(State.QUEUED, "Chờ lượt kết nối");
         next.phaseSince = System.currentTimeMillis() + Math.max(0L, delayMillis);
-        next.reader = daemon("pbe-read-" + profile.id(), () -> {
-            try { if (delayMillis > 0) Thread.sleep(delayMillis); network(next); }
-            catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+        next.watch = scheduler.scheduleAtFixedRate(() -> watchdog(next), watchdogIntervalMs, watchdogIntervalMs, TimeUnit.MILLISECONDS);
+        if (delayMillis > 0) {
+            next.delayedStart = scheduler.schedule(() -> submitConnect(next), delayMillis, TimeUnit.MILLISECONDS);
+        } else {
+            submitConnect(next);
+        }
+    }
+    private void submitConnect(Run next) {
+        synchronized (this) {
+            if (!current(next)) return;
+        }
+        next.connectFuture = CONNECT_POOL.submit(() -> {
+            try { network(next); }
             catch (Throwable error) {
                 synchronized (this) {
                     if (current(next)) fail(next, "Lỗi luồng kết nối (" + error.getClass().getSimpleName() + ")", true);
                 }
             }
         });
-        next.reader.start();
-    }
-    private static Thread daemon(String name, Runnable work) {
-        Thread thread = new Thread(work, name); thread.setDaemon(true); return thread;
     }
     private boolean current(Run value) { return run == value && !value.stopped && !closed; }
     private void setState(State value, String detail) {
@@ -157,13 +179,12 @@ public final class AccountSession implements AutoCloseable {
         log.event(generation, value.label + " · " + detail);
     }
     private void network(Run c) {
-        ScheduledFuture<?> watch = null;
+        boolean handedOff = false;
         try {
             synchronized (this) {
                 if (!current(c)) return;
                 c.phaseSince = System.currentTimeMillis();
             }
-            watch = scheduler.scheduleAtFixedRate(() -> watchdog(c), watchdogIntervalMs, watchdogIntervalMs, TimeUnit.MILLISECONDS);
             if (!loginGate.tryAcquire(loginGateTimeoutMs, TimeUnit.MILLISECONDS)) {
                 throw new IOException("Hàng chờ kết nối đang bận, thử lại sau");
             }
@@ -187,63 +208,86 @@ public final class AccountSession implements AutoCloseable {
                 try { engine.initialize(c.profile.host(),c.profile.port(),c.profile.serverId()).get(engineInitTimeoutMs,TimeUnit.MILLISECONDS); }
                 catch(ExecutionException|TimeoutException e){throw new IOException("Không khởi tạo được logic client",e);}
             }
+            SocketChannel channel;
             synchronized (this) {
                 if (!current(c)) return;
                 setState(State.CONNECTING, c.profile.host() + ":" + c.profile.port()
                     + (c.profile.proxy() == null ? "" : " qua " + c.profile.proxy()));
-                c.socket = new Socket(java.net.Proxy.NO_PROXY);
+                channel = SocketChannel.open();
+                c.channel = channel;
             }
-            if (c.profile.proxy() == null) c.socket.connect(new InetSocketAddress(c.profile.host(), c.profile.port()), 10_000);
-            else c.profile.proxy().connect(c.socket, c.profile.host(), c.profile.port(), 10_000);
-            c.socket.setTcpNoDelay(true); c.socket.setKeepAlive(true);
-            DataInputStream input = new DataInputStream(new BufferedInputStream(c.socket.getInputStream()));
-            DataOutputStream output = new DataOutputStream(new BufferedOutputStream(c.socket.getOutputStream()));
-            synchronized (this) { if (!current(c)) return; setState(State.HANDSHAKING, "Đang nhận khóa của phiên"); }
-            Protocol.Packet hello = Protocol.packet(-27, out -> {});
-            Protocol.write(output, null, hello); log.packet(c.generation, "→", hello);
-            Protocol.Packet key = Protocol.read(input, null); log.packet(c.generation, "←", key);
-            c.cipher = Protocol.Cipher.handshake(key);
+            if (c.profile.proxy() == null) channel.socket().connect(new InetSocketAddress(c.profile.host(), c.profile.port()), 10_000);
+            else c.profile.proxy().connect(channel, c.profile.host(), c.profile.port(), 10_000);
+            if (Thread.currentThread().isInterrupted()) {
+                try { channel.close(); } catch (IOException ignored) {}
+                return;
+            }
+            channel.socket().setTcpNoDelay(true);
+            channel.socket().setKeepAlive(true);
+            channel.configureBlocking(false);
             synchronized (this) {
-                if (!current(c)) return;
-                setState(State.AUTHENTICATING, "Gửi thông tin client 2.5.1");
+                if (!current(c)) {
+                    try { channel.close(); } catch (IOException ignored) {}
+                    return;
+                }
+                setState(State.HANDSHAKING, "Đang nhận khóa của phiên");
+                c.mux = NioSocketMux.SHARED.register(channel, muxHandler(c));
+                enqueue(c, game -> Protocol.packet(-27, out -> {}));
+                handedOff = true;
             }
-            c.writer = daemon("pbe-write-" + c.profile.id(), () -> writeLoop(c, output));
-            c.writer.start();
-            enqueue(c, game -> Protocol.sub(-29, -125, out -> {
-                out.writeByte(1); out.writeByte(1); out.writeBoolean(false);
-                out.writeInt(240); out.writeInt(320); out.writeBoolean(true); out.writeBoolean(false);
-                out.writeUTF("Nokia"); out.writeByte(0); out.writeInt(0);
-                out.writeByte(0); out.writeInt(0); out.writeUTF("0");
-            }));
-            enqueue(c, game -> {
-                Protocol.Packet packet = Protocol.sub(-29, -127, out -> {
-                    out.writeUTF(c.profile.username()); out.writeUTF(new String(c.password));
-                    out.writeUTF("2.5.1"); out.writeUTF(""); out.writeUTF("");
-                    out.writeUTF(c.profile.id().toString()); out.writeByte(c.profile.serverId());
-                });
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        } catch (IOException | RuntimeException e) {
+            synchronized (this) {
+                if (current(c)) fail(c, networkError(e), true);
+            }
+        } catch (Throwable error) {
+            synchronized (this) {
+                if (current(c)) fail(c, "Lỗi kết nối (" + error.getClass().getSimpleName() + ")", true);
+            }
+        } finally {
+            if (!handedOff) {
                 Arrays.fill(c.password, '\0');
-                return packet;
-            });
-            while (!c.stopped) {
-                List<PendingNotice> pendingNotices = c.pendingNotices;
-                pendingNotices.clear();
-                Protocol.Packet packet = Protocol.read(input, c.cipher);
-                LegacyEngine legacyRef;
                 synchronized (this) {
+                    if (c.watch != null) c.watch.cancel(false);
+                    releasePermit(c);
+                }
+                closeSocket(c);
+            }
+        }
+    }
+    private NioSocketMux.Handler muxHandler(Run c) {
+        return new NioSocketMux.Handler() {
+            @Override
+            public void onPacket(Protocol.Packet packet) throws IOException {
+                List<PendingNotice> pendingNotices;
+                LegacyEngine legacyRef;
+                synchronized (AccountSession.this) {
                     if (!current(c)) return;
                     received++; lastReceived = System.currentTimeMillis();
                     log.packet(c.generation, "←", packet);
-                    legacyRef = c.legacy;
-                    try { if(c.legacy!=null)c.legacy.receive(packet); receive(c, packet, pendingNotices); }
-                    catch (LinkageError | pbe.legacy.Bridge.EngineClosed e) {
-                        fail(c, "Lỗi logic xử lý gói tin (" + e.getClass().getSimpleName() + ")", true);
+                    if (c.cipher == null) {
+                        if (packet.command() != -27) throw new IOException("Expected handshake -27");
+                        c.cipher = Protocol.Cipher.handshake(packet);
+                        if (c.mux != null) c.mux.setCipher(c.cipher);
+                        setState(State.AUTHENTICATING, "Gửi thông tin client 2.5.1");
+                        sendAuthPackets(c);
+                        return;
                     }
-                    catch (IOException | RuntimeException e) {
+                    legacyRef = c.legacy;
+                    pendingNotices = new ArrayList<>(1);
+                    try {
+                        if (c.legacy != null) c.legacy.receive(packet);
+                        receive(c, packet, pendingNotices);
+                    } catch (LinkageError | pbe.legacy.Bridge.EngineClosed e) {
+                        fail(c, "Lỗi logic xử lý gói tin (" + e.getClass().getSimpleName() + ")", true);
+                        return;
+                    } catch (IOException | RuntimeException e) {
                         String reason = "Không tương thích payload " + packet.command() + "/" + packet.sub()
                             + " (" + e.getClass().getSimpleName() + ")";
                         boolean essential = state == State.AUTHENTICATING || state == State.SYNCING
                             || packet.command() == -18 || (packet.command() == -30 && packet.sub() == -127);
-                        if (essential) fail(c, reason, false);
+                        if (essential) { fail(c, reason, false); return; }
                         else {
                             if (packet.command() >= 7 && packet.command() <= 22) c.game.inventoryReady = false;
                             log.event(c.generation, reason + " · bỏ qua frame này, không suy đoán dữ liệu");
@@ -257,25 +301,57 @@ public final class AccountSession implements AutoCloseable {
                     }
                 }
             }
-        } catch (InterruptedException e) {
-            Thread.currentThread().interrupt();
-        } catch (IOException | RuntimeException e) {
-            synchronized (this) {
-                if (current(c)) fail(c, networkError(e), true);
+            @Override
+            public byte[] pollOutgoingFrame() throws IOException {
+                while (true) {
+                    Action action;
+                    synchronized (c.outgoing) {
+                        if (c.stopped || c.outgoing.isEmpty()) return null;
+                        action = c.outgoing.removeFirst();
+                    }
+                    synchronized (AccountSession.this) {
+                        if (!current(c)) return null;
+                        Protocol.Packet packet;
+                        try { packet = action.create(c.game); }
+                        catch (IllegalArgumentException | IllegalStateException e) {
+                            log.event(c.generation, e.getMessage()); continue;
+                        }
+                        byte[] encoded = Protocol.encode(c.cipher, packet);
+                        sent++; log.packet(c.generation, "→", packet);
+                        return encoded;
+                    }
+                }
             }
-        } catch (Throwable error) {
-            synchronized (this) {
-                if (current(c)) fail(c, "Lỗi kết nối (" + error.getClass().getSimpleName() + ")", true);
+            @Override
+            public void onWriteStallChanged(long writingSince) {
+                c.writingSince = writingSince;
             }
-        } finally {
-            if (watch != null) watch.cancel(false);
-            Arrays.fill(c.password, '\0');
-            synchronized (this) { releasePermit(c); }
-            closeSocket(c);
-            if (c.writer != null) c.writer.interrupt();
-        }
+            @Override
+            public void onError(Throwable error) {
+                synchronized (AccountSession.this) {
+                    if (current(c)) fail(c, networkError(error), true);
+                }
+            }
+        };
     }
-    private static String networkError(Exception e) {
+    private void sendAuthPackets(Run c) throws IOException {
+        enqueue(c, game -> Protocol.sub(-29, -125, out -> {
+            out.writeByte(1); out.writeByte(1); out.writeBoolean(false);
+            out.writeInt(240); out.writeInt(320); out.writeBoolean(true); out.writeBoolean(false);
+            out.writeUTF("Nokia"); out.writeByte(0); out.writeInt(0);
+            out.writeByte(0); out.writeInt(0); out.writeUTF("0");
+        }));
+        enqueue(c, game -> {
+            Protocol.Packet packet = Protocol.sub(-29, -127, out -> {
+                out.writeUTF(c.profile.username()); out.writeUTF(new String(c.password));
+                out.writeUTF("2.5.1"); out.writeUTF(""); out.writeUTF("");
+                out.writeUTF(c.profile.id().toString()); out.writeByte(c.profile.serverId());
+            });
+            Arrays.fill(c.password, '\0');
+            return packet;
+        });
+    }
+    private static String networkError(Throwable e) {
         if (e instanceof SocksProxy.Failure) return e.getMessage();
         if (e instanceof UnknownHostException) return "Không phân giải được tên server";
         if (e instanceof SocketTimeoutException) return "Kết nối quá thời hạn";
@@ -284,31 +360,6 @@ public final class AccountSession implements AutoCloseable {
         String msg = e.getMessage();
         if (msg != null && (msg.startsWith("Không khởi tạo được") || msg.startsWith("Hàng chờ kết nối"))) return msg;
         return "Kết nối bị ngắt (" + e.getClass().getSimpleName() + ")";
-    }
-    private void writeLoop(Run c, DataOutputStream out) {
-        try {
-            while (!c.stopped) {
-                Action action = c.outgoing.take();
-                Protocol.Packet packet;
-                synchronized (this) {
-                    if (!current(c)) return;
-                    try { packet = action.create(c.game); }
-                    catch (IllegalArgumentException | IllegalStateException e) {
-                        log.event(c.generation, e.getMessage()); continue;
-                    }
-                }
-                c.writingSince = System.currentTimeMillis();
-                Protocol.write(out, c.cipher, packet);
-                c.writingSince = 0;
-                synchronized (this) {
-                    if (!current(c)) return;
-                    sent++; log.packet(c.generation, "→", packet);
-                }
-            }
-        } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
-        catch (IOException | RuntimeException e) {
-            synchronized (this) { if (current(c)) fail(c, networkError(e), true); }
-        }
     }
     private synchronized void watchdog(Run c) {
         if (!current(c)) return;
@@ -332,21 +383,40 @@ public final class AccountSession implements AutoCloseable {
     }
     private void enqueue(Run c, Action action) throws IOException {
         if (c.stopped) return;
-        if (!c.outgoing.offer(action)) throw new IOException("Hàng đợi gửi đầy");
+        synchronized (c.outgoing) {
+            if (c.outgoing.size() >= MAX_OUTGOING_QUEUE) throw new IOException("Hàng đợi gửi đầy");
+            c.outgoing.addLast(action);
+        }
+        NioSocketMux.Handle h = c.mux;
+        if (h != null) h.requestWrite();
     }
     private void releasePermit(Run c) {
         if (c.permit) { c.permit = false; loginGate.release(); }
     }
     private static void closeSocket(Run c) {
-        if (c.socket != null) try { c.socket.close(); } catch (IOException ignored) {}
+        if (c.channel != null) try { c.channel.close(); } catch (IOException ignored) {}
     }
     private void stopRun(Run c) {
         c.stopped = true;
-        if(c.legacy!=null){c.legacy.close();c.legacy=null;}
-        closeSocket(c); c.outgoing.clear();
+        if (c.watch != null) { c.watch.cancel(false); c.watch = null; }
+        if (c.delayedStart != null) { c.delayedStart.cancel(false); c.delayedStart = null; }
+        if (c.connectFuture != null) { c.connectFuture.cancel(true); c.connectFuture = null; }
+        if (c.legacy != null) { c.legacy.close(); c.legacy = null; }
+        if (c.mux != null) { c.mux.close(); c.mux = null; }
+        closeSocket(c);
+        c.channel = null;
+        c.cipher = null;
+        c.pending.clear();
+        c.versions.clear();
+        c.game.items = Map.of();
+        c.game.skillTemplates = Map.of();
+        c.game.npcs = Map.of();
+        c.game.mobs = Map.of();
+        c.game.entities = List.of();
+        c.game.zones = List.of();
+        c.game.menu = List.of();
+        synchronized (c.outgoing) { c.outgoing.clear(); }
         Arrays.fill(c.password, '\0');
-        if (c.reader != null) c.reader.interrupt();
-        if (c.writer != null) c.writer.interrupt();
         releasePermit(c);
     }
     private static final java.util.regex.Pattern RETRY_AFTER_DURATION_PATTERN =
@@ -531,8 +601,6 @@ public final class AccountSession implements AutoCloseable {
         if (cmd == -28 && sub == -123) {
             if (state != State.AUTHENTICATING) return;
             for (int id = -122; id <= -119; id++) c.versions.put(id, in.readUnsignedByte());
-            g.useSharedTemplates(new GameState.TemplateKey(c.profile.host(), c.profile.port(), c.profile.serverId(),
-                c.versions.get(-122), c.versions.get(-121), c.versions.get(-120), c.versions.get(-119)));
             c.pending.addAll(c.versions.keySet());
             setState(State.SYNCING, "Tải data / map / skill / item");
             int cachedCount = 0;
@@ -541,7 +609,7 @@ public final class AccountSession implements AutoCloseable {
                 if (cached != null) {
                     try {
                         DataInputStream cachedIn = new DataInputStream(new ByteArrayInputStream(cached, 1, cached.length - 1));
-                        applyTemplatePayload(g, id, cachedIn);
+                        applyTemplatePayload(c.profile, g, id, c.versions.get(id), cached, cachedIn);
                         if (c.legacy != null) c.legacy.receive(new Protocol.Packet(-28, cached));
                         c.pending.remove(id);
                         cachedCount++;
@@ -568,8 +636,9 @@ public final class AccountSession implements AutoCloseable {
             in.mark(packet.size());
             int version = in.readUnsignedByte(); in.reset();
             if (version != c.versions.get(sub)) throw new IOException("Data version mismatch");
-            applyTemplatePayload(g, sub, in);
-            saveCachedTemplate(c.profile, sub, packet.bytesInternal());
+            byte[] raw = packet.bytes();
+            applyTemplatePayload(c.profile, g, sub, version, raw, in);
+            saveCachedTemplate(c.profile, sub, raw);
             c.pending.remove(sub); c.phaseSince = System.currentTimeMillis();
             if (c.pending.isEmpty()) {
                 status = "Đã nhận 4/4 nhóm dữ liệu · chờ danh sách nhân vật";
@@ -729,12 +798,51 @@ public final class AccountSession implements AutoCloseable {
         if (current != null && current.legacy != null) current.legacy.reloadRecords();
     }
 
-    private static void applyTemplatePayload(GameState g, int sub, DataInputStream in) throws IOException {
+    private record TemplateKey(String host, int port, int serverId, int sub, int version, int length, String sha256) {}
+    private static final int MAX_SHARED_TEMPLATES = 64;
+    private static final Map<TemplateKey, Object> SHARED_TEMPLATES =
+        Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<TemplateKey, Object> eldest) {
+                return size() > MAX_SHARED_TEMPLATES;
+            }
+        });
+
+    private static String sha256Hex(byte[] bytes) {
+        try {
+            byte[] digest = java.security.MessageDigest.getInstance("SHA-256").digest(bytes);
+            return HexFormat.of().formatHex(digest);
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void applyTemplatePayload(Profile p, GameState g, int sub, int version, byte[] rawBytes, DataInputStream in) throws IOException {
+        TemplateKey key = p != null && rawBytes != null
+            ? new TemplateKey(p.host().toLowerCase(Locale.ROOT), p.port(), p.serverId(), sub, version, rawBytes.length, sha256Hex(rawBytes))
+            : null;
+        Object cached = key != null ? SHARED_TEMPLATES.get(key) : null;
         switch (sub) {
-            case -122 -> g.readExperienceRequirements(in);
-            case -121 -> g.readMaps(in);
-            case -120 -> g.readSkills(in);
-            case -119 -> g.readItems(in);
+            case -122 -> {
+                long[] reqs = cached instanceof long[] arr ? arr : GameState.parseExperienceRequirements(in);
+                if (key != null && cached == null) SHARED_TEMPLATES.put(key, reqs);
+                g.applyExperienceRequirements(reqs);
+            }
+            case -121 -> {
+                GameState.MapTemplates maps = cached instanceof GameState.MapTemplates mt ? mt : GameState.parseMaps(in);
+                if (key != null && cached == null) SHARED_TEMPLATES.put(key, maps);
+                g.applyMaps(maps);
+            }
+            case -120 -> {
+                Map<Integer, GameState.Skill> skills = cached instanceof Map<?, ?> m ? (Map<Integer, GameState.Skill>) m : GameState.parseSkills(in);
+                if (key != null && cached == null) SHARED_TEMPLATES.put(key, skills);
+                g.applySkills(skills);
+            }
+            case -119 -> {
+                Map<Integer, GameState.ItemTemplate> items = cached instanceof Map<?, ?> m ? (Map<Integer, GameState.ItemTemplate>) m : GameState.parseItems(in);
+                if (key != null && cached == null) SHARED_TEMPLATES.put(key, items);
+                g.applyItems(items);
+            }
             default -> throw new IOException("Unknown data category");
         }
     }

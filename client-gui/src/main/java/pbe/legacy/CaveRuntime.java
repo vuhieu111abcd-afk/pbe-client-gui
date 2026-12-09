@@ -73,6 +73,7 @@ public final class CaveRuntime {
 
     // Shared coordination state across sessions in the same VM
     private static final Map<String, CaveRuntime> ACTIVE_RUNTIMES = new ConcurrentHashMap<>();
+    private volatile String registeredName = "";
     private static volatile long caveDoorOpenedTime = 0;
     private static volatile String activeLeaderName = "";
     private static volatile int activeCaveOption = -1;
@@ -183,9 +184,7 @@ public final class CaveRuntime {
         startMessageIndex = e.messages().size();
         saveSettings();
         currentStep = "Khởi động tiến trình hang động";
-        executionThread = new Thread(this::runSequence, "pbe-cave-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        executionThread = e.newThread("pbe-cave-" + System.currentTimeMillis(), this::runSequence);
         executionThread.start();
     }
 
@@ -209,8 +208,6 @@ public final class CaveRuntime {
     }
 
     public synchronized void stop() {
-        // Do not retain this engine/classloader after logout or reconnect.
-        ACTIVE_RUNTIMES.values().removeIf(runtime -> runtime == this);
         Thread pt = periodicChestThread;
         if (pt != null) {
             pt.interrupt();
@@ -227,11 +224,21 @@ public final class CaveRuntime {
         } catch (Throwable ignored) {}
     }
 
+    synchronized void close() {
+        stop();
+        String prev = registeredName;
+        if (!prev.isEmpty()) {
+            ACTIVE_RUNTIMES.remove(prev, this);
+        }
+        ACTIVE_RUNTIMES.values().removeIf(r -> r == this);
+        registeredName = "";
+    }
+
     private synchronized void startReturnThread() {
         if (running) return;
         running = true;
         currentStep = "Khôi phục về map farm sau khi kết nối lại";
-        executionThread = new Thread(() -> {
+        executionThread = e.newThread("pbe-cave-return-" + System.currentTimeMillis(), () -> {
             try {
                 long waitMap = System.currentTimeMillis() + 5000;
                 while (!e.isClosed() && getMapId() < 0 && System.currentTimeMillis() < waitMap) {
@@ -244,9 +251,7 @@ public final class CaveRuntime {
                 saveSettings();
                 running = false;
             }
-        }, "pbe-cave-return-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        });
         executionThread.start();
     }
 
@@ -254,7 +259,7 @@ public final class CaveRuntime {
         if (running) return;
         running = true;
         currentStep = "Nhận rương và quay về bãi sau khi kết nối lại";
-        executionThread = new Thread(() -> {
+        executionThread = e.newThread("pbe-cave-claim-return-" + System.currentTimeMillis(), () -> {
             try {
                 long waitMap = System.currentTimeMillis() + 5000;
                 while (!e.isClosed() && getMapId() < 0 && System.currentTimeMillis() < waitMap) {
@@ -272,9 +277,7 @@ public final class CaveRuntime {
                 saveSettings();
                 running = false;
             }
-        }, "pbe-cave-claim-return-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        });
         executionThread.start();
     }
 
@@ -282,7 +285,7 @@ public final class CaveRuntime {
         if (running) return;
         running = true;
         currentStep = "Vào lại hang động sau khi mất mạng";
-        executionThread = new Thread(() -> {
+        executionThread = e.newThread("pbe-cave-reenter-" + System.currentTimeMillis(), () -> {
             try {
                 long waitMap = System.currentTimeMillis() + 5000;
                 while (running && !e.isClosed() && getMapId() < 0 && System.currentTimeMillis() < waitMap) {
@@ -300,9 +303,7 @@ public final class CaveRuntime {
             } finally {
                 running = false;
             }
-        }, "pbe-cave-reenter-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        });
         executionThread.start();
     }
 
@@ -323,12 +324,16 @@ public final class CaveRuntime {
                 saveSettings();
             }
 
-            // Serialize registration with stop() so a closing engine cannot be re-inserted.
+            // Register active runtime for party coordination
             LegacyEngine.LiveStats me = e.liveStats();
             if (me != null && !me.name().isEmpty()) {
-                synchronized (this) {
-                    if (!e.isClosed()) ACTIVE_RUNTIMES.put(me.name(), this);
+                String charName = me.name();
+                String prev = registeredName;
+                if (!prev.isEmpty() && !prev.equals(charName)) {
+                    ACTIVE_RUNTIMES.remove(prev, this);
                 }
+                registeredName = charName;
+                ACTIVE_RUNTIMES.put(charName, this);
             }
 
             // Nếu tài khoản kết nối lại và đang chờ quay lại bãi gốc sau khi đi hang:
@@ -938,7 +943,7 @@ public final class CaveRuntime {
         saveSettings();
         running = true;
         currentStep = "Quay xe về Haruna vào hang";
-        executionThread = new Thread(() -> {
+        executionThread = e.newThread("pbe-cave-turnaround-" + System.currentTimeMillis(), () -> {
             try {
                 e.legacyCommand("p");
                 Thread.sleep(400);
@@ -958,9 +963,7 @@ public final class CaveRuntime {
             } finally {
                 running = false;
             }
-        }, "pbe-cave-turnaround-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        });
         executionThread.start();
     }
 
@@ -1451,7 +1454,7 @@ public final class CaveRuntime {
         if (existing != null && existing.isAlive()) return;
 
         e.setPeriodicCaveChestAttemptAt(now);
-        Thread t = new Thread(() -> {
+        Thread t = e.newThread("pbe-periodic-cave-chest-" + now, () -> {
             try {
                 autoUseCaveChests();
             } finally {
@@ -1459,9 +1462,7 @@ public final class CaveRuntime {
                     periodicChestThread = null;
                 }
             }
-        }, "pbe-periodic-cave-chest-" + now);
-        t.setDaemon(true);
-        t.setContextClassLoader(e.loader());
+        });
         periodicChestThread = t;
         t.start();
     }
@@ -1472,6 +1473,10 @@ public final class CaveRuntime {
      * Khi số ô trống <= 5, dừng lại ngay lập tức để tránh đầy túi.
      */
     public int autoUseCaveChests() {
+        return e.withContext(this::autoUseCaveChestsInternal);
+    }
+
+    private int autoUseCaveChestsInternal() {
         if (!openingChests.compareAndSet(false, true)) {
             return 0;
         }
@@ -2092,6 +2097,13 @@ public final class CaveRuntime {
     }
 
     public void talkKanataClaimChest(boolean manual) {
+        e.withContext(() -> {
+            talkKanataClaimChestInternal(manual);
+            return null;
+        });
+    }
+
+    private void talkKanataClaimChestInternal(boolean manual) {
         try {
             if (!manual) {
                 // Giãn cách ngẫu nhiên 0.5s - 2.5s theo tên tài khoản để tránh tất cả các acc gửi đồng thời

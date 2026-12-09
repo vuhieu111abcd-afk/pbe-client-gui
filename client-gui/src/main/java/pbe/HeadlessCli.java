@@ -332,10 +332,8 @@ public final class HeadlessCli {
                     // Không dựng snapshot (copy túi đồ/skill/entity) mỗi 150ms cho mọi acc khi trạng thái không đổi.
                     AccountSession.State quickState = session.state();
                     AccountSession.State prevState = lastStates.get(id);
-                    if (prevState == quickState && tick % 14 == 0 && quickState == AccountSession.State.ONLINE) {
-                        checkAutoStall(session);
-                    }
-                    if (prevState == quickState && quickState != AccountSession.State.CHARACTERS) {
+                    if (prevState == quickState && quickState != AccountSession.State.CHARACTERS
+                            && !(tick % 14 == 0 && quickState == AccountSession.State.ONLINE)) {
                         continue;
                     }
                     AccountSession.Snapshot snap = session.snapshot();
@@ -384,7 +382,7 @@ public final class HeadlessCli {
                     }
 
                     if (tick % 14 == 0 && snap.state() == AccountSession.State.ONLINE) {
-                        checkAutoStall(session);
+                        checkAutoStall(session, snap);
                     }
                 }
 
@@ -418,9 +416,6 @@ public final class HeadlessCli {
                     }
                 }
 
-                if (tick % 400 == 0) {
-                    recorder.logSystemDiagnostic(MemoryDiagnostics.summary(manager.all().size()));
-                }
                 if (tick % 10 == 0) {
                     recorder.flushIfDirty();
                 }
@@ -509,25 +504,25 @@ public final class HeadlessCli {
         }
     }
 
-    private void checkAutoStall(AccountSession session) {
+    private void checkAutoStall(AccountSession session, AccountSession.Snapshot snap) {
         LegacyEngine engine = session.legacy();
         if (engine == null || !engine.ready() || !engine.autoTaskRunning()) return;
         LegacyEngine.LiveStats live = engine.liveStatsLite();
         if (live == null || live.hp() <= 0 || live.mapId() <= 0 || engine.isVillage(live.mapId())) {
-            stallTrackers.remove(session.profile().id());
+            stallTrackers.remove(snap.profile().id());
             return;
         }
         String act = live.activity() == null ? "" : live.activity();
         String lowerAct = act.toLowerCase(Locale.ROOT);
         if (!lowerAct.contains("tàn sát") && !lowerAct.contains("ts") && !lowerAct.contains("auto")) {
-            stallTrackers.remove(session.profile().id());
+            stallTrackers.remove(snap.profile().id());
             return;
         }
         if ((engine.gear() != null && engine.gear().isPausingAuto())
                 || (engine.trade() != null && engine.trade().isPausingAuto())) {
             return;
         }
-        StallTracker st = stallTrackers.computeIfAbsent(session.profile().id(), k -> new StallTracker());
+        StallTracker st = stallTrackers.computeIfAbsent(snap.profile().id(), k -> new StallTracker());
         long now = System.currentTimeMillis();
         if (st.mapId != live.mapId() || st.zone != live.zone() || st.x != live.x() || st.y != live.y() || st.exp != live.exp()) {
             st.mapId = live.mapId();
@@ -570,7 +565,7 @@ public final class HeadlessCli {
             boolean broadcast=switch(cmd) {
                 case "help","h","?","acc","accounts","list","ls","select","sel","add",
                      "del","delete","remove","messages","msg","oms","offmessages","offmsg",
-                     "note","memory","mem","exit","quit","q" -> false;
+                     "note","exit","quit","q" -> false;
                 case "login","logout","disconnect","disc","status","stat","st" -> args.isBlank();
                 default -> true;
             };
@@ -614,7 +609,6 @@ public final class HeadlessCli {
         switch (cmd) {
             case "help", "h", "?" -> handleHelp();
             case "status", "stat", "st" -> handleStatus(args);
-            case "memory", "mem" -> handleMemory(args);
             case "memscan" -> handleMemScan(args);
             case "acc", "accounts", "list", "ls" -> handleAccountsList();
             case "select", "sel" -> handleSelectAccount(args);
@@ -627,7 +621,7 @@ public final class HeadlessCli {
             case "char", "character" -> handleSelectCharacter(args);
             case "menu" -> handleOpenRootMenu();
             case "nst" -> handleOpenNstMenu();
-            case "auto50" -> { if (args.isBlank()) handleOpenAuto50Menu(); else handleGameCommand("auto50 " + args); }
+            case "auto50" -> handleOpenAuto50Menu();
             case "dapdo" -> handleGameCommand("dapdo");
             case "nhanthuong", "claimchest" -> handleGameCommand("nhanthuong");
             case "moruong", "usechest", "openchest" -> handleGameCommand("moruong");
@@ -740,7 +734,7 @@ public final class HeadlessCli {
     private boolean isGameCommand(String cmd) {
         Set<String> prefixes = Set.of(
             "ts", "tsn", "tsx", "tsnx", "p", "e", "hd", "cd", "ky",
-            "as10", "as20", "as50", "auto50", "a20k", "a20t", "a20u", "a20c", "a20d", "a20q",
+            "as10", "as20", "a20k", "a20t", "a20u", "a20c", "a20d", "a20q",
             "nv49", "nv53", "nv55", "gm", "k", "nm", "npc", "layall", "catall",
             "lay", "cat", "autopk", "att", "anv", "boss", "aboss", "ask",
             "akn3", "hlct", "adan", "cs", "ln", "ktko", "akn", "f", "bux",
@@ -779,8 +773,6 @@ public final class HeadlessCli {
 
             LỆNH XEM THÔNG TIN & TRẠNG THÁI:
               \\status [tên/số]        : Xem chi tiết: Tên NV, HP, MP, Map, Khu, Tọa độ, Tiền, Auto...
-              \\memory [gc]            : Đo RSS/heap/metaspace/thread của tiến trình online; gc để so sánh sau full GC.
-              \\memscan [tên/số]       : Ước lượng các static collection lớn của engine một tài khoản.
               \\bag                    : Xem danh sách vật phẩm trong túi đồ.
               \\use <số_ô_slot>        : Dùng vật phẩm trong túi đồ.
               \\skills                 : Xem danh sách kỹ năng hiện có.
@@ -869,16 +861,6 @@ public final class HeadlessCli {
         liveMessages = false;
         liveMessagesQueue.clear();
         out.println("🔴 [LIVE LOG: TẮT] Đã dừng xem log real-time. (Gõ 'messages' khi cần xem lại).");
-    }
-
-    private void handleMemory(String arg) {
-        int accounts = manager.all().size();
-        if (arg.equalsIgnoreCase("gc")) {
-            out.println("Trước GC: " + MemoryDiagnostics.summary(accounts));
-            System.gc();
-            out.println("Sau GC : " + MemoryDiagnostics.summary(accounts));
-        }
-        out.println(MemoryDiagnostics.report(accounts));
     }
 
     /** Chẩn đoán RAM: in các static field lớn nhất của engine. Chỉ đọc, dùng khi acc đã online. */
@@ -2052,7 +2034,7 @@ public final class HeadlessCli {
             dq.start();
             out.printf("🚀 [%s] Đã khởi động chuỗi 20 nhiệm vụ hằng ngày!%n", label);
         } else if (sub.equalsIgnoreCase("stop")) {
-            dq.stopByUser();
+            dq.stop();
             out.printf("⏹ [%s] Đã dừng tiến trình nhiệm vụ hằng ngày.%n", label);
         } else if (sub.equalsIgnoreCase("on")) {
             dq.setEnabled(true);
@@ -2124,7 +2106,7 @@ public final class HeadlessCli {
             cave.start();
             out.printf("🚀 [%s] Đã khởi động tiến trình Hang động!%n", label);
         } else if (sub.equalsIgnoreCase("stop")) {
-            cave.stopByUser();
+            cave.stop();
             out.printf("⏹ [%s] Đã dừng tiến trình Hang động.%n", label);
         } else if (sub.equalsIgnoreCase("on")) {
             cave.setEnabled(true);

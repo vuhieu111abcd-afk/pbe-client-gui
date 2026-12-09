@@ -72,7 +72,7 @@ def graft(root):
                     # A getfield can be adapted to a static getter with its receiver on stack.
                     for opcode in ([180] if tag==9 else [182,184]):
                         replacements.append((bytes([opcode])+U2(idx),b'\xb8'+U2(idx)))
-        c.i=c.end; body=c.take(6); count=c.u2(); body+=U2(count)+c.take(2*count)
+        c.i=c.end; access_flags=c.u2() | 1; body=U2(access_flags)+c.take(4); count=c.u2(); body+=U2(count)+c.take(2*count)
         count=c.u2(); extra=[('npcMenuIndex','I'),('reconnectAt','J'),('cloneMode','Z')] if name=='o' else []
         body+=U2(count+len(extra))
         for _ in range(count):

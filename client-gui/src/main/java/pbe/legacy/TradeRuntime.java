@@ -161,10 +161,11 @@ public final class TradeRuntime {
     private volatile long lastFriendRefreshRequestedAt;
     private volatile long lastScanAt;
     private volatile long nextAutoInspectAt;
+    private volatile long lastCachePruneAt;
 
     // Background ticker & worker threads
     private final AtomicBoolean inTick = new AtomicBoolean();
-    private volatile Thread tradeTicker;
+    private volatile java.util.concurrent.ScheduledFuture<?> tradeTicker;
     private volatile Thread activeWorker;
     private volatile Thread broadcastThread;
 
@@ -255,37 +256,44 @@ public final class TradeRuntime {
 
     private void ensureBackgroundTicker() {
         if (!e.isOnline() || !enabled || e.closed) return;
-        Thread cur = tradeTicker;
-        if (cur != null && cur.isAlive()) return;
+        var cur = tradeTicker;
+        if (cur != null && !cur.isDone()) return;
         synchronized (this) {
             if (!e.isOnline() || !enabled || e.closed) return;
-            if (tradeTicker != null && tradeTicker.isAlive()) return;
-            tradeTicker = new Thread(e.group(), () -> {
-                while (!e.closed && enabled && e.isOnline()) {
-                    try {
-                        tick();
-                    } catch (Throwable ignored) {}
-                    try {
-                        long sleepMs = (pausedAutoForTrade || isTrading() || !activeOffers.isEmpty()) ? 150L : 400L;
-                        Thread.sleep(sleepMs);
-                    } catch (InterruptedException ex) {
-                        break;
-                    }
-                }
-            }, "pbe-trade-ticker");
-            tradeTicker.setDaemon(true);
-            tradeTicker.setContextClassLoader(e.loader());
-            tradeTicker.start();
+            if (tradeTicker != null && !tradeTicker.isDone()) return;
+            scheduleTradeTick(25L);
         }
     }
 
+    private void scheduleTradeTick(long delayMs) {
+        if (e.closed || !enabled || !e.isOnline()) return;
+        tradeTicker = e.scheduleTick(() -> {
+            if (e.closed || !enabled || !e.isOnline()) return;
+            try {
+                tick();
+            } catch (Throwable ignored) {}
+            if (!e.closed && enabled && e.isOnline()) {
+                long sleepMs = (pausedAutoForTrade || isTrading() || !activeOffers.isEmpty()) ? 150L : 400L;
+                synchronized (this) {
+                    if (!e.closed && enabled && e.isOnline()) {
+                        scheduleTradeTick(sleepMs);
+                    }
+                }
+            }
+        }, delayMs);
+    }
+
     void close() {
-        Thread t = tradeTicker;
-        if (t != null) t.interrupt();
+        var t = tradeTicker;
+        if (t != null) t.cancel(false);
+        tradeTicker = null;
         Thread w = activeWorker;
         if (w != null) w.interrupt();
         Thread b = broadcastThread;
         if (b != null) b.interrupt();
+        clearTradeQueues();
+        stagedPartnerItems = null;
+        activeOfferItem = null;
     }
 
     private void saveSettings() throws Exception {
@@ -311,8 +319,9 @@ public final class TradeRuntime {
         if (!this.enabled) {
             cancelActiveTrade("Đã tắt Menu Giao dịch");
             clearTradeQueues();
-            Thread t = tradeTicker;
-            if (t != null) t.interrupt();
+            var t = tradeTicker;
+            if (t != null) t.cancel(false);
+            tradeTicker = null;
         } else {
             ensureBackgroundTicker();
         }
@@ -1191,7 +1200,7 @@ public final class TradeRuntime {
 
             state = State.RETURNING_TO_FARM;
             stateStartedAt = System.currentTimeMillis();
-            Thread t = new Thread(e.group(), () -> {
+            Thread t = e.newThread("pbe-trade-return", () -> {
                 try {
                     if (finalMap >= 0 && e.currentMapIdDirect() != finalMap) {
                         e.notice("[Giao dịch] Hoàn tất giao dịch -> Quay về Map " + finalMap + " Khu " + finalZone + "...");
@@ -1228,9 +1237,7 @@ public final class TradeRuntime {
                         state = State.IDLE;
                     }
                 }
-            }, "pbe-trade-return");
-            t.setDaemon(true);
-            t.setContextClassLoader(e.loader());
+            });
             activeWorker = t;
             t.start();
         } catch (Throwable ignored) {
@@ -1709,7 +1716,7 @@ public final class TradeRuntime {
 
         Thread prev = activeWorker;
         if (prev != null && prev.isAlive()) prev.interrupt();
-        Thread t = new Thread(e.group(), () -> {
+        Thread t = e.newThread("pbe-trade-kojin-buyer", () -> {
             try {
                 for (int attempt = 1; attempt <= 2 && !e.closed && state == State.RECEIVER_WAIT_INVITE; attempt++) {
                     if (e.currentMapIdDirect() == 10) break;
@@ -1736,9 +1743,7 @@ public final class TradeRuntime {
             } catch (Throwable ignored) {
                 receiverTravelingToKojin = false;
             }
-        }, "pbe-trade-kojin-buyer");
-        t.setDaemon(true);
-        t.setContextClassLoader(e.loader());
+        });
         activeWorker = t;
         t.start();
     }
@@ -1859,6 +1864,7 @@ public final class TradeRuntime {
                 return false;
             }
             long now = System.currentTimeMillis();
+            pruneTradeCachesIfDue(now);
             int curMap = (Short) get(null, "cG", "a", short.class);
 
             // 1. Khi đang thực hiện hoặc chờ giao dịch
@@ -1913,6 +1919,14 @@ public final class TradeRuntime {
         } finally {
             inTick.set(false);
         }
+    }
+
+    private void pruneTradeCachesIfDue(long now) {
+        if (now - lastCachePruneAt < 30_000L) return;
+        lastCachePruneAt = now;
+        offlinePmUntil.entrySet().removeIf(en -> now >= en.getValue());
+        notFriendPmUntil.entrySet().removeIf(en -> now >= en.getValue());
+        wantedRequests.entrySet().removeIf(en -> now - en.getValue().sentAt() > 15L * 60_000L);
     }
 
     private boolean tickActiveTrade(Object me, int curMap, long now) throws Exception {
@@ -2112,7 +2126,7 @@ public final class TradeRuntime {
         }
 
         if (!queuedBroadcastPms.isEmpty()) {
-            Thread b = new Thread(e.group(), () -> {
+            Thread b = e.newThread("pbe-trade-broadcast", () -> {
                 long gap = Math.max(50L, chodoPmDelayMs);
                 for (int i = 0; i < queuedBroadcastPms.size(); i++) {
                     if (e.closed || !enabled) break;
@@ -2131,9 +2145,7 @@ public final class TradeRuntime {
                         break;
                     } catch (Throwable ignored) {}
                 }
-            }, "pbe-trade-broadcast");
-            b.setDaemon(true);
-            b.setContextClassLoader(e.loader());
+            });
             broadcastThread = b;
             b.start();
         }
@@ -2354,16 +2366,14 @@ public final class TradeRuntime {
         if (prev != null && prev.isAlive()) prev.interrupt();
         if (isTrading()) cancelActiveTrade("Khởi động lại lệnh chodo");
 
-        Thread t = new Thread(e.group(), () -> {
+        Thread t = e.newThread("pbe-trade-chodo", () -> {
             try {
                 runManualChodoScanAndBroadcast(allowAny);
             } catch (InterruptedException ignored) {
             } catch (Throwable err) {
                 if (!e.closed) e.notice("[chodo] Lỗi thực thi chodo: " + err.getMessage());
             }
-        }, "pbe-trade-chodo");
-        t.setDaemon(true);
-        t.setContextClassLoader(e.loader());
+        });
         activeWorker = t;
         t.start();
     }
@@ -2477,7 +2487,7 @@ public final class TradeRuntime {
         Thread prev = activeWorker;
         if (prev != null && prev.isAlive() && prev != Thread.currentThread()) prev.interrupt();
 
-        Thread t = new Thread(e.group(), () -> {
+        Thread t = e.newThread("pbe-trade-travel", () -> {
             try {
                 boolean needKojinFallback = CaveRuntime.isCaveMapId(mapId);
                 if (!needKojinFallback) {
@@ -2539,9 +2549,7 @@ public final class TradeRuntime {
                     cancelActiveTrade("Lỗi khi đi tới chỗ " + buyerName + ": " + err.getMessage(), true);
                 }
             }
-        }, "pbe-trade-travel");
-        t.setDaemon(true);
-        t.setContextClassLoader(e.loader());
+        });
         activeWorker = t;
         t.start();
     }

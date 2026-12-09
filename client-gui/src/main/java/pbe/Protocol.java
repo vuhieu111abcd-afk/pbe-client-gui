@@ -9,11 +9,8 @@ public final class Protocol {
     private Protocol() {}
     @FunctionalInterface public interface Body { void write(DataOutputStream out) throws IOException; }
     public record Packet(int command, byte[] bytes) {
-        /** Takes ownership of bytes; callers must not mutate the array after constructing the packet. */
-        public Packet { command = (byte) command; bytes = java.util.Objects.requireNonNull(bytes, "bytes"); }
+        public Packet { command = (byte) command; bytes = bytes.clone(); }
         @Override public byte[] bytes() { return bytes.clone(); }
-        /** Internal read-only hot path. Never mutate the returned array; use bytes() when ownership is needed. */
-        public byte[] bytesInternal() { return bytes; }
         public DataInputStream reader() { return new DataInputStream(new ByteArrayInputStream(bytes)); }
         public int sub() { return grouped(command) && bytes.length > 0 ? bytes[0] : 256; }
         public int size() { return bytes.length; }
@@ -91,5 +88,20 @@ public final class Protocol {
     }
     private static void writeByte(DataOutputStream out, Cipher cipher, int value) throws IOException {
         out.writeByte(cipher == null ? value : cipher.write(value));
+    }
+    static byte[] encode(Cipher cipher, Packet packet) throws IOException {
+        int n = packet.size();
+        if (n > 65535 || n > MAX_FRAME) throw new IOException("Outgoing frame too large");
+        byte[] out = new byte[3 + n];
+        out[0] = (byte) (cipher == null ? packet.command : cipher.write(packet.command));
+        out[1] = (byte) (cipher == null ? (n >> 8) : cipher.write(n >> 8));
+        out[2] = (byte) (cipher == null ? n : cipher.write(n));
+        byte[] src = packet.bytes;
+        if (cipher == null) {
+            System.arraycopy(src, 0, out, 3, n);
+        } else {
+            for (int i = 0; i < n; i++) out[3 + i] = (byte) cipher.write(src[i]);
+        }
+        return out;
     }
 }

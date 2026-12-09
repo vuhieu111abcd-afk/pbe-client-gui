@@ -2,8 +2,10 @@ package pbe.legacy;
 
 import pbe.Protocol;
 import java.io.*;
+import java.lang.invoke.*;
 import java.lang.reflect.*;
 import java.nio.file.*;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 import java.util.function.*;
@@ -11,7 +13,7 @@ import java.util.jar.*;
 import java.util.regex.*;
 import javax.microedition.lcdui.*;
 
-/** One class loader, static state, task threads and RMS namespace per account connection. */
+/** Isolated per-account state running on a shared ClassLoader and shared thread pools. */
 public final class LegacyEngine implements AutoCloseable {
     public record Option(String label, Object handle) {}
     public record Screen(long revision, String title, List<Option> options, Object form, Object inputOwner, int inputType, String value) {}
@@ -22,23 +24,220 @@ public final class LegacyEngine implements AutoCloseable {
                             String map, int mapId, int zone, int x, int y,
                             int bagUsed, int bagCapacity, String activity, List<LiveItem> bag) {}
     private static final Set<String> SETTINGS = Set.of("isApk","nstconnect","Nsotien_kichyen","PKamMenuMode","PhongGroup","PhongSetting","Phongpkam","SettingCave","SettingPK","SettingPKam","autoBuffCfg","autoDan","autoOnOff","autoPt","autodan","autohd","autohd_lbhd","delay_tele","filterMode","filterModeSchema","hc_hlct","hsl","isCuuSat","isShowTL","loc_nhom","nextmap","phongVT","phongdcvt","settingSkill","show_dcvt","speedAll","speedGame","tele_quai","time_lat_hinh","time_tele_1","toiUu");
+    private static final ConcurrentHashMap<String,byte[]> CLASS_BYTES = new ConcurrentHashMap<>();
     private static final Map<String,byte[]> BUNDLE = bundle();
-    private final ClassLoader loader;
-    private final ThreadPoolExecutor worker;
-    private final ThreadPoolExecutor receiver;
+    private static final ClassLoader SHARED_LOADER = createSharedLoader();
+    private static final VarHandle INIT_BYTES = MethodHandles.arrayElementVarHandle(byte[].class);
+    private static final Constructor<?> PBE_STATE_CTOR;
+    private static final Method PBE_CLINIT_METHOD;
+    private static final Map<String,Integer> CLINIT_IDS;
+    private static final Map<String,Field> STATE_FIELDS;
+    private static final Map<String,Field> SHARED_STATICS;
+    private static final Map<Field,String> REVERSE_STATE_FIELDS;
+    private static final Field[] VISUAL_QUEUE_FIELDS;
+    private static final Map<String,Class<?>> TYPE_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String,Method> METHOD_CACHE = new ConcurrentHashMap<>();
+    private static final Map<String,Field> INSTANCE_FIELD_CACHE = new ConcurrentHashMap<>();
+    private static final Set<String> TRANSIENT_LEGACY_RECORDS = Set.of(
+        "vjnj_image","vjNJlink","vjnj_arrow","vjnj_effect","vjnj_part","vjnj_skill",
+        "vjdata","vjmap","vjskill","vjskillnhanban","vjitem",
+        "vjdataVersion","vjmapVersion","vjskillVersion","vjitemVersion"
+    );
+    private static final int MAX_TEMPLATE_CACHE = 16;
+    private static final Map<TemplateKey,Map<String,Object>> TEMPLATE_CACHE =
+        Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
+            @Override protected boolean removeEldestEntry(Map.Entry<TemplateKey,Map<String,Object>> eldest) {
+                return size() > MAX_TEMPLATE_CACHE;
+            }
+        });
+    private static final ThreadPoolExecutor LEGACY_WORKERS = createSharedPool("pbe-legacy-worker", 8, 16);
+    private static final ThreadPoolExecutor LEGACY_RECEIVERS = createSharedPool("pbe-legacy-receive", 4, 12);
+    private static final ScheduledThreadPoolExecutor WORLD_TICK_SCHEDULER = createSharedScheduler("pbe-world-tick", 6);
+
+    static {
+        try {
+            Class<?> stateCls = Class.forName("pbe.legacy.PbeState", true, SHARED_LOADER);
+            PBE_STATE_CTOR = stateCls.getConstructor();
+            Class<?> clinitCls = Class.forName("pbe.legacy.PbeClinit", true, SHARED_LOADER);
+            PBE_CLINIT_METHOD = clinitCls.getMethod("init", int.class);
+            byte[] metaRaw = CLASS_BYTES.remove("pbe/legacy/pbe-state-meta.txt");
+            if (metaRaw == null) throw new IOException("Missing pbe-state-meta.txt");
+            Map<String,Integer> clinits = new HashMap<>();
+            Map<String,Field> sFields = new HashMap<>();
+            Map<String,Field> shared = new HashMap<>();
+            Map<Field,String> rev = new LinkedHashMap<>();
+            for (String line : new String(metaRaw, java.nio.charset.StandardCharsets.UTF_8).split("\n")) {
+                if (line.isEmpty()) continue;
+                String[] parts = line.split("\t");
+                if ("C".equals(parts[0])) {
+                    clinits.put(parts[1], Integer.parseInt(parts[2]));
+                } else if ("F".equals(parts[0])) {
+                    Field f = stateCls.getDeclaredField(parts[4]);
+                    f.setAccessible(true);
+                    sFields.put(parts[1] + '#' + parts[2] + '#' + fdToJavaName(parts[3]), f);
+                    rev.put(f, parts[1] + '.' + parts[2]);
+                } else if ("S".equals(parts[0])) {
+                    Class<?> owner = Class.forName(parts[1], false, SHARED_LOADER);
+                    String javaType = fdToJavaName(parts[3]);
+                    for (Field f : owner.getDeclaredFields()) {
+                        if (Modifier.isStatic(f.getModifiers()) && f.getName().equals(parts[2]) && f.getType().getName().equals(javaType)) {
+                            f.setAccessible(true);
+                            shared.put(parts[1] + '#' + parts[2] + '#' + javaType, f);
+                            break;
+                        }
+                    }
+                }
+            }
+            CLINIT_IDS = Collections.unmodifiableMap(clinits);
+            STATE_FIELDS = Collections.unmodifiableMap(sFields);
+            SHARED_STATICS = Collections.unmodifiableMap(shared);
+            REVERSE_STATE_FIELDS = Collections.unmodifiableMap(rev);
+            VISUAL_QUEUE_FIELDS = new Field[] {
+                sFields.get("bP#p#cv"), sFields.get("bP#q#cv"), sFields.get("bP#r#cv"), sFields.get("bP#s#cv"),
+                sFields.get("bH#a#cv"), sFields.get("bT#a#cv"), sFields.get("cc#a#cv"), sFields.get("cf#a#cv"),
+                sFields.get("bP#b#cv"), sFields.get("bP#l#cv"),
+                sFields.get("an#a#cv"), sFields.get("an#b#cv"), sFields.get("an#c#cv"), sFields.get("an#d#cv")
+            };
+        } catch (Throwable e) {
+            throw new ExceptionInInitializerError(e);
+        }
+    }
+
+    private record TemplateKey(int sub, int length, String sha256) {}
+
+    private static ClassLoader createSharedLoader() {
+        return new ClassLoader(LegacyEngine.class.getClassLoader()) {
+            @Override
+            protected synchronized Class<?> loadClass(String name, boolean resolve) throws ClassNotFoundException {
+                Class<?> c = findLoadedClass(name);
+                if (c != null) {
+                    if (resolve) resolveClass(c);
+                    return c;
+                }
+                String path = name.replace('.', '/') + ".class";
+                if (!CLASS_BYTES.containsKey(path)) return super.loadClass(name, resolve);
+                c = findClass(name);
+                if (resolve) resolveClass(c);
+                return c;
+            }
+            @Override
+            protected Class<?> findClass(String name) throws ClassNotFoundException {
+                byte[] bytes = CLASS_BYTES.remove(name.replace('.', '/') + ".class");
+                if (bytes == null) throw new ClassNotFoundException(name);
+                return defineClass(name, bytes, 0, bytes.length);
+            }
+            @Override
+            public InputStream getResourceAsStream(String name) {
+                byte[] b = BUNDLE.get(name);
+                return b == null ? super.getResourceAsStream(name) : new ByteArrayInputStream(b);
+            }
+        };
+    }
+
+    private static ThreadPoolExecutor createSharedPool(String prefix, int core, int max) {
+        var counter = new java.util.concurrent.atomic.AtomicInteger();
+        ThreadPoolExecutor exec = new ThreadPoolExecutor(core, max, 30L, TimeUnit.SECONDS, new LinkedBlockingQueue<>(), r -> {
+            Thread t = new Thread(r, prefix + '-' + counter.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        });
+        exec.allowCoreThreadTimeOut(true);
+        return exec;
+    }
+
+    private static ScheduledThreadPoolExecutor createSharedScheduler(String prefix, int core) {
+        var counter = new java.util.concurrent.atomic.AtomicInteger();
+        ScheduledThreadPoolExecutor exec = new ScheduledThreadPoolExecutor(core, r -> {
+            Thread t = new Thread(r, prefix + '-' + counter.incrementAndGet());
+            t.setDaemon(true);
+            return t;
+        });
+        exec.setKeepAliveTime(30L, TimeUnit.SECONDS);
+        exec.allowCoreThreadTimeOut(true);
+        exec.setRemoveOnCancelPolicy(true);
+        return exec;
+    }
+
+    private static String fdToJavaName(String fd) {
+        return switch (fd) {
+            case "I" -> "int";
+            case "Z" -> "boolean";
+            case "B" -> "byte";
+            case "C" -> "char";
+            case "S" -> "short";
+            case "J" -> "long";
+            case "F" -> "float";
+            case "D" -> "double";
+            default -> fd.startsWith("[") ? fd.replace('/', '.') : fd.substring(1, fd.length() - 1).replace('/', '.');
+        };
+    }
+
+    private final class SerialMailbox {
+        private final Executor pool;
+        private final int capacity;
+        private final ArrayDeque<Runnable> queue = new ArrayDeque<>(8);
+        private boolean scheduled;
+        private boolean shutdown;
+        SerialMailbox(Executor pool, int capacity) { this.pool = pool; this.capacity = capacity; }
+        void execute(Runnable task) {
+            boolean dispatch = false;
+            synchronized (queue) {
+                if (shutdown || queue.size() >= capacity) throw new RejectedExecutionException("Mailbox full or closed");
+                queue.addLast(task);
+                if (!scheduled) { scheduled = true; dispatch = true; }
+            }
+            if (dispatch) {
+                try { pool.execute(this::drain); }
+                catch (RejectedExecutionException e) { synchronized (queue) { scheduled = false; } throw e; }
+            }
+        }
+        private void drain() {
+            inFlightTasks.incrementAndGet();
+            LegacyEngine prev = Bridge.bind(LegacyEngine.this);
+            try {
+                while (true) {
+                    Runnable next;
+                    synchronized (queue) {
+                        if (shutdown || closed || queue.isEmpty()) { queue.clear(); scheduled = false; return; }
+                        next = queue.removeFirst();
+                    }
+                    try { next.run(); } catch (Throwable ignored) {}
+                }
+            } finally {
+                Bridge.unbind(prev);
+                inFlightTasks.decrementAndGet();
+            }
+        }
+        CompletableFuture<Void> awaitEmpty() {
+            CompletableFuture<Void> f = new CompletableFuture<>();
+            execute(() -> f.complete(null));
+            return f;
+        }
+        void shutdownNow() { synchronized (queue) { shutdown = true; queue.clear(); } }
+    }
+
+    final PbeStateBase state;
+    private final SerialMailbox worker;
+    private final SerialMailbox receiver;
     private final Consumer<String> fatal;
-    private final LogicThreadGroup group;
     private final Consumer<Protocol.Packet> outgoing;
     private final Consumer<String> events;
     private final Path root;
     private final Map<String,byte[]> records = new ConcurrentHashMap<>();
+    private final Set<Thread> activeThreads = ConcurrentHashMap.newKeySet();
+    private final java.util.concurrent.atomic.AtomicInteger inFlightTasks = new java.util.concurrent.atomic.AtomicInteger();
+    private volatile ScheduledFuture<?> worldTickFuture;
+    private volatile ScheduledFuture<?> watchTickFuture;
+    private volatile Method worldTickMethod;
+    private volatile Method watchTickMethod;
+    private volatile Object canvasInstance;
     private volatile Screen screen = new Screen(0,"Menu client",List.of(),null,null,0,"");
     public volatile boolean closed;
     private volatile boolean ready;
     private final ArrayDeque<String> messages=new ArrayDeque<>();
     private final java.util.concurrent.atomic.AtomicLong revision=new java.util.concurrent.atomic.AtomicLong();
     private Object controller;
-    private boolean ticking;
+    private volatile boolean ticking;
     private volatile String activity="Chưa có tác vụ", characterName="";
     private volatile long stateAt;
     private final java.util.concurrent.atomic.AtomicLong pendingBytes=new java.util.concurrent.atomic.AtomicLong();
@@ -64,7 +263,8 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile long lastPeriodicCaveChestAttemptAt;
     private static final String[] COMPACT_PREFIXES = {"tsnx", "tsx", "tsn", "ts", "gm", "nm", "kts", "k"};
     private static final Pattern EXPLICIT_MONSTER_PATTERN = Pattern.compile("^(tsnx|tsx)(\\d+)$", Pattern.CASE_INSENSITIVE);
-    private static final int LOGIC_QUEUE_CAPACITY = 4096;
+    private static final int LOGIC_QUEUE_CAPACITY = 512;
+    private static final int RECEIVER_QUEUE_CAPACITY = 2048;
     private static final Pattern ZONE_COOLDOWN_PATTERN = Pattern.compile("(\\d+)\\s*(?:giây|s\\b)", Pattern.CASE_INSENSITIVE);
     volatile long positiveHpStuckDeadMs = 3_000L;
     volatile long partyReviveWaitTimeoutMs = 3_000L;
@@ -92,57 +292,68 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile long nativeZoneMismatchSinceMs;
     private volatile int nativeZoneRetryAttempts;
     private volatile long nextNativeZoneRetryAtMs;
-    private static final class LogicThreadGroup extends ThreadGroup {
-        private volatile Consumer<String> handler;
-        @SuppressWarnings("removal")
-        LogicThreadGroup(String name, Consumer<String> handler) {
-            super(name); this.handler=handler;
-            // Java 17 removes a daemon group when its last legacy thread exits.
-            setDaemon(true);
-        }
-        @Override public void uncaughtException(Thread thread, Throwable error) {
-            Consumer<String> callback=handler;
-            if(callback!=null && !(error instanceof Bridge.EngineClosed)) callback.accept("Logic: "+error.getClass().getSimpleName());
-        }
-    }
     public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events) {
         this(root,outgoing,events,events);
     }
     public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events, Consumer<String> fatal) {
         this.root=root; this.outgoing=outgoing; this.events=events; this.fatal=fatal;
-        group=new LogicThreadGroup("pbe-logic-"+root.getFileName(),events);
-        loader=new EngineLoader(LegacyEngine.class.getClassLoader()) {
-            protected synchronized Class<?> loadClass(String name,boolean resolve)throws ClassNotFoundException {
-                if (!BUNDLE.containsKey(name.replace('.','/')+".class")) return super.loadClass(name,resolve);
-                Class<?> c=findLoadedClass(name);if(c==null)c=findClass(name);if(resolve)resolveClass(c);return c;
-            }
-            protected Class<?> findClass(String name)throws ClassNotFoundException {
-                byte[] bytes=BUNDLE.get(name.replace('.','/')+".class");
-                if(bytes==null)throw new ClassNotFoundException(name);
-                return defineClass(name,bytes,0,bytes.length);
-            }
-            public InputStream getResourceAsStream(String name){byte[] b=BUNDLE.get(name);return b==null?super.getResourceAsStream(name):new ByteArrayInputStream(b);}
-        };
-        Bridge.engines.put(loader,this);
-        worker=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(LOGIC_QUEUE_CAPACITY),r->{
-            Thread t=new Thread(group,r,"pbe-logic-events");t.setDaemon(true);t.setContextClassLoader(loader);return t;
-        });
-        receiver=new ThreadPoolExecutor(1,1,0,TimeUnit.SECONDS,new ArrayBlockingQueue<>(LOGIC_QUEUE_CAPACITY),r->{
-            Thread t=new Thread(group,r,"pbe-logic-receive");t.setDaemon(true);t.setContextClassLoader(loader);return t;
-        });
-    }
-    /** ClassLoader riêng mỗi engine; chỉ thêm khả năng hỏi "class đã nạp chưa" cho lệnh memscan. */
-    private static class EngineLoader extends ClassLoader {
-        EngineLoader(ClassLoader parent){super(parent);}
-        final boolean isLoaded(String name){return findLoadedClass(name)!=null;}
+        try {
+            this.state = (PbeStateBase) PBE_STATE_CTOR.newInstance();
+        } catch (Throwable e) {
+            throw new IllegalStateException("Cannot allocate legacy state", e);
+        }
+        this.worker = new SerialMailbox(LEGACY_WORKERS, LOGIC_QUEUE_CAPACITY);
+        this.receiver = new SerialMailbox(LEGACY_RECEIVERS, RECEIVER_QUEUE_CAPACITY);
     }
     private static Map<String,byte[]> bundle() {
         Map<String,byte[]> result=new HashMap<>();
         try(InputStream raw=LegacyEngine.class.getResourceAsStream("/legacy/headless.jar")) {
             if(raw==null)throw new IOException("Missing headless.jar");
-            try(JarInputStream jar=new JarInputStream(raw)) { JarEntry entry;while((entry=jar.getNextJarEntry())!=null)if(!entry.isDirectory())result.put(entry.getName(),jar.readAllBytes()); }
+            try(JarInputStream jar=new JarInputStream(raw)) {
+                JarEntry entry;
+                while((entry=jar.getNextJarEntry())!=null) {
+                    if(entry.isDirectory())continue;
+                    String name=entry.getName();
+                    byte[] bytes=jar.readAllBytes();
+                    if(name.endsWith(".class")||"pbe/legacy/pbe-state-meta.txt".equals(name))CLASS_BYTES.put(name,bytes);
+                    else result.put(name,bytes);
+                }
+            }
         }catch(IOException e){throw new ExceptionInInitializerError(e);}
         return Collections.unmodifiableMap(result);
+    }
+    void ensureInit(int clsId) {
+        if (clsId < 0) return;
+        byte[] flags = state.pbeInit;
+        if ((byte) INIT_BYTES.getAcquire(flags, clsId) == (byte) 2) return;
+        synchronized (state) {
+            if (flags[clsId] != 0) return;
+            flags[clsId] = 1;
+            try {
+                LegacyEngine prev = Bridge.bind(this);
+                try {
+                    PBE_CLINIT_METHOD.invoke(null, clsId);
+                } finally {
+                    Bridge.unbind(prev);
+                }
+                INIT_BYTES.setRelease(flags, clsId, (byte) 2);
+            } catch (Throwable t) {
+                flags[clsId] = 0;
+                if (t instanceof InvocationTargetException ite && ite.getCause() != null) t = ite.getCause();
+                if (t instanceof Error err) throw err;
+                if (t instanceof RuntimeException re) throw re;
+                throw new IllegalStateException("PbeClinit failed for #" + clsId, t);
+            }
+        }
+    }
+    private void ensureClassInit(String name) {
+        Integer clsId = CLINIT_IDS.get(name);
+        if (clsId != null) ensureInit(clsId);
+    }
+    void registerThread(Thread t) { if (t != null) activeThreads.add(t); }
+    void unregisterThread(Thread t) { if (t != null) activeThreads.remove(t); }
+    void onLegacyUncaught(Throwable error) {
+        if (!closed && !(error instanceof Bridge.EngineClosed)) events.accept("Logic: " + error.getClass().getSimpleName());
     }
     public CompletableFuture<Void> initialize() { return initialize("",14444,0); }
     public CompletableFuture<Void> initialize(String host,int port,int serverId) {
@@ -156,7 +367,7 @@ public final class LegacyEngine implements AutoCloseable {
             controller=call(null,"bH","a",type("bH"),new Class<?>[0]);
             // Keep all image effects off; geometry and original automation remain available.
             call(null,"A","a",void.class,new Class<?>[]{boolean.class},true);
-            // Initialize map geometry class under engine loader before publishing ready=true to outside observers.
+            // Initialize map geometry class for this account before publishing ready=true.
             type("cG");
             loadExtras();gear=new GearRuntime(this);trade=new TradeRuntime(this);dailyQuest=new DailyQuestRuntime(this);cave=new CaveRuntime(this);ready=true;rootMenuNow();notice("Menu client gốc đã sẵn sàng; không có bộ vẽ game");
         });
@@ -171,42 +382,98 @@ public final class LegacyEngine implements AutoCloseable {
     }
     @FunctionalInterface public interface Throwing {void run()throws Exception;}
     public InputStream resource(String name){byte[] b=BUNDLE.get(name);return b==null?null:new ByteArrayInputStream(b);}
-    // Cache reflection theo engine: trước đây mỗi call()/field()/set() quét getDeclaredMethods()/getDeclaredFields()
-    // (hàng trăm đối tượng Method/Field mới mỗi lần), liveStats() gọi hàng chục lần cho mỗi vật phẩm.
-    private final Map<String,Class<?>> typeCache=new ConcurrentHashMap<>();
-    private final Map<String,Method> methodCache=new ConcurrentHashMap<>();
-    private final Map<String,Field> fieldCache=new ConcurrentHashMap<>();
+    static byte[] bundleResource(String name){return BUNDLE.get(name);}
     private static String signature(Class<?>[] args){StringBuilder b=new StringBuilder();for(Class<?> a:args)b.append(a.getName()).append(',');return b.toString();}
     public Class<?> type(String name)throws ClassNotFoundException{
-        Class<?> c=typeCache.get(name);
-        if(c==null){c=Class.forName(name,true,loader);typeCache.put(name,c);}
+        Class<?> c=TYPE_CACHE.get(name);
+        if(c==null){c=Class.forName(name,true,SHARED_LOADER);TYPE_CACHE.putIfAbsent(name,c);}
+        ensureClassInit(name);
         return c;
     }
-    public Object call(Object target,String cls,String name,Class<?> result,Class<?>[] args,Object... values)throws Exception {
+    private Method cachedMethod(String cls,String name,Class<?> result,Class<?>... args)throws Exception {
         String key=cls+'#'+name+'#'+result.getName()+'#'+signature(args);
-        Method found=methodCache.get(key);
+        Method found=METHOD_CACHE.get(key);
         if(found==null){
             for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);found=m;break;}
             if(found==null)throw new NoSuchMethodException(cls+"."+name+" -> "+result);
-            methodCache.put(key,found);
-        }
-        return found.invoke(target,values);
-    }
-    private Field cachedField(String cls,String name,Class<?> kind)throws Exception {
-        String key=cls+'#'+name+'#'+kind.getName();
-        Field found=fieldCache.get(key);
-        if(found==null){
-            for(Field f:type(cls).getDeclaredFields())if(f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);found=f;break;}
-            if(found==null)throw new NoSuchFieldException(cls+"."+name+":"+kind);
-            fieldCache.put(key,found);
+            METHOD_CACHE.putIfAbsent(key,found);
+        } else {
+            ensureClassInit(cls);
         }
         return found;
     }
-    Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
-        return cachedField(cls,name,kind).get(target);
+    public Object make(String cls) throws Exception {
+        boolean needBind = Bridge.currentOrNull() != this;
+        LegacyEngine prev = needBind ? Bridge.bind(this) : null;
+        try {
+            Constructor<?> c = type(cls).getDeclaredConstructor();
+            c.setAccessible(true);
+            return c.newInstance();
+        } finally {
+            if (needBind) Bridge.unbind(prev);
+        }
     }
-    void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
-        try{cachedField(cls,name,kind).set(target,value);}catch(NoSuchFieldException e){throw new NoSuchFieldException(cls+"."+name);}
+    public Object call(Object target,String cls,String name,Class<?> result,Class<?>[] args,Object... values)throws Exception {
+        boolean needBind = Bridge.currentOrNull() != this;
+        LegacyEngine prev = needBind ? Bridge.bind(this) : null;
+        try {
+            return cachedMethod(cls,name,result,args).invoke(target,values);
+        } finally {
+            if (needBind) Bridge.unbind(prev);
+        }
+    }
+    private Field resolveInstanceField(String cls,String name,Class<?> kind)throws Exception {
+        String key=cls+'#'+name+'#'+kind.getName();
+        Field found=INSTANCE_FIELD_CACHE.get(key);
+        if(found==null){
+            for(Field f:type(cls).getDeclaredFields())if(!Modifier.isStatic(f.getModifiers())&&f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);found=f;break;}
+            if(found==null)throw new NoSuchFieldException(cls+"."+name+":"+kind);
+            INSTANCE_FIELD_CACHE.putIfAbsent(key,found);
+        }
+        return found;
+    }
+    private Field resolveStaticField(String cls,String name,Class<?> kind,boolean[] isStateField)throws Exception {
+        String typeName=kind.getName();
+        Class<?> cur=type(cls);
+        while(cur!=null&&cur!=Object.class){
+            String cname=cur.getName();
+            String key=cname+'#'+name+'#'+typeName;
+            Field sf=STATE_FIELDS.get(key);
+            if(sf!=null){ensureClassInit(cname);isStateField[0]=true;return sf;}
+            Field sh=SHARED_STATICS.get(key);
+            if(sh!=null){isStateField[0]=false;return sh;}
+            cur=cur.getSuperclass();
+        }
+        throw new NoSuchFieldException(cls+"."+name);
+    }
+    public Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
+        boolean needBind = Bridge.currentOrNull() != this;
+        LegacyEngine prev = needBind ? Bridge.bind(this) : null;
+        try {
+            if(target==null){
+                boolean[] onState=new boolean[1];
+                Field f=resolveStaticField(cls,name,kind,onState);
+                return f.get(onState[0]?state:null);
+            }
+            return resolveInstanceField(cls,name,kind).get(target);
+        } finally {
+            if (needBind) Bridge.unbind(prev);
+        }
+    }
+    public void set(Object target,String cls,String name,Class<?> kind,Object value)throws Exception {
+        boolean needBind = Bridge.currentOrNull() != this;
+        LegacyEngine prev = needBind ? Bridge.bind(this) : null;
+        try {
+            if(target==null){
+                boolean[] onState=new boolean[1];
+                Field f=resolveStaticField(cls,name,kind,onState);
+                f.set(onState[0]?state:null,value);
+                return;
+            }
+            resolveInstanceField(cls,name,kind).set(target,value);
+        } finally {
+            if (needBind) Bridge.unbind(prev);
+        }
     }
     private void refreshInput()throws Exception {
         Screen s=screen;
@@ -235,24 +502,59 @@ public final class LegacyEngine implements AutoCloseable {
         Object task=field(null,"A","a",type("c"));activity=describeTask(task);
         Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
     }
-    private <T> T withEngineClassLoader(java.util.function.Supplier<T> work) {
-        Thread thread = Thread.currentThread();
-        ClassLoader previous = thread.getContextClassLoader();
-        if (previous == loader) {
-            return work.get();
-        }
-        thread.setContextClassLoader(loader);
+    public <T> T withContext(Supplier<T> work) {
+        LegacyEngine prev = Bridge.bind(this);
         try {
             return work.get();
         } finally {
-            thread.setContextClassLoader(previous);
+            Bridge.unbind(prev);
         }
     }
-    private void startGroupThread(String name, Runnable task) {
-        Thread thread = new Thread(group, task, name);
+    <T> T withEngineClassLoader(Supplier<T> work) {
+        return withContext(work);
+    }
+    public Runnable wrapContext(Runnable task) {
+        return () -> {
+            Thread self = Thread.currentThread();
+            registerThread(self);
+            LegacyEngine prev = Bridge.bind(this);
+            try {
+                if (!closed) task.run();
+            } catch (Bridge.EngineClosed ignored) {
+            } catch (Throwable error) {
+                onLegacyUncaught(error);
+            } finally {
+                Bridge.unbind(prev);
+                unregisterThread(self);
+            }
+        };
+    }
+    public Thread newThread(String name, Runnable task) {
+        Thread thread = new Thread(wrapContext(task), name);
         thread.setDaemon(true);
-        thread.setContextClassLoader(loader);
-        thread.start();
+        return thread;
+    }
+    public static ScheduledFuture<?> scheduleSharedTick(Runnable task, long initialDelayMs, long periodMs) {
+        return WORLD_TICK_SCHEDULER.scheduleWithFixedDelay(task, initialDelayMs, periodMs, TimeUnit.MILLISECONDS);
+    }
+    public ScheduledFuture<?> scheduleTick(Runnable task, long delayMs) {
+        return WORLD_TICK_SCHEDULER.schedule(() -> {
+            if (closed) return;
+            inFlightTasks.incrementAndGet();
+            LegacyEngine prev = Bridge.bind(this);
+            try {
+                if (!closed) task.run();
+            } catch (Bridge.EngineClosed ignored) {
+            } catch (Throwable error) {
+                if (!closed) onLegacyUncaught(error);
+            } finally {
+                Bridge.unbind(prev);
+                inFlightTasks.decrementAndGet();
+            }
+        }, delayMs, TimeUnit.MILLISECONDS);
+    }
+    private void startGroupThread(String name, Runnable task) {
+        newThread(name, task).start();
     }
     public LiveStats liveStats() { return liveStats(true); }
     /** Như liveStats() nhưng không dựng danh sách túi đồ (bag rỗng, bagUsed vẫn đúng). Dùng cho log/giám sát định kỳ. */
@@ -332,36 +634,37 @@ public final class LegacyEngine implements AutoCloseable {
         return activity;
     }
     public String characterName(){return characterName;}
-    /** Lệnh chẩn đoán RAM: liệt kê các static field (mảng/Vector/Map) lớn nhất của các class game đã nạp trong engine này. */
+    /** Lệnh chẩn đoán RAM: liệt kê các trường state (mảng/Vector/Map) lớn nhất của tài khoản và bảng dùng chung. */
     public List<String> memScan(){
         record Row(long bytes,String text){}
         List<Row> rows=new ArrayList<>();
         int scanned=0;
-        for(String entry:BUNDLE.keySet()){
-            if(!entry.endsWith(".class"))continue;
-            String name=entry.substring(0,entry.length()-6).replace('/','.');
-            if(!((EngineLoader)loader).isLoaded(name))continue;
-            Class<?> c;
-            try{c=Class.forName(name,false,loader);}catch(Throwable t){continue;}
+        for(var entry:REVERSE_STATE_FIELDS.entrySet()){
             scanned++;
-            java.lang.reflect.Field[] fields;
-            try{fields=c.getDeclaredFields();}catch(Throwable t){continue;}
-            for(java.lang.reflect.Field f:fields){
-                if(!java.lang.reflect.Modifier.isStatic(f.getModifiers())||f.getType().isPrimitive())continue;
-                try{
-                    f.setAccessible(true);Object v=f.get(null);if(v==null)continue;
-                    Map<String,Integer> kinds=new TreeMap<>();
-                    long[] w=weigh(v,0,kinds);
-                    if(w[0]<32&&w[1]<16384)continue;
-                    StringBuilder k=new StringBuilder();
-                    kinds.entrySet().stream().sorted((a,b)->b.getValue()-a.getValue()).limit(3).forEach(e->k.append(' ').append(e.getKey()).append('x').append(e.getValue()));
-                    rows.add(new Row(w[1],String.format("%s.%s : %s | %d phần tử | ~%d KB |%s",name,f.getName(),f.getType().getSimpleName(),w[0],w[1]/1024,k)));
-                }catch(Throwable ignored){}
-            }
+            try{
+                Object v=entry.getKey().get(state);if(v==null)continue;
+                Map<String,Integer> kinds=new TreeMap<>();
+                long[] w=weigh(v,0,kinds);
+                if(w[0]<32&&w[1]<16384)continue;
+                StringBuilder k=new StringBuilder();
+                kinds.entrySet().stream().sorted((a,b)->b.getValue()-a.getValue()).limit(3).forEach(e->k.append(' ').append(e.getKey()).append('x').append(e.getValue()));
+                rows.add(new Row(w[1],String.format("%s : %s | %d phần tử | ~%d KB |%s",entry.getValue(),entry.getKey().getType().getSimpleName(),w[0],w[1]/1024,k)));
+            }catch(Throwable ignored){}
+        }
+        for(var entry:SHARED_STATICS.entrySet()){
+            try{
+                Object v=entry.getValue().get(null);if(v==null)continue;
+                Map<String,Integer> kinds=new TreeMap<>();
+                long[] w=weigh(v,0,kinds);
+                if(w[0]<32&&w[1]<16384)continue;
+                StringBuilder k=new StringBuilder();
+                kinds.entrySet().stream().sorted((a,b)->b.getValue()-a.getValue()).limit(3).forEach(e->k.append(' ').append(e.getKey()).append('x').append(e.getValue()));
+                rows.add(new Row(w[1],String.format("[shared] %s : %s | %d phần tử | ~%d KB |%s",entry.getKey(),entry.getValue().getType().getSimpleName(),w[0],w[1]/1024,k)));
+            }catch(Throwable ignored){}
         }
         rows.sort((a,b)->Long.compare(b.bytes(),a.bytes()));
         List<String> out=new ArrayList<>();
-        out.add("Đã quét "+scanned+" class game đã nạp; top static field theo dung lượng ước tính:");
+        out.add("Đã quét "+scanned+" trường state; top field theo dung lượng ước tính:");
         for(int i=0;i<Math.min(30,rows.size());i++)out.add(String.format("%2d. %s",i+1,rows.get(i).text()));
         return out;
     }
@@ -392,12 +695,12 @@ public final class LegacyEngine implements AutoCloseable {
     public Screen screen(){return screen;}
     public boolean ready(){return ready&&!closed;}
     public boolean isOnline(){return ticking&&!closed;}
-    ClassLoader loader(){return loader;}
-    LogicThreadGroup group(){return group;}
+    public PbeStateBase state(){return state;}
+    ClassLoader sharedLoader(){return SHARED_LOADER;}
     public CompletableFuture<Void> rootMenu(){return submit(this::rootMenuNow);}
     public CompletableFuture<Void> nstMenu(){return submit(()->call(null,"m","h",void.class,new Class<?>[0]));}
     public synchronized List<String> messages(){return List.copyOf(messages);}
-    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>150)messages.removeFirst();}trackServerNotice(text);if(gear!=null)gear.onNotice(text);if(trade!=null)trade.onServerNotice(text);if(cave!=null)cave.onNotice(text);}
+    public void onServerNotice(String text){synchronized(this){messages.addLast(text);while(messages.size()>60)messages.removeFirst();}trackServerNotice(text);if(gear!=null)gear.onNotice(text);if(trade!=null)trade.onServerNotice(text);if(cave!=null)cave.onNotice(text);}
     private void trackServerNotice(String text){
         if(text==null||text.isEmpty())return;
         String lower=text.toLowerCase(Locale.ROOT);
@@ -768,7 +1071,7 @@ public final class LegacyEngine implements AutoCloseable {
                 call(bk,"bK","j",void.class,new Class<?>[0]);
             }
         };
-        if(Thread.currentThread().getContextClassLoader()==loader){
+        if(Bridge.currentOrNull()==this){
             reviveAction.run();
         } else {
             submit(reviveAction).get(2,TimeUnit.SECONDS);
@@ -1480,6 +1783,92 @@ public final class LegacyEngine implements AutoCloseable {
     public CompletableFuture<Void> itemChanged(long rev,Form form,Item item,Runnable edit) {
         return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();if(form.itemListener!=null){form.itemListener.itemStateChanged(item);display(form);}});
     }
+    private void drainVisualQueues() {
+        for (Field f : VISUAL_QUEUE_FIELDS) {
+            if (f == null) continue;
+            try {
+                if (f.get(state) instanceof Vector<?> vec) {
+                    if (!vec.isEmpty()) vec.removeAllElements();
+                    if (vec.capacity() > 64) vec.trimToSize();
+                }
+            } catch (Throwable ignored) {}
+        }
+    }
+
+    private static final String[][] DATA_TEMPLATE_FIELDS = {
+        {"bP","a","B"},
+        {"bP","a","[[B"}, {"bP","b","[[B"}, {"bP","a","[J"},
+        {"bP","a","[I"}, {"bP","b","[I"}, {"bP","c","[I"}, {"bP","d","[I"}, {"bP","e","[I"},
+        {"bP","f","[I"}, {"bP","g","[I"}, {"bP","h","[I"}, {"bP","i","[I"}, {"bP","j","[I"},
+        {"am","a","[Lbo;"}, {"bP","a","[LaF;"}, {"bP","a","[Lap;"}, {"bP","a","[Lai;"}, {"bP","a","[Lay;"}
+    };
+    private static final String[][] MAP_TEMPLATE_FIELDS = {
+        {"bP","b","B"}, {"cG","a","[Ljava/lang/String;"}, {"cE","a","[Lbe;"}, {"cD","a","[Lbq;"}
+    };
+    private static final String[][] SKILL_TEMPLATE_FIELDS = {
+        {"bP","c","B"}, {"bP","a","[Lbr;"}, {"bP","a","[Lbd;"}, {"bk","a","Lcy;"}
+    };
+    private static final String[][] ITEM_TEMPLATE_FIELDS = {
+        {"bP","d","B"}, {"bP","a","[Lbp;"}, {"aW","a","Lcy;"}
+    };
+
+    private static String[][] templateSpec(int sub) {
+        return switch (sub) {
+            case -122 -> DATA_TEMPLATE_FIELDS;
+            case -121 -> MAP_TEMPLATE_FIELDS;
+            case -120 -> SKILL_TEMPLATE_FIELDS;
+            case -119 -> ITEM_TEMPLATE_FIELDS;
+            default -> null;
+        };
+    }
+
+    private static TemplateKey templateKey(int sub, byte[] pktBytes) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(pktBytes);
+            return new TemplateKey(sub, pktBytes.length, HexFormat.of().formatHex(digest));
+        } catch (Exception e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    private boolean applyCachedTemplate(int sub, TemplateKey key) {
+        String[][] spec = templateSpec(sub);
+        if (spec == null || key == null) return false;
+        Map<String,Object> values = TEMPLATE_CACHE.get(key);
+        if (values == null) return false;
+        for (String[] def : spec) {
+            Field f = STATE_FIELDS.get(def[0] + '#' + def[1] + '#' + fdToJavaName(def[2]));
+            Object val = values.get(def[0] + '#' + def[1] + '#' + def[2]);
+            if (f != null && val != null) {
+                if (sub == -122 && "bP".equals(def[0]) && "a".equals(def[1]) && ("[Lap;".equals(def[2]) || "[Lai;".equals(def[2]) || "[Lay;".equals(def[2]))) {
+                    ensureClassInit("bP");
+                } else {
+                    ensureClassInit(def[0]);
+                }
+                try { f.set(state, val); } catch (IllegalAccessException ignored) {}
+            }
+        }
+        return true;
+    }
+
+    private void cacheParsedTemplates(int sub, TemplateKey key) {
+        String[][] spec = templateSpec(sub);
+        if (spec == null || key == null) return;
+        Map<String,Object> snapshot = new HashMap<>(spec.length * 2);
+        for (String[] def : spec) {
+            Field f = STATE_FIELDS.get(def[0] + '#' + def[1] + '#' + fdToJavaName(def[2]));
+            if (f != null) {
+                try {
+                    Object val = f.get(state);
+                    if (val != null) snapshot.put(def[0] + '#' + def[1] + '#' + def[2], val);
+                } catch (IllegalAccessException ignored) {}
+            }
+        }
+        if (!snapshot.isEmpty()) {
+            TEMPLATE_CACHE.put(key, Collections.unmodifiableMap(snapshot));
+        }
+    }
+
     public void receive(Protocol.Packet packet) {
         if(closed)return;
         if(pendingBytes.addAndGet(packet.size())>16*1024*1024){pendingBytes.addAndGet(-packet.size());fatal.accept("Dữ liệu chờ xử lý vượt 16 MB");return;}
@@ -1491,8 +1880,18 @@ public final class LegacyEngine implements AutoCloseable {
                 if(dailyQuest!=null&&!dailyQuest.beforeReceive(packet))return;
                 if(cave!=null&&!cave.beforeReceive(packet))return;
                 Protocol.Packet pkt=gear!=null?gear.normalizeIncoming(packet):packet;
-                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytesInternal());
-                call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
+                byte[] raw=pkt.bytes();
+                int sub = (pkt.command()==-28 && raw.length>0) ? raw[0] : 256;
+                TemplateKey tplKey = (sub==-122||sub==-121||sub==-120||sub==-119) ? templateKey(sub, raw) : null;
+                boolean templateReused = tplKey != null && applyCachedTemplate(sub, tplKey);
+                if (!templateReused) {
+                    Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),raw);
+                    call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
+                    if (tplKey != null) {
+                        cacheParsedTemplates(sub, tplKey);
+                    }
+                }
+                drainVisualQueues();
                 if(auto50!=null)auto50.received(pkt);
                 if(gear!=null)gear.received(pkt);
                 if(trade!=null)trade.received(pkt);
@@ -1504,18 +1903,68 @@ public final class LegacyEngine implements AutoCloseable {
             finally{pendingBytes.addAndGet(-packet.size());}
         }); }catch(RejectedExecutionException e){pendingBytes.addAndGet(-packet.size());if(!closed)fatal.accept("Hàng đợi nhận của logic client đầy");}
     }
+    private void scheduleNextWorldTick(long delayMs) {
+        if (closed || !ticking) return;
+        worldTickFuture = WORLD_TICK_SCHEDULER.schedule(this::runWorldTick, Math.max(15L, Math.min(250L, delayMs)), TimeUnit.MILLISECONDS);
+    }
+    private void runWorldTick() {
+        if (closed || !ticking) return;
+        inFlightTasks.incrementAndGet();
+        LegacyEngine prev = Bridge.bind(this);
+        try {
+            if (closed || !ticking) return;
+            checkAuto50();
+            drainVisualQueues();
+            long nextDelay = (Long) worldTickMethod.invoke(canvasInstance);
+            if (nextDelay >= 0 && !closed && ticking) {
+                scheduleNextWorldTick(nextDelay);
+            }
+        } catch (Bridge.EngineClosed ignored) {
+        } catch (Throwable error) {
+            Throwable cause = error instanceof InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : error;
+            if (!closed && !(cause instanceof Bridge.EngineClosed)) {
+                onLegacyUncaught(cause);
+                scheduleNextWorldTick(250L);
+            }
+        } finally {
+            Bridge.unbind(prev);
+            inFlightTasks.decrementAndGet();
+        }
+    }
+    private void runWatchTick() {
+        if (closed || !ticking) return;
+        inFlightTasks.incrementAndGet();
+        LegacyEngine prev = Bridge.bind(this);
+        try {
+            if (closed || !ticking) return;
+            boolean keep = (Boolean) watchTickMethod.invoke(null);
+            if (!keep) {
+                ScheduledFuture<?> wf = watchTickFuture;
+                if (wf != null) wf.cancel(false);
+            }
+        } catch (Bridge.EngineClosed ignored) {
+        } catch (Throwable error) {
+            Throwable cause = error instanceof InvocationTargetException ite && ite.getCause() != null ? ite.getCause() : error;
+            if (!closed && !(cause instanceof Bridge.EngineClosed)) onLegacyUncaught(cause);
+        } finally {
+            Bridge.unbind(prev);
+            inFlightTasks.decrementAndGet();
+        }
+    }
     public void online(){
         if(closed)return;
         try{receiver.execute(()->submit(()->{
         if(ticking)return;ticking=true;
         sanitizeAutoPartyConfig();
-        call(null,"A","n",void.class,new Class<?>[0]);
+        call(null,"A","pbeWatchInit",void.class,new Class<?>[0]);
+        set(null,"a","k",boolean.class,true);
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
-        Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
-        // The world and receiver threads keep the group alive; idle menu workers need not retain a native stack.
-        worker.setKeepAliveTime(30,TimeUnit.SECONDS);
-        worker.allowCoreThreadTimeOut(true);
+        canvasInstance=canvas;
+        worldTickMethod=cachedMethod("a","pbeTick",long.class);
+        watchTickMethod=cachedMethod("A","pbeWatchTick",boolean.class);
+        scheduleNextWorldTick(15L);
+        watchTickFuture=WORLD_TICK_SCHEDULER.scheduleWithFixedDelay(this::runWatchTick,2000L,2000L,TimeUnit.MILLISECONDS);
         if((dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect())||(cave!=null&&cave.shouldResumeOnReconnect())){
             resumePkNegative=false;
             try{set(null,"A","a",type("c"),null);}catch(Throwable ignored){}
@@ -1530,7 +1979,7 @@ public final class LegacyEngine implements AutoCloseable {
         resuming=true;
         resumeComplete=false;
         if(gear!=null)gear.resetKojinBlocked();
-        Thread thread=new Thread(group,()->{
+        Thread thread=newThread("pbe-auto-resume",()->{
             try{
                 if(cave!=null&&cave.shouldResumeOnReconnect()){
                     long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
@@ -1653,8 +2102,8 @@ public final class LegacyEngine implements AutoCloseable {
             }catch(InterruptedException e){Thread.currentThread().interrupt();}
             catch(Exception e){if(!closed)notice("Không khôi phục được auto sau khi đăng nhập lại: "+Objects.toString(e.getMessage(),e.getClass().getSimpleName()));}
             finally{resuming=false;}
-        },"pbe-auto-resume");
-        thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+        });
+        thread.start();
     }
     static String normalizeLegacyCommand(String cmd) {
         if (cmd == null) return "";
@@ -2086,13 +2535,16 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public synchronized byte[] record(String name) {
         byte[] b=records.get(name);
-        if(b==null&&persistent(name))try {Path f=recordPath(name);if(Files.exists(f)&&Files.size(f)<=1_000_000){b=Files.readAllBytes(f);records.put(name,b);}}catch(IOException e){events.accept("Không đọc được cài đặt client: "+name);}
-        return b==null?null:b.clone();
+        if(b==null&&persistent(name))try {Path f=recordPath(name);if(Files.exists(f)&&Files.size(f)<=1_000_000){b=Files.readAllBytes(f);if(!"GearBaitHistory".equals(name))records.put(name,b);}}catch(IOException e){events.accept("Không đọc được cài đặt client: "+name);}
+        if(b==null)return null;
+        return b.clone();
     }
     public synchronized void record(String name,byte[] value)throws IOException {
         if(closed)throw new IOException("Engine closed");
         if(value!=null&&value.length>8_000_000)throw new IOException("Record too large");
-        if(value==null)records.remove(name);else records.put(name,value.clone());
+        if(TRANSIENT_LEGACY_RECORDS.contains(name))return;
+        if(value==null)records.remove(name);
+        else if(!"GearBaitHistory".equals(name))records.put(name,value.clone());
         if(persistent(name)) try {Files.createDirectories(root);Path path=recordPath(name);if(value==null)Files.deleteIfExists(path);else {Path temp=Files.createTempFile(root,"setting-",".tmp");try{Files.write(temp,value);Files.move(temp,path,StandardCopyOption.REPLACE_EXISTING,StandardCopyOption.ATOMIC_MOVE);}finally{Files.deleteIfExists(temp);}}}catch(IOException e){settingFailure=new IOException("Không lưu được cài đặt client: "+name,e);notice(settingFailure.getMessage());throw settingFailure;}
     }
     public long nextScheduledOnDelayMillis(){
@@ -2115,7 +2567,7 @@ public final class LegacyEngine implements AutoCloseable {
     }
     private boolean persistent(String name){return Set.of("blockList","grList","pkList","iuList","GuiExtras","GearSettings","GearBaitHistory","TradeSettings","DailyQuestSettings","CaveSettings","autoOnOff","vjvjAs50Cfg","vjAs50St").contains(name)||(name.startsWith("vj")&&SETTINGS.contains(name.substring(2)));}
     private Path recordPath(String name){return root.resolve(Base64.getUrlEncoder().withoutPadding().encodeToString(name.getBytes(java.nio.charset.StandardCharsets.UTF_8))+".bin");}
-    public void awaitIdle()throws Exception {receiver.submit(()->{}).get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
-    public int threadCount(){return group.activeCount();}
-    @Override public void close(){closed=true;ready=false;if(cave!=null)cave.stop();if(dailyQuest!=null)dailyQuest.stop();if(trade!=null)trade.close();if(gear!=null)gear.close();group.handler=null;worker.shutdownNow();receiver.shutdownNow();group.interrupt();records.clear();typeCache.clear();methodCache.clear();fieldCache.clear();Bridge.engines.remove(loader);screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
+    public void awaitIdle()throws Exception {receiver.awaitEmpty().get(10,TimeUnit.SECONDS);submit(()->{}).get(10,TimeUnit.SECONDS);}
+    public int threadCount(){return activeThreads.size()+inFlightTasks.get();}
+    @Override public void close(){closed=true;ready=false;ticking=false;ScheduledFuture<?> wf=worldTickFuture;if(wf!=null)wf.cancel(false);ScheduledFuture<?> wtf=watchTickFuture;if(wtf!=null)wtf.cancel(false);if(cave!=null)cave.close();if(dailyQuest!=null)dailyQuest.stop();if(trade!=null)trade.close();if(gear!=null)gear.close();worker.shutdownNow();receiver.shutdownNow();for(Thread t:activeThreads)t.interrupt();records.clear();screen=new Screen(revision.incrementAndGet(),"Phiên đã đóng",List.of(),null,null,0,"");}
 }

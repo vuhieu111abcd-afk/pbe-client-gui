@@ -294,7 +294,7 @@ public final class DailyQuestRuntime {
             e.notice("[NVHN] Kết nối lại khi đang dở bước khôi phục bãi gốc -> Tạm dừng auto 'p', tiếp tục về làng gốc ltd và ra bãi cày!");
             running = true;
             farmRestored = false;
-            executionThread = new Thread(() -> {
+            executionThread = e.newThread("pbe-daily-quest-return-" + System.currentTimeMillis(), () -> {
                 try {
                     long waitMap = System.currentTimeMillis() + 5000;
                     while (!e.isClosed() && (e.liveStats() == null || e.liveStats().mapId() < 0) && System.currentTimeMillis() < waitMap) {
@@ -306,9 +306,7 @@ public final class DailyQuestRuntime {
                 } finally {
                     running = false;
                 }
-            }, "pbe-daily-quest-return-" + System.currentTimeMillis());
-            executionThread.setDaemon(true);
-            executionThread.setContextClassLoader(e.loader());
+            });
             executionThread.start();
             return;
         }
@@ -358,9 +356,7 @@ public final class DailyQuestRuntime {
         inProgress = true;
         saveSettings();
         currentStep = "Khởi động tiến trình";
-        executionThread = new Thread(this::runSequence, "pbe-daily-quest-" + System.currentTimeMillis());
-        executionThread.setDaemon(true);
-        executionThread.setContextClassLoader(e.loader());
+        executionThread = e.newThread("pbe-daily-quest-" + System.currentTimeMillis(), this::runSequence);
         executionThread.start();
     }
 

@@ -40,9 +40,9 @@ public final class GearRuntime {
     private boolean waitingForBait;
     private int dropMap=-1;
     private final Set<Object> dropped=Collections.newSetFromMap(new IdentityHashMap<>());
-    private final Map<Object, Long> skipUntil=new WeakHashMap<>();
+    private final Map<Object, Long> skipUntil=new IdentityHashMap<>();
     private final Map<String, Long> skipItemKeys=new HashMap<>();
-    private final Map<Integer, Long> skipUpgradeTemplateId=new HashMap<>();
+    private final Map<Integer, Long> skipUpgradeTemplateId=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<Integer, Integer> upgradeTimeouts=new HashMap<>();
     private int consecutiveUpgradeTimeouts;
     private volatile String lastPendingNotice="";
@@ -68,31 +68,33 @@ public final class GearRuntime {
     private boolean zoneGivenUp;
     private int currentMapTracker=-1;
     private final java.util.concurrent.atomic.AtomicBoolean inTick=new java.util.concurrent.atomic.AtomicBoolean();
-    private volatile Thread pauseTicker;
+    private volatile java.util.concurrent.ScheduledFuture<?> pauseTicker;
 
     private void ensurePauseTicker(){
         if(!e.isOnline())return;
-        Thread cur=pauseTicker;
-        if(cur!=null&&cur.isAlive())return;
+        var cur=pauseTicker;
+        if(cur!=null&&!cur.isDone())return;
         synchronized(this){
             if(!e.isOnline())return;
-            if(pauseTicker!=null&&pauseTicker.isAlive())return;
-            pauseTicker=new Thread(e.group(),()->{
-                while(!e.closed&&enabled&&isPausingAuto()){
-                    try{
-                        tick();
-                    }catch(Throwable ignored){}
-                    try{
-                        Thread.sleep(250);
-                    }catch(InterruptedException ex){
-                        break;
+            if(pauseTicker!=null&&!pauseTicker.isDone())return;
+            schedulePauseTick(25L);
+        }
+    }
+    private void schedulePauseTick(long delayMs){
+        if(e.closed||!enabled||!e.isOnline()||!rawPausingAuto())return;
+        pauseTicker=e.scheduleTick(()->{
+            if(e.closed||!enabled||!e.isOnline()||!rawPausingAuto())return;
+            try{
+                tick();
+            }catch(Throwable ignored){}
+            if(!e.closed&&enabled&&e.isOnline()&&rawPausingAuto()){
+                synchronized(this){
+                    if(!e.closed&&enabled&&e.isOnline()&&rawPausingAuto()){
+                        schedulePauseTick(250L);
                     }
                 }
-            },"pbe-gear-pause-ticker");
-            pauseTicker.setDaemon(true);
-            pauseTicker.setContextClassLoader(e.loader());
-            pauseTicker.start();
-        }
+            }
+        },delayMs);
     }
 
     boolean isKojinBlocked(){return kojinBlocked;}
@@ -168,23 +170,18 @@ public final class GearRuntime {
         villageCheckLogged=false;
         resetZoneSwitch();
     }
-    public boolean isPausingAuto(){
+    private boolean rawPausingAuto(){
         if(!enabled)return false;
         if(e.cave()!=null&&(e.cave().isRunning()||e.cave().shouldResumeOnReconnect()))return false;
         if(e.dailyQuest()!=null&&(e.dailyQuest().isRunning()||e.dailyQuest().isInProgress()||e.dailyQuest().pendingReturnToFarm())){
             if(e.dailyQuest().pendingReturnToFarm())return false;
             int map=-1;
             try{map=(Short)get(null,"cG","a",short.class);}catch(Throwable ignored){}
-            if(map==10&&inVillageMaintenance&&!returningToVillage&&!returningToFarm){
-                if(!e.closed)ensurePauseTicker();
-                return true;
-            }
-            return false;
+            return map==10&&inVillageMaintenance&&!returningToVillage&&!returningToFarm;
         }
         boolean inVillage=false;
         try{inVillage=village();}catch(Throwable ignored){}
         if(returningToVillage||returningToFarm||(inVillage&&inVillageMaintenance)){
-            if(!e.closed)ensurePauseTicker();
             return true;
         }
         boolean hasFarm=hasFarmDestination();
@@ -192,10 +189,14 @@ public final class GearRuntime {
             try{
                 if(isTaskRemappingToMonsterMap(active()))return false;
             }catch(Throwable ignored){}
-            if(!e.closed)ensurePauseTicker();
             return true;
         }
         return false;
+    }
+    public boolean isPausingAuto(){
+        if(!rawPausingAuto())return false;
+        if(!e.closed)ensurePauseTicker();
+        return true;
     }
     void cancelReturn(){
         pending=null;
@@ -225,8 +226,9 @@ public final class GearRuntime {
             bagCache.clear();
             lastBagArray=null;
         }
-        Thread t=pauseTicker;
-        if(t!=null)t.interrupt();
+        var t=pauseTicker;
+        if(t!=null)t.cancel(false);
+        pauseTicker=null;
     }
     int getZoneTries(){return zoneTries;}
     boolean isZoneGivenUp(){return zoneGivenUp;}
@@ -506,11 +508,12 @@ public final class GearRuntime {
             return null;
         }
     }
-    private final Set<Object> inspectedItems=Collections.newSetFromMap(new WeakHashMap<>());
+    private final Set<Object> inspectedItems=Collections.newSetFromMap(new IdentityHashMap<>());
     private final Map<String, Long> equipSkipKeys=new HashMap<>();
     private CachedGearStats[] wornCache=new CachedGearStats[32];
     private final Map<Integer, CachedGearStats> bagCache=new HashMap<>();
     private Object[] lastBagArray;
+    private long lastCachePruneAt;
 
     private static final class CachedOption {
         final int id,category,param;
@@ -718,7 +721,32 @@ public final class GearRuntime {
                     }
                 }
             }
+            pruneGearCachesIfDue(worn,bag,System.currentTimeMillis());
         }catch(Throwable ignored){}
+    }
+    private void pruneGearCachesIfDue(Object[] worn,Object[] bag,long now){
+        if(now-lastCachePruneAt<10_000L)return;
+        lastCachePruneAt=now;
+        synchronized(skipUntil){
+            if(worn!=null&&bag!=null&&(!inspectedItems.isEmpty()||!skipUntil.isEmpty())){
+                Set<Object> live=Collections.newSetFromMap(new IdentityHashMap<>());
+                for(Object it:worn)if(it!=null)live.add(it);
+                for(Object it:bag)if(it!=null)live.add(it);
+                Pending p=pending;
+                if(p!=null&&p.item!=null)live.add(p.item);
+                if(toWear!=null)live.add(toWear);
+                if(baitItem!=null)live.add(baitItem);
+                List<Object> combine=pendingCombinePair;
+                if(combine!=null)for(Object it:combine)if(it!=null)live.add(it);
+                inspectedItems.retainAll(live);
+                skipUntil.entrySet().removeIf(en->now>=en.getValue()||!live.contains(en.getKey()));
+            }else if(!skipUntil.isEmpty()){
+                skipUntil.entrySet().removeIf(en->now>=en.getValue());
+            }
+            if(!skipItemKeys.isEmpty())skipItemKeys.entrySet().removeIf(en->now>=en.getValue());
+            if(!equipSkipKeys.isEmpty())equipSkipKeys.entrySet().removeIf(en->now>=en.getValue());
+        }
+        if(!skipUpgradeTemplateId.isEmpty())skipUpgradeTemplateId.entrySet().removeIf(en->now>=en.getValue());
     }
     void syncGearCachesNow(Object me){
         syncGearCaches(me);
@@ -752,7 +780,7 @@ public final class GearRuntime {
     Protocol.Packet normalizeIncoming(Protocol.Packet packet){
         if(packet==null||packet.command()!=42||packet.size()<2)return packet;
         try{
-            byte[] raw=packet.bytesInternal();
+            byte[] raw=packet.bytes();
             int rawType=raw[0]&0xFF;
             int slot=raw[1]&0xFF;
             Pending p=pending;
@@ -789,7 +817,7 @@ public final class GearRuntime {
     private void ensureItemInfoDecoded(Pending p,Protocol.Packet packet){
         if(packet==null||packet.command()!=42||packet.size()<2)return;
         try{
-            byte[] raw=packet.bytesInternal();
+            byte[] raw=packet.bytes();
             int uiType=raw[0]&0xFF;
             int slot=raw[1]&0xFF;
             int containerType=(uiType==5)?5:3;
@@ -886,16 +914,6 @@ public final class GearRuntime {
         if(key==null)return;
         synchronized(skipUntil){
             equipSkipKeys.put(key,System.currentTimeMillis()+ms);
-        }
-    }
-    void pruneExpiredSkips(){
-        long now=System.currentTimeMillis();
-        synchronized(skipUntil){
-            skipUntil.values().removeIf(until->now>=until);
-            skipItemKeys.values().removeIf(until->now>=until);
-            equipSkipKeys.values().removeIf(until->now>=until);
-            // Also expunge stale weak keys even when no item lookup follows a drop/map change.
-            inspectedItems.size();
         }
     }
     private boolean isInspected(Object item){
@@ -1618,7 +1636,6 @@ public final class GearRuntime {
     boolean tick()throws Exception {
         if(!inTick.compareAndSet(false,true))return false;
         try{
-            pruneExpiredSkips();
             Object task=active();
             if(task!=null)processOtherPlayerDrops();
             if(task==null&&!returningToVillage&&!returningToFarm&&!inVillageMaintenance)remapReviving=false;
@@ -2957,7 +2974,7 @@ public final class GearRuntime {
     }
     boolean allowPacket(Protocol.Packet packet)throws Exception{
         if(baitItem==null&&!baitEnabled)return true;
-        int cmd=packet.command();byte[] data=packet.bytesInternal();
+        int cmd=packet.command();byte[] data=packet.bytes();
         if(baitItem!=null&&data.length>0){
             int index=data[0]&255;
             Object me=player();
@@ -3037,16 +3054,25 @@ public final class GearRuntime {
         baitKind=-1;
         pendingSplitBaitAfterMain=false;
         pendingCombinePair=null;
+        pending=null;
+        toWear=null;
+        unequippedBodyItems.clear();
+        upgradeTimeouts.clear();
+        skipUpgradeTemplateId.clear();
+        synchronized(dropped){dropped.clear();}
         synchronized(baitHistory){baitHistory.clear();}
         synchronized(skipUntil){
-            skipUntil.clear();skipItemKeys.clear();equipSkipKeys.clear();inspectedItems.clear();
-            bagCache.clear();Arrays.fill(wornCache,null);lastBagArray=null;
+            skipUntil.clear();
+            skipItemKeys.clear();
+            equipSkipKeys.clear();
+            inspectedItems.clear();
+            Arrays.fill(wornCache,null);
+            bagCache.clear();
+            lastBagArray=null;
         }
-        synchronized(dropped){dropped.clear();}
-        synchronized(otherPlayerDrops){otherPlayerDrops.clear();}
-        skipUpgradeTemplateId.clear();upgradeTimeouts.clear();unequippedBodyItems.clear();
-        Thread t=pauseTicker;
-        if(t!=null)t.interrupt();
+        var t=pauseTicker;
+        if(t!=null)t.cancel(false);
+        pauseTicker=null;
     }
     private void moveToNpc(Object npc){
         if(npc==null)return;
@@ -3554,7 +3580,7 @@ public final class GearRuntime {
         }
         if(p==null)return;
         if(cmd==30&&packet.size()>0){
-            int b0=packet.bytesInternal()[0]&0xFF;
+            int b0=packet.bytes()[0]&0xFF;
             if(p.action==Action.OPEN_STONE&&b0!=11&&b0!=12){
                 e.notice("[Đập đồ riêng] Server gửi opcode 30 type="+b0+" (chờ 11 hoặc 12 cho OPEN_STONE)");
             } else if(p.action==Action.OPEN_UPGRADE&&b0!=10){
@@ -3571,16 +3597,16 @@ public final class GearRuntime {
             e.notice("[Đập đồ riêng] Nhận phản hồi chỉ số trang bị (opcode 42, size="+packet.size()+")");
         }
         boolean ack=switch(p.action){
-            case INFO -> cmd==42&&(packet.size()<2||(packet.bytesInternal()[1]&0xFF)==p.slot);
+            case INFO -> cmd==42&&(packet.size()<2||(packet.bytes()[1]&0xFF)==p.slot);
             case DROP -> {
-                if(cmd!=-12||packet.size()<7||(packet.bytesInternal()[0]&255)!=p.slot)yield false;
+                if(cmd!=-12||packet.size()<7||(packet.bytes()[0]&255)!=p.slot)yield false;
                 boolean gone=exactBagSlot(player(),p.item)<0;
                 if(gone){synchronized(skipUntil){bagCache.remove(p.slot);}}
                 yield gone;
             }
             case SELL -> {
                 if(cmd!=14)yield false;
-                int soldSlot=packet.size()>=1?(packet.bytesInternal()[0]&0xFF):-1;
+                int soldSlot=packet.size()>=1?(packet.bytes()[0]&0xFF):-1;
                 if(soldSlot>=0&&soldSlot!=p.slot)yield false;
                 Object meObj=player();
                 if(meObj!=null&&soldSlot==p.slot){
@@ -3599,9 +3625,9 @@ public final class GearRuntime {
             }
             case UNEQUIP -> cmd==15&&bagSlot(player(),p.item)>=0;
             case EQUIP -> cmd==11&&(exactBagSlot(player(),p.item)<0||worn(player(),p.item));
-            case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytesInternal()[0]==10;
-            case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytesInternal()[0]==11||packet.bytesInternal()[0]==12);
-            case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytesInternal()[0]==13;
+            case OPEN_UPGRADE -> cmd==30&&packet.size()>0&&packet.bytes()[0]==10;
+            case OPEN_STONE -> cmd==30&&packet.size()>0&&(packet.bytes()[0]==11||packet.bytes()[0]==12);
+            case OPEN_SPLIT -> cmd==30&&packet.size()>0&&packet.bytes()[0]==13;
             case SPLIT -> cmd==22&&bagSlot(player(),p.item)==p.slot&&number(p.item,"aS","f")==0;
             case UPGRADE -> cmd==21&&packet.size()>=1;
             case STONE -> cmd==20&&packet.size()>=1;
@@ -3629,14 +3655,14 @@ public final class GearRuntime {
                     if(k>=0&&k<10)roundTriedSlots.add(k);
                 }catch(Throwable ignored){}
                 try{upgradeTimeouts.remove(id(p.item));}catch(Exception ignored){}
-                int resByte=packet.bytesInternal()[0]&0xFF;
+                int resByte=packet.bytes()[0]&0xFF;
                 boolean success=(resByte==1);
                 int newLevel;
                 if(success){
-                    newLevel=packet.bytesInternal().length>=14?(packet.bytesInternal()[13]&0xFF):(p.fromUpgrade+1);
+                    newLevel=packet.bytes().length>=14?(packet.bytes()[13]&0xFF):(p.fromUpgrade+1);
                 }else{
-                    if(packet.bytesInternal().length>=14){
-                        newLevel=packet.bytesInternal()[13]&0xFF;
+                    if(packet.bytes().length>=14){
+                        newLevel=packet.bytes()[13]&0xFF;
                     }else{
                         int curr=number(p.item,"aS","f");
                         if(curr<p.fromUpgrade)newLevel=curr;
@@ -3680,7 +3706,7 @@ public final class GearRuntime {
                     for(int i=0;i<tray.length;i++)tray[i]=null;
                     try{e.set(null,"bP","y",tray.getClass(),tray);}catch(Exception ignored){}
                 }
-                boolean success=(packet.bytesInternal()[0]==1);
+                boolean success=(packet.bytes()[0]==1);
                 e.notice("[Đập đồ riêng] Server phản hồi luyện đá: "+(success?"THÀNH CÔNG":"THẤT BẠI"));
                 closeFurnace();
             }
@@ -3689,7 +3715,7 @@ public final class GearRuntime {
                 for(Object drop:((Vector<?>)get(null,"bP","k",e.type("cv"))).toArray())if(number(drop,"cB","g")==groundId){synchronized(dropped){if(dropped.size()<256)dropped.add(drop);}skipDropped(drop);}
             }
             if(p.action==Action.UPGRADE&&p.track){
-                boolean success=packet.bytesInternal()[0]==1;
+                boolean success=packet.bytes()[0]==1;
                 if(success!=(number(p.item,"aS","f")>p.fromUpgrade)){halt("Trạng thái thành công/cấp nâng không khớp");return;}
                 if(p.isBaitBurn){
                     GearSeedSearch.AdvanceResult res=seeds.advanceRoll(p.percent,success);
@@ -3719,7 +3745,7 @@ public final class GearRuntime {
                 }
             }
             if(p.action==Action.STONE&&p.track){
-                int result=packet.bytesInternal()[0];
+                int result=packet.bytes()[0];
                 if(result!=0&&result!=1){halt("Mã kết quả luyện đá không hợp lệ cho chuỗi RNG");return;}
                 try{recordBait(p,result==1);}catch(Exception ex){halt("Không ghi được kết quả luyện đá vào chuỗi RNG: "+ex.getMessage());}
             }

@@ -38,7 +38,7 @@ Repo private cần GitHub CLI đã đăng nhập hoặc SSH key. Dùng SSH: `git
 java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 ```
 
-Sau build, chạy chỉ cần Java. `./run-headless.sh` bật Java không đồ họa, `SerialGC`, heap ban đầu 16 MB và trần heap mặc định 256 MB (`PBE_XMX=384m ./run-headless.sh` để đổi). JAR chạy trực tiếp cũng mặc định vào CLI nhưng không nhận các tham số launcher này nếu không tự truyền cho JVM.
+Sau build, chạy chỉ cần Java. `./run-headless.sh` bật Java không đồ họa, `SerialGC`, và heap ban đầu 16 MB. JAR chạy trực tiếp cũng mặc định vào CLI.
 
 Thêm tài khoản rồi đăng nhập. Bỏ qua mật khẩu ở lệnh `\add`: khi đăng nhập CLI sẽ hỏi mật khẩu trong terminal; terminal hỗ trợ `Console.readPassword` sẽ không hiện ký tự khi nhập.
 
@@ -58,7 +58,6 @@ Nhập `\help` để xem danh sách đầy đủ. Lệnh hay dùng:
 | `\add <tên> <user> --proxy <host:port:user:pass>`, `\proxy` | Thêm account với proxy riêng, hoặc xem proxy đã lưu của account đang chọn |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối hoặc ngắt kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Chọn nhân vật và xem trạng thái |
-| `\memory [gc]`, `\memscan [tên/số]` | Đo RSS/heap/metaspace online; quét static collection của engine |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Mở menu chính, NST, Auto 10/20 hoặc Auto50 |
 | `dapdo`, `\dapdo` | Mở cài đặt lọc đồ, nâng trang bị đang mặc theo giới hạn thật, chạy kèm auto |
 | `cd50`, `as50`, `auto50 on`, `auto50 off`, `\messages` | Cài đặt, bật/tắt và xem thông báo Auto50 |
@@ -162,29 +161,9 @@ java -Dfile.encoding=UTF-8 -jar dist/PBE-Client.jar
 ## Dữ liệu và RAM
 
 - Hồ sơ và cài đặt nằm ở `~/.pbe-client/`, tách khỏi thư mục clone. Muốn chuyển cấu hình từ Mac sang VPS, tự sao chép thư mục này qua kênh riêng; không commit vào repo. Cần nhập lại mật khẩu trên VPS.
-- Nhiều tài khoản chạy chung một tiến trình. Mở 100 tiến trình Java riêng sẽ nhân bộ nhớ nền lên nhiều lần.
-- Bản headless hiện tại chia sẻ template bất biến cùng server/version, sửa leak vòng đời Hang động, không giữ strong reference tới item đã rời world trong auto đập/nhặt đồ, dọn cooldown hết hạn, cho worker menu idle thoát sau 30 giây và giảm bản sao buffer gói tin.
-- Dùng `\memory` để xem RSS hiện tại/đỉnh, heap, metaspace, class và thread của **tiến trình online**. `\memory gc` chạy full GC có chủ đích để phân biệt object còn được giữ với RSS chưa trả OS; lệnh này có thể làm auto dừng nhịp ngắn. `\memscan <tài khoản>` ước lượng static collection lớn của một engine.
-- `session-log.txt` tự ghi một dòng `[MEMORY]` mỗi 60 giây. Đo với account và auto thật, so sánh lúc ổn định, sau 30–60 phút và sau reconnect/logout; không dùng bài 100 engine offline để suy ra RAM online.
-- Chưa nghiệm thu 100 account online dưới 500 MB và chưa thể cam kết dưới 200 MB. Mỗi account vẫn cần classloader/static state riêng để cô lập game; nếu `\memory gc` cho thấy heap/metaspace vẫn tăng liên tục, gửi các dòng `[MEMORY]` kèm số account, loại auto và thời điểm đo.
-
-### Kết quả live 2 account · 30 phút auto — 08/12/2026
-
-Đo trên macOS, Java 17, hai account thật trong **cùng một tiến trình**, server `nj3.teamobi.com:14444`, `SerialGC`, `-Xms16m -Xmx256m -Xss512k`. Account A Lv45/Quạt và account B Lv24/Phi Tiêu tự chọn nhân vật, chạy `ts` 10 phút → `nvhn` 10 phút → Auto50 10 phút với cấu hình đúng phái. Auto50 bật nhặt/đập đồ, cộng điểm, thức ăn và tùy chọn reconnect. Cả hai đều nhận/trả NVHN và vào trạng thái `AUTO LEVEL 50`; `nvhn stop`, `auto50 off`, logout đều hoàn tất.
-
-RSS được đọc từ `ps` 10 giây/lần, peak lấy từ `/usr/bin/time -l`; không dùng benchmark offline. Có **186 mẫu** cho toàn phiên, trong đó 181 mẫu thuộc 30 phút auto. [Dữ liệu RSS thô](client-gui/docs/live-rss-2026-12-08.csv).
-
-| Giai đoạn | Số mẫu | RSS đầu → cuối (MiB) | Min–max (MiB) | Trung bình (MiB) |
-|---|---:|---:|---:|---:|
-| `ts` · 08:37:45–08:47:47 UTC | 61 | 81,2 → 92,4 | 81,2–92,4 | 90,2 |
-| `nvhn` · 08:47:47–08:57:57 UTC | 60 | 95,6 → 93,3 | 93,2–96,5 | 94,0 |
-| Auto50 · 08:57:57–09:07:57 UTC | 60 | 93,9 → 93,7 | 79,8–94,3 | 86,1 |
-| Cả 30 phút auto | 181 | 81,2 → 93,7 | 79,8–96,5 | 90,1 |
-
-- **Peak RSS của tiến trình: 101.351.424 byte = 96,6 MiB (~101,4 MB)** cho 2 account. Đây là số đo thực tế của một tiến trình, không phải RAM cộng dồn hai tiến trình.
-- Sau logout + full GC: heap used **15,9 → 7,0 MiB**, metaspace used **14,0 → 10,2 MiB**, loaded classes **3.494 → 3.122**, cumulative unloaded classes **128 → 500**, threads **12**. Điều này xác nhận object/class được giải phóng; `/usr/bin/time` chỉ ghi peak, không được dùng để suy ra RSS cuối sau GC.
-- Live test cũng phát hiện và đã sửa `auto50 on` bị mở nhầm menu, `as50` không được nhận diện, `\nvhn stop`/`\cave stop` giữ trạng thái resume, và password game bị ghi vào hồ sơ. Bản hiện tại không lưu password và tự xóa key password khỏi hồ sơ cũ khi nạp.
-- Kết quả 30 phút không chứng minh hết leak dài hạn và **không được nhân tuyến tính lên 100 account**. Mục tiêu 100 account dưới 500 MB hoặc 200 MB vẫn cần một bài live test riêng trên VPS.
+- Nhiều tài khoản chạy chung một tiến trình GUI. Mở 100 cửa sổ Java riêng sẽ nhân bộ nhớ nền lên nhiều lần.
+- Người dùng đo bản 1.2 khi auto: khoảng 145 MB cho 2 tài khoản, khoảng 155 MB khi thêm tài khoản thứ 3. Đây là số đo người dùng cung cấp, chưa phải benchmark VPS/100 tài khoản.
+- Chưa cam kết 100 tài khoản trong 500 MB. Đo lại theo nhóm 5–10 tài khoản trên VPS với loại auto thực tế.
 
 ## Kiểm thử và tài liệu
 
@@ -193,4 +172,4 @@ cd client-gui
 sh build.sh test
 ```
 
-Bộ test tự động dùng server mô phỏng trên loopback. Nghiệm thu live 2 account 30 phút được ghi riêng ở mục Dữ liệu và RAM phía trên. Xem [hướng dẫn chức năng](client-gui/README.md) và [kết quả xác minh](client-gui/docs/VERIFICATION.md).
+Kiểm thử dùng server mô phỏng trên loopback, không đăng nhập server thật. Xem [hướng dẫn chức năng](client-gui/README.md) và [kết quả xác minh](client-gui/docs/VERIFICATION.md).

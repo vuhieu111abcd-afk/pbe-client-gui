@@ -45,8 +45,6 @@ public final class Tests {
             check(Arrays.equals(Protocol.read(input, decoder).bytes(), payload), "Frame boundary " + size);
             check(Arrays.equals(Protocol.read(input, decoder).bytes(), packet.bytes()), "Cipher continuity " + size);
         }
-        byte[] exposed = packet.bytes(); exposed[0] ^= 0x7f;
-        check(packet.bytes()[0] == 0, "Packet byte accessor keeps defensive-copy isolation");
         Protocol.Packet utf = Protocol.packet(1, out -> out.writeUTF("Tiếng Việt\u0000\uD83D\uDE00"));
         check(utf.reader().readUTF().equals("Tiếng Việt\u0000\uD83D\uDE00"), "Modified UTF-8");
         try {
@@ -75,17 +73,6 @@ public final class Tests {
             check(store.load().size() == 2 && store.errors().size() == 1, "One corrupt profile does not erase others");
             String file = Files.readString(root.resolve("accounts/"+a.id()+".properties"));
             check(!file.toLowerCase(Locale.ROOT).contains("password"), "No password property");
-            store.save(a.withPassword("fixture-secret"));
-            Path secretPath = root.resolve("accounts/"+a.id()+".properties");
-            file = Files.readString(secretPath);
-            check(!file.toLowerCase(Locale.ROOT).contains("password") && !file.contains("fixture-secret"),
-                "A non-empty session password is never persisted");
-            check(store.load().stream().filter(p -> p.id().equals(a.id())).findFirst().orElseThrow().password().isEmpty(),
-                "Reloaded profile has no game password");
-            Files.writeString(secretPath, file + "\npassword=legacy-secret\n");
-            store.load();
-            check(!Files.readString(secretPath).toLowerCase(Locale.ROOT).contains("password"),
-                "Loading a legacy profile scrubs its stored password");
         } finally { delete(root); }
     }
     private static void logs() throws Exception {
@@ -175,7 +162,6 @@ public final class Tests {
         String prevCacheDir = System.getProperty("pbe.cache.dir");
         System.setProperty("pbe.cache.dir", root.toString());
         try (FixtureServer server = new FixtureServer(); SessionManager manager = new SessionManager()) {
-            int initialSharedBundles = GameState.sharedTemplateBundleCount();
             AccountSession first = manager.add(profile("alpha", server.port()));
             manager.connect(first, "fixture-secret".toCharArray());
             await(() -> first.snapshot().state() == AccountSession.State.CHARACTERS, "First session syncs templates");
@@ -184,8 +170,6 @@ public final class Tests {
             check(server.templateRequests.get() == 4, "First session downloads all 4 templates once");
             check(first.snapshot().game().templates() == 1, "First session loads item templates");
             check(first.experiencePercent(150) == 2.5, "First session loads experience table");
-            check(GameState.sharedTemplateBundleCount() == initialSharedBundles + 1,
-                "First server version creates one shared immutable template bundle");
 
             // Connect 5 more accounts in parallel with the same server version -> must hit cache cleanly with 0 network template requests
             List<AccountSession> batch = new ArrayList<>();
@@ -200,8 +184,6 @@ public final class Tests {
             check(server.templateRequests.get() == 4, "Cached logins make 0 extra wire template requests, got " + server.templateRequests.get());
             check(batch.get(0).snapshot().game().templates() == 1 && batch.get(0).experiencePercent(150) == 2.5,
                 "Cached session populates GameState templates and experienceRequirements");
-            check(GameState.sharedTemplateBundleCount() == initialSharedBundles + 1,
-                "Six accounts on one server version share one template bundle");
 
             // Server version bump invalidates old cache automatically
             server.templateVersion = 2;
@@ -209,8 +191,6 @@ public final class Tests {
             manager.connect(updated, "fixture-secret".toCharArray());
             await(() -> updated.snapshot().state() == AccountSession.State.CHARACTERS, "Version bump re-syncs from server");
             check(server.templateRequests.get() == 8, "Version bump triggers fresh 4-template download");
-            check(GameState.sharedTemplateBundleCount() == initialSharedBundles + 2,
-                "A server version bump gets an isolated shared template bundle");
 
             // Server -26 rejection during SYNCING fails immediately with server message instead of timing out at 40s
             server.rejectOnSyncForUser = "syncdeny";

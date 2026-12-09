@@ -31,8 +31,8 @@ public final class PkRecoveryTests {
         try(LegacyEngine e=new LegacyEngine(root,packets::add,messages::add)) {
             e.initialize().get(10,TimeUnit.SECONDS);
             Object me=e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);
-            Object pk=e.type("s").getConstructor().newInstance();
-            Object farming=e.type("v").getConstructor().newInstance();
+            Object pk=e.make("s");
+            Object farming=e.make("v");
             e.set(null,"s","b",e.type("c"),farming);
             e.set(null,"A","a",e.type("c"),pk);
             e.set(null,"bP","a",long[].class,new long[]{1000});
@@ -44,10 +44,10 @@ public final class PkRecoveryTests {
             e.set(null,"ab","a",int.class,20);e.set(null,"ab","b",int.class,23);
             e.set(null,"ab","c",int.class,2);e.set(null,"cG","a",short.class,(short)2);
             e.set(null,"ab","d",int.class,100);e.set(null,"ab","e",int.class,216);
-            Object skill=e.type("bi").getConstructor().newInstance();
+            Object skill=e.make("bi");
             e.set(skill,"bi","f",int.class,1);e.set(null,"c","a",e.type("bi"),skill);
             e.set(me,"aL","a",e.type("bi"),skill);
-            Object enemy=e.type("aL").getConstructor().newInstance();
+            Object enemy=e.make("aL");
             e.set(enemy,"aL","h",int.class,42);e.set(enemy,"aL","q",int.class,100);
             e.set(enemy,"aL","a",int.class,100);e.set(enemy,"aL","b",int.class,216);
             @SuppressWarnings("unchecked") Vector<Object> players=(Vector<Object>)e.field(null,"bP","j",e.type("cv"));
@@ -98,8 +98,8 @@ public final class PkRecoveryTests {
                 try(LegacyEngine e=new LegacyEngine(root.resolve("debt-"+debt),packets::add,s->{})) {
                     e.initialize().get(10,TimeUnit.SECONDS);
                     Object me=e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);
-                    Object pk=e.type("s").getConstructor().newInstance();
-                    Object farming=e.type("v").getConstructor().newInstance();
+                    Object pk=e.make("s");
+                    Object farming=e.make("v");
                     e.set(null,"bP","a",long[].class,new long[]{1000});
                     e.set(me,"aL","n",int.class,0);
                     e.set(me,"aL","c",long.class,debt);

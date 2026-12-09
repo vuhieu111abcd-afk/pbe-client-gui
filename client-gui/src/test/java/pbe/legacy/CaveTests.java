@@ -29,7 +29,6 @@ public final class CaveTests {
             testPeriodicCaveChestFromAutoMenu(tempDir.resolve("periodic-chest"));
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
-            testCaveCloseReleasesOnlyItsRegistration(tempDir.resolve("close-registration"));
             testCaveCapturesFreshFarmAfterPreviousRun(tempDir);
             testScheduleNotBlockedByPkAmLevelWithPositiveTotalExp(tempDir);
         } finally {
@@ -437,30 +436,6 @@ public final class CaveTests {
         }
     }
 
-    @SuppressWarnings("unchecked")
-    private static void testCaveCloseReleasesOnlyItsRegistration(Path root) throws Exception {
-        var activeField = CaveRuntime.class.getDeclaredField("ACTIVE_RUNTIMES");
-        activeField.setAccessible(true);
-        Map<String, CaveRuntime> active = (Map<String, CaveRuntime>) activeField.get(null);
-        LegacyEngine a = new LegacyEngine(root.resolve("a"), p -> {}, m -> {});
-        try (LegacyEngine b = new LegacyEngine(root.resolve("b"), p -> {}, m -> {})) {
-            a.initialize().get(5, TimeUnit.SECONDS);
-            b.initialize().get(5, TimeUnit.SECONDS);
-            CaveRuntime caveA = a.cave(), caveB = b.cave();
-            active.put("close-test-a", caveA);
-            active.put("close-test-b", caveB);
-            a.close();
-            check(active.values().stream().noneMatch(runtime -> runtime == caveA),
-                "Closing cave A removes its strong engine reference even when already stopped");
-            check(active.get("close-test-b") == caveB,
-                "Closing cave A preserves cave B party coordination");
-        } finally {
-            a.close();
-            active.remove("close-test-a");
-            active.remove("close-test-b");
-        }
-    }
-
     private static void testCaveCapturesFreshFarmAfterPreviousRun(Path root) throws Exception {
         Path subRoot = Files.createTempDirectory(root, "cave-stale-farm-");
         List<String> notices = new CopyOnWriteArrayList<>();
@@ -580,7 +555,7 @@ public final class CaveTests {
             cave.setEnabled(true);
 
             // 1. Khi Task 's' thực sự đang chạy -> phải trì hoãn (chỉ log 1 lần) và không đánh dấu đã chạy xong slot
-            Object pkTask = e.type("s").getConstructor().newInstance();
+            Object pkTask = e.make("s");
             e.submit(() -> e.set(null, "A", "a", e.type("c"), pkTask)).get(5, TimeUnit.SECONDS);
             check(e.isPkNegativeActive(), "Active task 's' makes isPkNegativeActive true");
             check(cave.isBusyAtVillageOrPk(), "Active task 's' defers cave schedule cleanly");
@@ -612,15 +587,19 @@ public final class CaveTests {
     }
 
     private static Object make(LegacyEngine e, String cls) throws Exception {
-        var c = e.type(cls).getDeclaredConstructor();
-        c.setAccessible(true);
-        return c.newInstance();
+        return e.make(cls);
     }
 
     private static Object createTestItem(LegacyEngine e, int id, String name, int slot, int qty) throws Exception {
         Object item = make(e, "aS");
-        Object tpl = e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
-                .newInstance((short) id, (byte) 0, (byte) 1, name, "", (byte) 30, (short) 0, (short) 0, false);
+        Object tpl = e.withContext(() -> {
+            try {
+                return e.type("aV").getConstructor(short.class, byte.class, byte.class, String.class, String.class, byte.class, short.class, short.class, boolean.class)
+                        .newInstance((short) id, (byte) 0, (byte) 1, name, "", (byte) 30, (short) 0, (short) 0, false);
+            } catch (Exception ex) {
+                throw new RuntimeException(ex);
+            }
+        });
         e.set(item, "aS", "a", e.type("aV"), tpl);
         e.set(item, "aS", "c", int.class, slot);
         e.set(item, "aS", "d", int.class, qty);

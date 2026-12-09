@@ -6,7 +6,7 @@
 
 ## Headless CLI trên VPS
 
-JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Launcher dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, heap ban đầu 16 MB và trần heap mặc định 256 MB; đặt `PBE_XMX` để đổi trần heap. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS bằng `\memory`; trần heap không phải trần RSS.
+JAR mặc định mở CLI trong terminal và không dựng Swing GUI. Chế độ này dùng `-Djava.awt.headless=true`, `SerialGC`, `-Xss512k`, và heap ban đầu 16 MB. Muốn so sánh RAM thực tế, đo cùng số tài khoản và cùng auto trên VPS.
 
 Mỗi account có thể lưu proxy SOCKS5 riêng khi thêm: `\add Acc1 username1 --proxy host:port:user:pass`. Dạng `host:port:pass` dùng user `proxyuser`. Dùng `\proxy` để xem hoặc `\proxy <địa chỉ>` để sửa account đang chọn; GUI có ô proxy trong Thêm tài khoản/Cài đặt hồ sơ. Proxy lưu cùng account và dùng lại sau khi mở app; mật khẩu game không lưu xuống đĩa. Xem [hướng dẫn proxy](../README.md#proxy-socks5-riêng-từng-tài-khoản).
 
@@ -57,7 +57,6 @@ Mở `\help` trong CLI để xem tất cả lệnh. Các lệnh chính:
 | `\acc`, `\select <tên/số/all>`, `\add <tên> <user>` | Tài khoản |
 | `\login [tên/số/all]`, `\logout [tên/số/all]` | Kết nối |
 | `\char <số/tên>`, `\status [tên/số]` | Nhân vật và trạng thái |
-| `\memory [gc]`, `\memscan [tên/số]` | Đo bộ nhớ tiến trình online; quét static collection theo account |
 | `\menu`, `\nst`, `\tasks`, `\auto50` | Menu client/NST/Auto 10–20/Auto50 |
 | `cd50`, `as50`, `auto50 on`, `auto50 off`, `\messages` | Cài đặt Auto50, bật/tắt, xem thông báo client |
 | `\choose <số>`, `\form`, `\set c0 on`, `\set t0 50`, `\save`, `\cancel` | Chọn và sửa form |
@@ -132,7 +131,7 @@ Cài đặt lưu tại thư mục .pbe-client trong home của người dùng, m
 - Nếu request dùng đồ chưa có phản hồi, chương trình không tự gửi lại. Kiểm tra trạng thái; khi cần tái hiện để chẩn đoán, mở bằng debug.
 - Tên opcode trong bảng debug không chứng minh payload đã được giải mã hoàn chỉnh. Gói chưa hỗ trợ được ghi nhận khi debug, không được suy diễn thành trạng thái.
 - Source server và server live có thể khác nhau. Luồng đã thử thành công không chứng minh toàn bộ opcode tương thích.
-- Đã live 2 account thật đồng thời trong 30 phút với `ts` → `nvhn` → Auto50; peak RSS 96,6 MiB trên macOS. Xem [bảng đo và giới hạn suy diễn](../README.md#kết-quả-live-2-account--30-phút-auto--08122026) cùng [RSS thô](docs/live-rss-2026-12-08.csv). Chưa có dữ liệu 5–10 hoặc 100 account trên VPS.
+- Live hiện mới dùng một tài khoản. Hai tài khoản thật đồng thời và tải 5–10 tài khoản vẫn cần người dùng thử; kiểm thử hai phiên đã chạy với server mô phỏng độc lập.
 - Số tài khoản còn phụ thuộc hạn mức kết nối cùng IP trên server.
 - Chưa có tự khôi phục mọi tác vụ hoặc lệnh gửi dở. Reconnect bắt đầu phiên mới và không phát lại thao tác dùng đồ.
 
@@ -172,8 +171,8 @@ Mặc định dừng sau khi nhận danh sách nhân vật. Thêm --legacy để
 - Các luồng nhận gói và thao tác menu riêng biệt, tránh khóa nhau khi tác vụ gốc chờ phản hồi. Hàng đợi và nhật ký có giới hạn; ngắt tài khoản hủy cả luồng gốc lẫn socket.
 - Image chỉ giữ chiều rộng/cao; Graphics/Canvas không vẽ, không giữ bitmap. Các resource JAR bất biến dùng chung; dữ liệu nhân vật và các biến static gốc cách ly theo session.
 - Không cho bytecode gốc mở kết nối TCP/HTTP/SMS/file riêng. Kết nối, xác thực và reconnect do AccountSession quản lý. Không chỉnh sửa JAR gốc.
-- GameState: nhân vật, túi đồ và trạng thái thuộc riêng từng phiên; template bất biến được chia sẻ theo host/port/server/bộ version, cache có giới hạn.
-- ProfileStore: cấu hình độc lập, thay file qua file tạm; bỏ qua file hỏng và báo lỗi. Password game chỉ giữ trong RAM, không ghi file; key password trong hồ sơ cũ được xóa khi nạp.
+- GameState: dữ liệu và template chỉ thuộc một phiên; chưa chia sẻ cache giữa các tài khoản.
+- ProfileStore: cấu hình độc lập, thay file qua file tạm; bỏ qua file hỏng và báo lỗi.
 - Gui: Swing EDT, snapshot cập nhật khoảng 500 ms, không đọc socket trên luồng UI.
 
 Xem [kết quả xác minh](docs/VERIFICATION.md) và [hướng dẫn clone/chạy trên VPS](../README.md).

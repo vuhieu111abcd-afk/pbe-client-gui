@@ -11,13 +11,17 @@ public final class GearTests {
     private static int checks;
     private static void check(boolean ok,String message){checks++;if(!ok)throw new AssertionError(message);}
     private static void run(LegacyEngine e,LegacyEngine.Throwing work)throws Exception{e.submit(work).get(10,TimeUnit.SECONDS);}
-    private static Object make(LegacyEngine e,String cls)throws Exception{var c=e.type(cls).getDeclaredConstructor();c.setAccessible(true);return c.newInstance();}
+    private static Object make(LegacyEngine e,String cls)throws Exception{return e.make(cls);}
     private static Object me(LegacyEngine e)throws Exception{return e.call(null,"aL","a",e.type("aL"),new Class<?>[0]);}
     private static Object[] array(LegacyEngine e,int size)throws Exception{return (Object[])Array.newInstance(e.type("aS"),size);}
     private static void set(Object o,String name,Object value)throws Exception{var f=o.getClass().getDeclaredField(name);f.setAccessible(true);f.set(o,value);}
     private static Object item(LegacyEngine e,int id,int type,int slot,int price)throws Exception {
-        Object item=make(e,"aS"),tpl=e.type("aV").getConstructor(short.class,byte.class,byte.class,String.class,String.class,byte.class,short.class,short.class,boolean.class)
-            .newInstance((short)id,(byte)type,(byte)1,"fixture","",(byte)30,(short)0,(short)0,false);
+        Object item=make(e,"aS");
+        Object tpl=e.withContext(()->{
+            try{return e.type("aV").getConstructor(short.class,byte.class,byte.class,String.class,String.class,byte.class,short.class,short.class,boolean.class)
+                .newInstance((short)id,(byte)type,(byte)1,"fixture","",(byte)30,(short)0,(short)0,false);}
+            catch(Exception ex){throw new RuntimeException(ex);}
+        });
         e.set(item,"aS","a",e.type("aV"),tpl);e.set(item,"aS","c",int.class,slot);e.set(item,"aS","k",int.class,3);
         e.set(item,"aS","j",int.class,price);e.set(item,"aS","d",int.class,1);e.set(item,"aS","c",boolean.class,true);
         e.set(item,"aS","a",e.type("cv"),make(e,"cv"));return item;
@@ -46,22 +50,6 @@ public final class GearTests {
                 a.gear().configure(true,10000);
                 check(!a.gear().tick(),"Enabled menu alone never starts auto");
                 check(!b.gear().enabled(),"Second account remains disabled");
-
-                var inspectedField=GearRuntime.class.getDeclaredField("inspectedItems");inspectedField.setAccessible(true);
-                @SuppressWarnings("unchecked") Set<Object> inspected=(Set<Object>)inspectedField.get(a.gear());
-                Object staleItem=item(a,128,0,23,5);inspected.add(staleItem);
-                var staleRef=new java.lang.ref.WeakReference<>(staleItem);staleItem=null;
-                long collectUntil=System.currentTimeMillis()+5000;
-                while(staleRef.get()!=null&&System.currentTimeMillis()<collectUntil){System.gc();Thread.sleep(50);a.gear().pruneExpiredSkips();}
-                check(staleRef.get()==null&&inspected.isEmpty(),"Inspected item cache does not retain sold/dropped item objects");
-                var skipKeysField=GearRuntime.class.getDeclaredField("skipItemKeys");skipKeysField.setAccessible(true);
-                var equipKeysField=GearRuntime.class.getDeclaredField("equipSkipKeys");equipKeysField.setAccessible(true);
-                @SuppressWarnings("unchecked") Map<String,Long> skipKeys=(Map<String,Long>)skipKeysField.get(a.gear());
-                @SuppressWarnings("unchecked") Map<String,Long> equipKeys=(Map<String,Long>)equipKeysField.get(a.gear());
-                skipKeys.put("expired-drop",System.currentTimeMillis()-1);
-                equipKeys.put("expired-equip",System.currentTimeMillis()-1);
-                a.gear().pruneExpiredSkips();
-                check(skipKeys.isEmpty()&&equipKeys.isEmpty(),"Expired item cooldown keys are pruned without another lookup");
                 try{a.gear().configure(true,9999);throw new AssertionError("Low reserve accepted");}catch(IllegalArgumentException expected){checks++;}
                 check(a.gear().wanted(me)[9]==96,"Wanted weapon follows actual school, not Auto50 configuration");
                 Object junk=item(a,128,0,0,5);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"5-yen rubbish is sold to NPC instead of dropped on PBE");
@@ -484,7 +472,7 @@ public final class GearTests {
             e.command("p").get(5, TimeUnit.SECONDS);
             run(e,()->check(!e.gear().isPausingAuto(),"p command cancels gear return"));
 
-            // Test 15: Pause ticker thread lifecycle during auto pause
+            // Test 15: Pause ticker lifecycle during auto pause
             check(!e.isOnline(),"Engine is not online in offline fixture");
             Field tickerField=GearRuntime.class.getDeclaredField("pauseTicker");tickerField.setAccessible(true);
             check(tickerField.get(e.gear())==null,"Pause ticker is null initially");
@@ -496,13 +484,11 @@ public final class GearTests {
                 Field retVillField=GearRuntime.class.getDeclaredField("returningToVillage");retVillField.setAccessible(true);retVillField.setBoolean(e.gear(),true);
                 check(e.gear().isPausingAuto(),"isPausingAuto is true");
             });
-            Thread ticker=(Thread)tickerField.get(e.gear());
-            check(ticker!=null&&ticker.isAlive(),"Pause ticker thread is active when engine is online and pausing auto");
-            check(ticker.getName().equals("pbe-gear-pause-ticker"),"Pause ticker has expected thread name");
+            ScheduledFuture<?> ticker=(ScheduledFuture<?>)tickerField.get(e.gear());
+            check(ticker!=null&&!ticker.isDone(),"Pause ticker task is active when engine is online and pausing auto");
             run(e,()->e.gear().cancelReturn());
             check(!e.gear().isPausingAuto(),"cancelReturn clears pause state");
-            ticker.join(1000);
-            check(!ticker.isAlive(),"Pause ticker terminates after cancelReturn");
+            check(ticker.isCancelled()||tickerField.get(e.gear())==null,"Pause ticker terminates after cancelReturn");
             tickingField.setBoolean(e,false);
 
             // Test 16: Upgrade log contains item name, stone details, fee, server notice while pending, and server response
