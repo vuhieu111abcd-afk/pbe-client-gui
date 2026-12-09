@@ -209,6 +209,8 @@ public final class CaveRuntime {
     }
 
     public synchronized void stop() {
+        // Do not retain this engine/classloader after logout or reconnect.
+        ACTIVE_RUNTIMES.values().removeIf(runtime -> runtime == this);
         Thread pt = periodicChestThread;
         if (pt != null) {
             pt.interrupt();
@@ -321,10 +323,12 @@ public final class CaveRuntime {
                 saveSettings();
             }
 
-            // Register active runtime for party coordination
+            // Serialize registration with stop() so a closing engine cannot be re-inserted.
             LegacyEngine.LiveStats me = e.liveStats();
             if (me != null && !me.name().isEmpty()) {
-                ACTIVE_RUNTIMES.put(me.name(), this);
+                synchronized (this) {
+                    if (!e.isClosed()) ACTIVE_RUNTIMES.put(me.name(), this);
+                }
             }
 
             // Nếu tài khoản kết nối lại và đang chờ quay lại bãi gốc sau khi đi hang:

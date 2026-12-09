@@ -1491,7 +1491,7 @@ public final class LegacyEngine implements AutoCloseable {
                 if(dailyQuest!=null&&!dailyQuest.beforeReceive(packet))return;
                 if(cave!=null&&!cave.beforeReceive(packet))return;
                 Protocol.Packet pkt=gear!=null?gear.normalizeIncoming(packet):packet;
-                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytes());
+                Object msg=type("by").getConstructor(byte.class,byte[].class).newInstance((byte)pkt.command(),pkt.bytesInternal());
                 call(controller,"bH","a",void.class,new Class<?>[]{type("by")},msg);
                 if(auto50!=null)auto50.received(pkt);
                 if(gear!=null)gear.received(pkt);
@@ -1513,6 +1513,9 @@ public final class LegacyEngine implements AutoCloseable {
         Object conn=call(null,"bD","a",type("bD"),new Class<?>[0]);set(conn,"bD","a",boolean.class,true);
         Object canvas=field(null,"a","a",type("a"));
         Thread thread=new Thread(group,(Runnable)canvas,"pbe-world-logic");thread.setDaemon(true);thread.setContextClassLoader(loader);thread.start();
+        // The world and receiver threads keep the group alive; idle menu workers need not retain a native stack.
+        worker.setKeepAliveTime(30,TimeUnit.SECONDS);
+        worker.allowCoreThreadTimeOut(true);
         if((dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect())||(cave!=null&&cave.shouldResumeOnReconnect())){
             resumePkNegative=false;
             try{set(null,"A","a",type("c"),null);}catch(Throwable ignored){}

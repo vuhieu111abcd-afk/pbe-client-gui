@@ -9,8 +9,11 @@ public final class Protocol {
     private Protocol() {}
     @FunctionalInterface public interface Body { void write(DataOutputStream out) throws IOException; }
     public record Packet(int command, byte[] bytes) {
-        public Packet { command = (byte) command; bytes = bytes.clone(); }
+        /** Takes ownership of bytes; callers must not mutate the array after constructing the packet. */
+        public Packet { command = (byte) command; bytes = java.util.Objects.requireNonNull(bytes, "bytes"); }
         @Override public byte[] bytes() { return bytes.clone(); }
+        /** Internal read-only hot path. Never mutate the returned array; use bytes() when ownership is needed. */
+        public byte[] bytesInternal() { return bytes; }
         public DataInputStream reader() { return new DataInputStream(new ByteArrayInputStream(bytes)); }
         public int sub() { return grouped(command) && bytes.length > 0 ? bytes[0] : 256; }
         public int size() { return bytes.length; }

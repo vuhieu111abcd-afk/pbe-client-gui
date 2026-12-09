@@ -18,6 +18,9 @@ public final class LegacyTests {
     private static java.lang.ref.WeakReference<ClassLoader> closedLoader(Path root)throws Exception {
         try(LegacyEngine engine=new LegacyEngine(root,p->{},s->{})) {
             waitFor(engine.initialize());
+            var activeField=CaveRuntime.class.getDeclaredField("ACTIVE_RUNTIMES");activeField.setAccessible(true);
+            @SuppressWarnings("unchecked") var active=(Map<String,CaveRuntime>)activeField.get(null);
+            active.put("closed-loader-"+root.getFileName(),engine.cave());
             return new java.lang.ref.WeakReference<>(engine.type("A").getClassLoader());
         }
     }

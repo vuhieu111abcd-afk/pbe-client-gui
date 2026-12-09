@@ -46,6 +46,22 @@ public final class GearTests {
                 a.gear().configure(true,10000);
                 check(!a.gear().tick(),"Enabled menu alone never starts auto");
                 check(!b.gear().enabled(),"Second account remains disabled");
+
+                var inspectedField=GearRuntime.class.getDeclaredField("inspectedItems");inspectedField.setAccessible(true);
+                @SuppressWarnings("unchecked") Set<Object> inspected=(Set<Object>)inspectedField.get(a.gear());
+                Object staleItem=item(a,128,0,23,5);inspected.add(staleItem);
+                var staleRef=new java.lang.ref.WeakReference<>(staleItem);staleItem=null;
+                long collectUntil=System.currentTimeMillis()+5000;
+                while(staleRef.get()!=null&&System.currentTimeMillis()<collectUntil){System.gc();Thread.sleep(50);a.gear().pruneExpiredSkips();}
+                check(staleRef.get()==null&&inspected.isEmpty(),"Inspected item cache does not retain sold/dropped item objects");
+                var skipKeysField=GearRuntime.class.getDeclaredField("skipItemKeys");skipKeysField.setAccessible(true);
+                var equipKeysField=GearRuntime.class.getDeclaredField("equipSkipKeys");equipKeysField.setAccessible(true);
+                @SuppressWarnings("unchecked") Map<String,Long> skipKeys=(Map<String,Long>)skipKeysField.get(a.gear());
+                @SuppressWarnings("unchecked") Map<String,Long> equipKeys=(Map<String,Long>)equipKeysField.get(a.gear());
+                skipKeys.put("expired-drop",System.currentTimeMillis()-1);
+                equipKeys.put("expired-equip",System.currentTimeMillis()-1);
+                a.gear().pruneExpiredSkips();
+                check(skipKeys.isEmpty()&&equipKeys.isEmpty(),"Expired item cooldown keys are pruned without another lookup");
                 try{a.gear().configure(true,9999);throw new AssertionError("Low reserve accepted");}catch(IllegalArgumentException expected){checks++;}
                 check(a.gear().wanted(me)[9]==96,"Wanted weapon follows actual school, not Auto50 configuration");
                 Object junk=item(a,128,0,0,5);check(a.gear().classify(junk)==GearRuntime.Verdict.SELL,"5-yen rubbish is sold to NPC instead of dropped on PBE");

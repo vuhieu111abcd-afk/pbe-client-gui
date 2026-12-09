@@ -20,7 +20,7 @@ public final class PacketLog {
     public synchronized void packet(long generation, String direction, Protocol.Packet packet) {
         if (!enabled) return;
         boolean secret = packet.command() == -27 || packet.command() == -29;
-        byte[] bytes = packet.bytes();
+        byte[] bytes = packet.bytesInternal();
         String hex = secret ? "[Đã ẩn toàn bộ payload xác thực / khóa]"
             : HexFormat.ofDelimiter(" ").formatHex(bytes, 0, Math.min(bytes.length, 192))
                 + (bytes.length > 192 ? " … (chỉ giữ 192 byte đầu)" : "");

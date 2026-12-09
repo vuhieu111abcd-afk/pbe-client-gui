@@ -87,6 +87,15 @@ public final class HeadlessCliTests {
             check(output.contains("nj4.teamobi.com:14444"), "Status displays host and port");
             check(output.contains("Trạng thái kết nối"), "Status displays connection state");
 
+            captured.reset();
+            var memory = HeadlessCli.class.getDeclaredMethod("handleMemory", String.class);
+            memory.setAccessible(true);
+            memory.invoke(cli, "");
+            output = captured.toString(StandardCharsets.UTF_8);
+            check(output.contains("LIVE MEMORY · 1 tài khoản") && output.contains("RSS hiện tại")
+                    && output.contains("Heap used/committed") && output.contains("Metaspace"),
+                "Live memory command reports process and JVM memory");
+
             manager.close();
             deleteRecursive(root);
         } finally {
@@ -190,8 +199,24 @@ public final class HeadlessCliTests {
             check(((ChoiceGroup)form.items.get(1)).getSelectedIndex()==5,"CLI saves selected school");
             texts=form.items.stream().filter(i->i instanceof TextField).map(i->(TextField)i).toList();
             check(texts.get(4).getString().isEmpty()&&texts.get(5).getString().equals("54321"),"CLI saves empty skill rule and yen reserve");
+
+            var handle=HeadlessCli.class.getDeclaredMethod("handleInput",String.class);handle.setAccessible(true);
+            handle.invoke(cli,"\\auto50");engine.awaitIdle();
+            check("Menu Auto50".equals(engine.screen().title())&&!engine.auto50Running(),"Bare auto50 command opens the menu without starting the task");
+            handle.invoke(cli,"auto50 on");engine.awaitIdle();
+            check(engine.auto50Running(),"auto50 on reaches the engine instead of only opening the menu");
+            handle.invoke(cli,"auto50 off");engine.awaitIdle();
+            check(!engine.auto50Running(),"auto50 off stops the real Auto50 task");
+            handle.invoke(cli,"as50");engine.awaitIdle();
+            check(engine.auto50Running(),"as50 remains a recognized toggle command");
+            handle.invoke(cli,"auto50 off");engine.awaitIdle();
+            setField(engine.dailyQuest(),"inProgress",true);handle.invoke(cli,"\\nvhn stop");
+            check(!engine.dailyQuest().isInProgress(),"CLI nvhn stop is a user stop and clears reconnect resume state");
+            engine.cave().setInCaveProgress(true);handle.invoke(cli,"\\cave stop");
+            check(!engine.cave().inCaveProgress(),"CLI cave stop is a user stop and clears reconnect resume state");
+
             captured.reset();
-            var handle=HeadlessCli.class.getDeclaredMethod("handleInput",String.class);handle.setAccessible(true);handle.invoke(cli,"\\messages");
+            handle.invoke(cli,"\\messages");
             check(captured.toString(StandardCharsets.UTF_8).contains("Đã lưu cài đặt Auto50"),"CLI exposes native notices without opcode logging");
             Field liveField = HeadlessCli.class.getDeclaredField("liveMessages");
             liveField.setAccessible(true);
@@ -519,15 +544,15 @@ public final class HeadlessCliTests {
                 manager.close();
             }
 
-            // Kiểm tra mật khẩu đã được lưu bền vững vào profile
+            // Mật khẩu chỉ tồn tại trong RAM, không được lưu bền vững vào profile.
             List<Profile> savedProfiles = store.load();
             check(savedProfiles.size() == 1, "Profile created");
             Profile p = savedProfiles.get(0);
             check("bot_auto".equals(p.label()), "Label matches");
-            check("fixture-secret".equals(p.password()), "Password persisted into profile properties");
+            check(p.password().isEmpty(), "Password is not persisted into profile properties");
             check(p.character().isEmpty(), "Character initially empty");
 
-            // 2. Khởi động lại CLI (mô phỏng tắt đi mở lại app), gõ \login (KHÔNG NHẬP MẬT KHẨU)
+            // 2. Khởi động lại CLI; password phải được nhập lại cho phiên mới.
             SessionManager manager2 = new SessionManager(root);
             ProfileStore store2 = new ProfileStore(root);
             for (Profile sp : store2.load()) manager2.add(sp);
@@ -542,10 +567,10 @@ public final class HeadlessCliTests {
 
                 var inputMethod = HeadlessCli.class.getDeclaredMethod("handleInput", String.class);
                 inputMethod.setAccessible(true);
-                inputMethod.invoke(cli2, "\\login 0");
+                inputMethod.invoke(cli2, "\\login 0 fixture-secret");
 
                 AccountSession session = manager2.all().get(0);
-                check(session.state() == AccountSession.State.QUEUED, "Account queued login without asking for password");
+                check(session.state() == AccountSession.State.QUEUED, "Account queued login with an explicitly supplied session password");
 
                 var runField = AccountSession.class.getDeclaredField("run");
                 runField.setAccessible(true);
@@ -553,7 +578,7 @@ public final class HeadlessCliTests {
                 var passField = runObj.getClass().getDeclaredField("password");
                 passField.setAccessible(true);
                 char[] usedPass = (char[]) passField.get(runObj);
-                check(Arrays.equals(usedPass, "fixture-secret".toCharArray()), "Auto-login used the persisted password");
+                check(Arrays.equals(usedPass, "fixture-secret".toCharArray()), "Login uses the explicitly supplied in-memory password");
 
                 // 3. Giả lập khi server trả danh sách nhân vật (State.CHARACTERS)
                 var gameField = runObj.getClass().getDeclaredField("game");
@@ -582,7 +607,7 @@ public final class HeadlessCliTests {
                 List<Profile> updatedProfiles = store2.load();
                 Profile updated = updatedProfiles.get(0);
                 check("HeroAuto".equals(updated.character()), "Character was automatically updated and persisted into profile");
-                check("fixture-secret".equals(updated.password()), "Password remains persisted in profile");
+                check(updated.password().isEmpty(), "Password remains absent after character settings are saved");
             } finally {
                 System.setOut(origOut);
                 manager2.close();

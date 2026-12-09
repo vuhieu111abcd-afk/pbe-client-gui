@@ -29,6 +29,7 @@ public final class CaveTests {
             testPeriodicCaveChestFromAutoMenu(tempDir.resolve("periodic-chest"));
             testVerifyCaveEndedFlow(tempDir);
             testCaveReconnectAndResumeProtection(tempDir);
+            testCaveCloseReleasesOnlyItsRegistration(tempDir.resolve("close-registration"));
             testCaveCapturesFreshFarmAfterPreviousRun(tempDir);
             testScheduleNotBlockedByPkAmLevelWithPositiveTotalExp(tempDir);
         } finally {
@@ -433,6 +434,30 @@ public final class CaveTests {
             check(cave2.savedFarmMap() == -1, "cave stop clears savedFarmMap");
             check(cave2.savedFarmZone() == -1, "cave stop clears savedFarmZone");
             check("".equals(cave2.savedFarmCommand()), "cave stop clears savedFarmCommand");
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static void testCaveCloseReleasesOnlyItsRegistration(Path root) throws Exception {
+        var activeField = CaveRuntime.class.getDeclaredField("ACTIVE_RUNTIMES");
+        activeField.setAccessible(true);
+        Map<String, CaveRuntime> active = (Map<String, CaveRuntime>) activeField.get(null);
+        LegacyEngine a = new LegacyEngine(root.resolve("a"), p -> {}, m -> {});
+        try (LegacyEngine b = new LegacyEngine(root.resolve("b"), p -> {}, m -> {})) {
+            a.initialize().get(5, TimeUnit.SECONDS);
+            b.initialize().get(5, TimeUnit.SECONDS);
+            CaveRuntime caveA = a.cave(), caveB = b.cave();
+            active.put("close-test-a", caveA);
+            active.put("close-test-b", caveB);
+            a.close();
+            check(active.values().stream().noneMatch(runtime -> runtime == caveA),
+                "Closing cave A removes its strong engine reference even when already stopped");
+            check(active.get("close-test-b") == caveB,
+                "Closing cave A preserves cave B party coordination");
+        } finally {
+            a.close();
+            active.remove("close-test-a");
+            active.remove("close-test-b");
         }
     }
 

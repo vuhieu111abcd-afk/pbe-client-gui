@@ -29,6 +29,7 @@ public final class AccountSession implements AutoCloseable {
         final GameState game = new GameState();
         final Set<Integer> pending = new HashSet<>();
         final Map<Integer,Integer> versions = new HashMap<>();
+        final List<PendingNotice> pendingNotices = new ArrayList<>(1);
         volatile Socket socket;
         volatile LegacyEngine legacy;
         volatile Thread reader, writer;
@@ -224,8 +225,9 @@ public final class AccountSession implements AutoCloseable {
                 return packet;
             });
             while (!c.stopped) {
+                List<PendingNotice> pendingNotices = c.pendingNotices;
+                pendingNotices.clear();
                 Protocol.Packet packet = Protocol.read(input, c.cipher);
-                List<PendingNotice> pendingNotices = new ArrayList<>(1);
                 LegacyEngine legacyRef;
                 synchronized (this) {
                     if (!current(c)) return;
@@ -529,6 +531,8 @@ public final class AccountSession implements AutoCloseable {
         if (cmd == -28 && sub == -123) {
             if (state != State.AUTHENTICATING) return;
             for (int id = -122; id <= -119; id++) c.versions.put(id, in.readUnsignedByte());
+            g.useSharedTemplates(new GameState.TemplateKey(c.profile.host(), c.profile.port(), c.profile.serverId(),
+                c.versions.get(-122), c.versions.get(-121), c.versions.get(-120), c.versions.get(-119)));
             c.pending.addAll(c.versions.keySet());
             setState(State.SYNCING, "Tải data / map / skill / item");
             int cachedCount = 0;
@@ -565,7 +569,7 @@ public final class AccountSession implements AutoCloseable {
             int version = in.readUnsignedByte(); in.reset();
             if (version != c.versions.get(sub)) throw new IOException("Data version mismatch");
             applyTemplatePayload(g, sub, in);
-            saveCachedTemplate(c.profile, sub, packet.bytes());
+            saveCachedTemplate(c.profile, sub, packet.bytesInternal());
             c.pending.remove(sub); c.phaseSince = System.currentTimeMillis();
             if (c.pending.isEmpty()) {
                 status = "Đã nhận 4/4 nhóm dữ liệu · chờ danh sách nhân vật";
