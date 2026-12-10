@@ -2459,6 +2459,10 @@ public final class GearRuntime {
                 return true;
             }
 
+            if(ensureReadyBeforeLeavingVillage(me)){
+                if(pending!=null)return true;
+            }
+
             if(!villageCheckLogged){
                 villageCheckLogged=true;
                 String trigger=justRefinedStone?"sau luyện đá":"sau dọn túi";
