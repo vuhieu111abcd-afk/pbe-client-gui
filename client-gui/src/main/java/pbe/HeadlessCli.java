@@ -1929,6 +1929,8 @@ public final class HeadlessCli {
         if (text.isEmpty()) {
             boolean enabled = engine.isPkNegativeEnabled();
             int trigger = engine.autoPkAmLevel();
+            int atkMap = engine.pkAttackMapId();
+            int atkZone = engine.pkAttackZone();
             LegacyEngine.LiveStats live = engine.liveStats();
             int curLevel = live != null ? live.level() : 0;
 
@@ -1940,12 +1942,15 @@ public final class HeadlessCli {
             } else {
                 out.printf("  Cấp tự động bật PK âm  : Chưa cài đặt (0 = Tắt)%n");
             }
+            out.printf("  Map/Khu đánh tăng HC   : %s, %s (chọn người <= cấp mình - 20)%n",
+                atkMap >= 0 ? ("Map " + atkMap) : "Theo ID map PK (Menu ab)",
+                atkZone >= 0 ? ("Khu " + atkZone) : "Theo Khu chờ pk (Menu ab)");
             out.println("👉 Cú pháp:");
-            out.println("  \\pkam <cấp> : Cài cấp tự động bật (ví dụ: '\\pkam 49')");
-            out.println("  \\pkam on    : Bật PK âm ngay lập tức");
-            out.println("  \\pkam off   : Tắt PK âm (và tắt tự động bật)");
-            out.println("  \\pkam 0     : Tắt tự động bật theo cấp");
-            out.println("  \\cmd a      : Mở bảng cài đặt tọa độ, map, khu PK âm (Form ab)");
+            out.println("  \\pkam <cấp>           : Cài cấp tự động bật (vd: '\\pkam 49')");
+            out.println("  \\pkam hunt <map> [khu]: Cài map & khu đi đánh tăng hiếu chiến (-1 = theo Menu ab)");
+            out.println("  \\pkam zone <khu>      : Cài khu đi đánh tăng hiếu chiến (-1 = theo Khu chờ pk)");
+            out.println("  \\pkam on / off / 0    : Bật / Tắt PK âm / Tắt tự động bật theo cấp");
+            out.println("  \\cmd a                : Mở bảng cài đặt tọa độ chờ PK & map/khu đánh (Form ab)");
             return;
         }
 
@@ -1966,6 +1971,33 @@ public final class HeadlessCli {
                 out.printf("✅ [%s] Đã tắt PK âm và tắt tự động bật theo cấp.%n", label);
             } catch (Exception e) {
                 out.printf("❌ [%s] Lỗi tắt PK âm: %s%n", label, e.getMessage());
+            }
+            return;
+        }
+
+        String[] parts = text.split("\\s+");
+        if (parts.length >= 2 && (parts[0].equalsIgnoreCase("hunt") || parts[0].equalsIgnoreCase("map"))) {
+            try {
+                int mapId = Integer.parseInt(parts[1]);
+                int zone = parts.length >= 3 ? Integer.parseInt(parts[2]) : engine.pkAttackZone();
+                engine.setPkAttackLocation(mapId, zone);
+                out.printf("✅ [%s] Đã cài đặt đánh tăng hiếu chiến -> %s, %s.%n",
+                    label,
+                    mapId >= 0 ? ("Map " + mapId) : "Theo map PK",
+                    zone >= 0 ? ("Khu " + zone) : "Theo Khu chờ pk");
+            } catch (Exception e) {
+                out.printf("❌ [%s] Lỗi cài đặt map/khu đánh PK: %s%n", label, e.getMessage());
+            }
+            return;
+        }
+        if (parts.length == 2 && (parts[0].equalsIgnoreCase("zone") || parts[0].equalsIgnoreCase("khu"))) {
+            try {
+                int zone = Integer.parseInt(parts[1]);
+                engine.setPkAttackLocation(engine.pkAttackMapId(), zone);
+                out.printf("✅ [%s] Đã cài đặt khu đánh tăng hiếu chiến -> %s.%n",
+                    label, zone >= 0 ? ("Khu " + zone) : "Theo Khu chờ pk");
+            } catch (Exception e) {
+                out.printf("❌ [%s] Lỗi cài đặt khu đánh PK: %s%n", label, e.getMessage());
             }
             return;
         }
