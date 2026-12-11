@@ -259,6 +259,8 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile String resumeTaskCommand = "";
     private volatile boolean resumePkNegative;
     private volatile int autoPkAmLevel;
+    private volatile int pkAttackMapId = -1;
+    private volatile int pkAttackZone = -1;
     private volatile int resumeMapId=-1,resumeZone=-1;
     private volatile boolean resuming;
     private volatile boolean resumeComplete;
@@ -980,6 +982,18 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public void resumePkNegative(boolean resume){resumePkNegative=resume;}
     public int autoPkAmLevel(){return autoPkAmLevel;}
+    public int pkAttackMapId(){return pkAttackMapId;}
+    public int pkAttackZone(){return pkAttackZone;}
+    public void setPkAttackLocation(int mapId, int zone) {
+        if(mapId<-1||mapId>9999)throw new IllegalArgumentException("ID map đánh PK không hợp lệ [-1..9999]: "+mapId);
+        if(zone<-1||zone>999)throw new IllegalArgumentException("Khu đánh PK không hợp lệ [-1..999]: "+zone);
+        pkAttackMapId=mapId;
+        pkAttackZone=zone;
+        try{saveExtras();}catch(Exception ignored){}
+        String mapDesc=mapId>=0?("Map "+mapId):"Theo ID map PK (Menu ab)";
+        String zoneDesc=zone>=0?("Khu "+zone):"Theo Khu chờ pk (Menu ab)";
+        notice("PK âm: Đã cài đặt đi đánh tăng hiếu chiến -> "+mapDesc+", "+zoneDesc);
+    }
     public boolean isPkNegativeEnabled(){
         if(closed||!ready)return false;
         try{return Boolean.TRUE.equals(field(null,"A","k",boolean.class));}
@@ -1601,6 +1615,22 @@ public final class LegacyEngine implements AutoCloseable {
             String sub=parts[1].strip();
             if(sub.equals("on")){setPkNegative(true);return;}
             if(sub.equals("off")){setAutoPkAmLevel(0);setPkNegative(false);return;}
+            String[] toks=sub.split("\\s+");
+            if(toks.length>=2&&(toks[0].equals("hunt")||toks[0].equals("map"))){
+                try{
+                    int mapId=Integer.parseInt(toks[1]);
+                    int zone=toks.length>=3?Integer.parseInt(toks[2]):pkAttackZone;
+                    setPkAttackLocation(mapId,zone);
+                    return;
+                }catch(NumberFormatException ignored){}
+            }
+            if(toks.length==2&&(toks[0].equals("zone")||toks[0].equals("khu"))){
+                try{
+                    int zone=Integer.parseInt(toks[1]);
+                    setPkAttackLocation(pkAttackMapId,zone);
+                    return;
+                }catch(NumberFormatException ignored){}
+            }
             try{
                 int level=Integer.parseInt(sub);
                 setAutoPkAmLevel(level);
@@ -1873,29 +1903,57 @@ public final class LegacyEngine implements AutoCloseable {
         });
     }
     private void enhancePkNegativeForm(Form f){
+        boolean hasAutoLevel=false,hasAttackMap=false,hasAttackZone=false;
         for(Object item:f.items){
-            if(item instanceof TextField tf&&tf.label!=null&&tf.label.contains("Cấp tự động")){
-                return;
+            if(item instanceof TextField tf&&tf.label!=null){
+                if(tf.label.contains("Cấp tự động"))hasAutoLevel=true;
+                else if(tf.label.contains("ID map đánh tăng hiếu chiến"))hasAttackMap=true;
+                else if(tf.label.contains("Khu đánh tăng hiếu chiến"))hasAttackZone=true;
             }
         }
-        f.append(new TextField("Cấp tự động bật PK âm (0 = tắt)",String.valueOf(autoPkAmLevel),5,2));
+        if(!hasAutoLevel)f.append(new TextField("Cấp tự động bật PK âm (0 = tắt)",String.valueOf(autoPkAmLevel),5,2));
+        if(!hasAttackMap)f.append(new TextField("ID map đánh tăng hiếu chiến (-1 = map PK)",String.valueOf(pkAttackMapId),6,2));
+        if(!hasAttackZone)f.append(new TextField("Khu đánh tăng hiếu chiến (-1 = Khu chờ pk)",String.valueOf(pkAttackZone),5,2));
     }
     private void syncPkNegativeForm(Form f){
+        boolean changed=false;
         for(Object item:f.items){
-            if(item instanceof TextField tf&&tf.label!=null&&tf.label.contains("Cấp tự động")){
-                try{
-                    String v=tf.getString().trim();
+            if(!(item instanceof TextField tf)||tf.label==null)continue;
+            try{
+                String v=tf.getString().trim();
+                if(tf.label.contains("Cấp tự động")){
                     int target=v.isEmpty()?0:Integer.parseInt(v);
                     if(target>=0&&target<=130){
                         autoPkAmLevel=target;
-                        saveExtras();
+                        changed=true;
                     }
-                }catch(Throwable ignored){}
-                break;
-            }
+                } else if(tf.label.contains("ID map đánh tăng hiếu chiến")){
+                    int target=v.isEmpty()?-1:Integer.parseInt(v);
+                    if(target<0)target=-1;
+                    if(target>=-1&&target<=9999){
+                        pkAttackMapId=target;
+                        changed=true;
+                    }
+                } else if(tf.label.contains("Khu đánh tăng hiếu chiến")){
+                    int target=v.isEmpty()?-1:Integer.parseInt(v);
+                    if(target<0)target=-1;
+                    if(target>=-1&&target<=999){
+                        pkAttackZone=target;
+                        changed=true;
+                    }
+                }
+            }catch(Throwable ignored){}
+        }
+        if(changed){
+            try{saveExtras();}catch(Throwable ignored){}
         }
     }
     private void postSavePkNegativeForm(){
+        if(pkAttackMapId>=0||pkAttackZone>=0){
+            String mapDesc=pkAttackMapId>=0?("Map "+pkAttackMapId):"Theo map PK";
+            String zoneDesc=pkAttackZone>=0?("Khu "+pkAttackZone):"Theo Khu chờ pk";
+            notice("PK âm: Đi đánh tăng hiếu chiến tại "+mapDesc+", "+zoneDesc+" (tìm người <= cấp mình - 20)");
+        }
         if(autoPkAmLevel>0){
             try{
                 Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);
@@ -2654,6 +2712,8 @@ public final class LegacyEngine implements AutoCloseable {
         p.setProperty("A.bool.b",String.valueOf(field(null,"A","b",boolean.class)));
         for(String key:List.of("a","b","e","f","g"))p.setProperty("ac."+key,String.valueOf(field(null,"ac",key,boolean.class)));
         p.setProperty("autoPkAmLevel",String.valueOf(autoPkAmLevel));
+        p.setProperty("pkAttackMapId",String.valueOf(pkAttackMapId));
+        p.setProperty("pkAttackZone",String.valueOf(pkAttackZone));
         p.setProperty("periodicCaveChestEnabled",String.valueOf(periodicCaveChestEnabled));
         p.setProperty("periodicCaveChestIntervalMinutes",String.valueOf(periodicCaveChestIntervalMinutes));
         p.setProperty("lastPeriodicCaveChestAttemptAt",String.valueOf(lastPeriodicCaveChestAttemptAt));
@@ -2665,6 +2725,8 @@ public final class LegacyEngine implements AutoCloseable {
         if(p.containsKey("A.bool.b"))set(null,"A","b",boolean.class,Boolean.parseBoolean(p.getProperty("A.bool.b")));
         for(String key:List.of("a","b","e","f","g"))if(p.containsKey("ac."+key))set(null,"ac",key,boolean.class,Boolean.parseBoolean(p.getProperty("ac."+key)));
         if(p.containsKey("autoPkAmLevel"))autoPkAmLevel=Integer.parseInt(p.getProperty("autoPkAmLevel"));
+        if(p.containsKey("pkAttackMapId"))pkAttackMapId=Integer.parseInt(p.getProperty("pkAttackMapId"));
+        if(p.containsKey("pkAttackZone"))pkAttackZone=Integer.parseInt(p.getProperty("pkAttackZone"));
         if(p.containsKey("periodicCaveChestEnabled"))periodicCaveChestEnabled=Boolean.parseBoolean(p.getProperty("periodicCaveChestEnabled"));
         if(p.containsKey("periodicCaveChestIntervalMinutes"))periodicCaveChestIntervalMinutes=Math.max(1,Math.min(1440,Integer.parseInt(p.getProperty("periodicCaveChestIntervalMinutes"))));
         if(p.containsKey("lastPeriodicCaveChestAttemptAt"))lastPeriodicCaveChestAttemptAt=Long.parseLong(p.getProperty("lastPeriodicCaveChestAttemptAt"));
