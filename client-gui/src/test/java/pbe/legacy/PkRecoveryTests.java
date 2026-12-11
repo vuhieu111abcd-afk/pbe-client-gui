@@ -132,7 +132,8 @@ public final class PkRecoveryTests {
             cycles(root.resolve("cycles"));
             resumeThresholds(root.resolve("resume-thresholds"));
             autoTriggerTests(root.resolve("auto-trigger"));
-            System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target");
+            huntSeparateMapLevelGapAndTargetSwitchTests(root.resolve("hunt-separate"));
+            System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target, hunt map/zone & level gap");
         } finally {
             try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}
         }
@@ -266,6 +267,162 @@ public final class PkRecoveryTests {
                 }
             }
             check(foundTf, "Form ab contains enhanced TextField for auto level");
+        }
+    }
+
+    private static boolean attacksTarget(List<Protocol.Packet> packets, int targetId) {
+        return packets.stream().anyMatch(p ->
+            p.command() == 61 && p.bytes().length == 4
+                && java.nio.ByteBuffer.wrap(p.bytes()).getInt() == targetId);
+    }
+
+    private static void huntSeparateMapLevelGapAndTargetSwitchTests(Path root) throws Exception {
+        check(PkNegativeRuntime.isLevelEligible(50, 30, 72, 5), "Level 30 is eligible for Lv 50 attacker (gap == 20)");
+        check(PkNegativeRuntime.isLevelEligible(50, 15, 72, 5), "Level 15 is eligible for Lv 50 attacker (gap > 20)");
+        check(!PkNegativeRuntime.isLevelEligible(50, 31, 72, 5), "Level 31 is rejected for Lv 50 attacker (gap < 20)");
+        check(!PkNegativeRuntime.isLevelEligible(50, 0, 72, 5), "Level 0 unloaded player is rejected");
+        check(PkNegativeRuntime.resolveAttackMap(72, 2) == 72, "Configured attack map overrides wait map");
+        check(PkNegativeRuntime.resolveAttackMap(-1, 2) == 2, "Unset attack map falls back to wait map");
+        check(PkNegativeRuntime.resolveAttackZone(5, 20) == 5, "Configured attack zone overrides legacy zone");
+        check(PkNegativeRuntime.resolveAttackZone(-1, 20) == 20, "Unset attack zone falls back to legacy zone");
+
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> messages = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root.resolve("sim"), packets::add, messages::add)) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            e.command("pkam hunt 72 5").get(10, TimeUnit.SECONDS);
+            check(e.pkAttackMapId() == 72 && e.pkAttackZone() == 5, "Command 'pkam hunt 72 5' sets attack map & zone");
+
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            Object pk = e.make("s");
+            e.set(null, "A", "a", e.type("c"), pk);
+            e.set(null, "bP", "a", long[].class, new long[]{1000});
+            e.set(me, "aL", "h", int.class, 1);
+            e.set(me, "aL", "n", int.class, 50);
+            e.set(me, "aL", "c", long.class, 0L);
+            e.set(me, "aL", "b", byte.class, (byte) 0);
+            e.set(me, "aL", "q", int.class, 100);
+            e.set(me, "aL", "f", int.class, 0);
+            e.set(me, "aL", "a", int.class, 100);
+            e.set(me, "aL", "b", int.class, 216);
+            Object bag = java.lang.reflect.Array.newInstance(e.type("aS"), 20);
+            e.set(me, "aL", "a", bag.getClass(), bag);
+
+            // Wait spot (map 2, waitZone 23, 100, 216) vs separate hunt spot (map 72, zone 5).
+            e.set(null, "ab", "a", int.class, 20);
+            e.set(null, "ab", "b", int.class, 23);
+            e.set(null, "ab", "c", int.class, 2);
+            e.set(null, "ab", "d", int.class, 100);
+            e.set(null, "ab", "e", int.class, 216);
+            e.set(null, "cG", "a", short.class, (short) 72);
+            e.set(null, "cG", "b", byte.class, (byte) 5);
+
+            Object skill = e.make("bi");
+            e.set(skill, "bi", "f", int.class, 1);
+            e.set(null, "c", "a", e.type("bi"), skill);
+            e.set(me, "aL", "a", e.type("bi"), skill);
+
+            Object tooHigh = e.make("aL");
+            e.set(tooHigh, "aL", "h", int.class, 101);
+            e.set(tooHigh, "aL", "n", int.class, 35);
+            e.set(tooHigh, "aL", "q", int.class, 100);
+            e.set(tooHigh, "aL", "a", int.class, 100);
+            e.set(tooHigh, "aL", "b", int.class, 216);
+
+            Object lowA = e.make("aL");
+            e.set(lowA, "aL", "h", int.class, 102);
+            e.set(lowA, "aL", "n", int.class, 30);
+            e.set(lowA, "aL", "q", int.class, 100);
+            e.set(lowA, "aL", "a", int.class, 260);
+            e.set(lowA, "aL", "b", int.class, 216);
+
+            Object lowB = e.make("aL");
+            e.set(lowB, "aL", "h", int.class, 103);
+            e.set(lowB, "aL", "n", int.class, 20);
+            e.set(lowB, "aL", "q", int.class, 100);
+            e.set(lowB, "aL", "a", int.class, 500);
+            e.set(lowB, "aL", "b", int.class, 216);
+
+            @SuppressWarnings("unchecked")
+            Vector<Object> players = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+            players.add(tooHigh);
+            players.add(lowA);
+            players.add(lowB);
+
+            e.set(null, "s", "e", long.class, 0L);
+            packets.clear();
+            tick(e, pk);
+            check((Integer) e.field(me, "aL", "a", int.class) == 260, "Attacker moves to nearest qualifying target lowA");
+            check(packets.stream().anyMatch(p -> p.command() == -93), "Do Sat mode requested when charging PK");
+            check(attacksTarget(packets, 102), "Nearest <= myLevel-20 target (102) is attacked");
+            check(!attacksTarget(packets, 101), "Target within 20 levels (101, lv 35) is skipped");
+            check(!attacksTarget(packets, 103), "Farther qualifying target (103) is not targeted before 102");
+
+            // Target 102 leaves map/zone -> switch immediately to 103.
+            players.remove(lowA);
+            e.set(null, "s", "e", long.class, 0L);
+            packets.clear();
+            tick(e, pk);
+            check((Integer) e.field(me, "aL", "a", int.class) == 500, "Attacker switches and moves to next target lowB when lowA leaves zone");
+            check(attacksTarget(packets, 103), "Next qualifying target (103) is attacked after 102 leaves");
+
+            // Target 103 dies & unloaded Lv0 player ignored -> switch to 104.
+            e.set(lowB, "aL", "q", int.class, 0);
+            e.set(lowB, "aL", "f", int.class, 14);
+            Object unloaded = e.make("aL");
+            e.set(unloaded, "aL", "h", int.class, 105);
+            e.set(unloaded, "aL", "n", int.class, 0);
+            e.set(unloaded, "aL", "q", int.class, 100);
+            e.set(unloaded, "aL", "a", int.class, 450);
+            e.set(unloaded, "aL", "b", int.class, 216);
+            Object lowC = e.make("aL");
+            e.set(lowC, "aL", "h", int.class, 104);
+            e.set(lowC, "aL", "n", int.class, 10);
+            e.set(lowC, "aL", "q", int.class, 100);
+            e.set(lowC, "aL", "a", int.class, 460);
+            e.set(lowC, "aL", "b", int.class, 216);
+            players.add(unloaded);
+            players.add(lowC);
+            e.set(null, "s", "e", long.class, 0L);
+            packets.clear();
+            tick(e, pk);
+            check(attacksTarget(packets, 104), "Switches to target 104 when 103 dies");
+            check(!attacksTarget(packets, 105), "Ignores player with unloaded level 0");
+
+            // High PK points (> 10) -> transition back to wait spot (map 2, waitZone 23, 100, 216).
+            e.set(me, "aL", "b", byte.class, (byte) 11);
+            e.set(null, "cG", "a", short.class, (short) 2);
+            e.set(null, "cG", "b", byte.class, (byte) 23);
+            e.set(null, "s", "e", long.class, 0L);
+            packets.clear();
+            tick(e, pk);
+            check(Boolean.TRUE.equals(e.field(pk, "s", "d", boolean.class)), "High PK points transition task to waiting phase");
+            check((Integer) e.field(me, "aL", "a", int.class) == 100, "Waiting phase moves back to fixed wait X=100");
+            check(packets.stream().noneMatch(p -> p.command() == 61), "Waiting phase does not attack players");
+
+            // Check Form ab enhanced fields and GuiExtras persistence.
+            e.command("a").get(10, TimeUnit.SECONDS);
+            LegacyEngine.Screen s = e.screen();
+            javax.microedition.lcdui.Form f = (javax.microedition.lcdui.Form) s.form();
+            boolean hasMapTf = false, hasZoneTf = false;
+            for (Object item : f.items) {
+                if (item instanceof javax.microedition.lcdui.TextField tf && tf.label != null) {
+                    if (tf.label.contains("ID map đánh tăng hiếu chiến")) {
+                        hasMapTf = true;
+                        check("72".equals(tf.getString()), "Form ab displays configured hunt map 72");
+                    } else if (tf.label.contains("Khu đánh tăng hiếu chiến")) {
+                        hasZoneTf = true;
+                        check("5".equals(tf.getString()), "Form ab displays configured hunt zone 5");
+                    }
+                }
+            }
+            check(hasMapTf && hasZoneTf, "Form ab exposes hunt map and hunt zone TextFields");
+            e.flush();
+        }
+
+        try (LegacyEngine reloaded = new LegacyEngine(root.resolve("sim"), packets::add, messages::add)) {
+            reloaded.initialize().get(10, TimeUnit.SECONDS);
+            check(reloaded.pkAttackMapId() == 72 && reloaded.pkAttackZone() == 5, "PK hunt map & zone persist across reload");
         }
     }
 }
