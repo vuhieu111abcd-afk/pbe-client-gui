@@ -29,13 +29,13 @@ fi
 # MALLOC_ARENA_MAX giảm phân mảnh bộ nhớ native của glibc khi nhiều thread.
 MALLOC_ARENA_MAX=2 exec "$JAVA" -Dfile.encoding=UTF-8 \
              -Djava.awt.headless=true \
-             -XX:+UseSerialGC \
+             -XX:+UseG1GC \
+             -XX:MaxGCPauseMillis=100 \
              -Xss192k \
              -Xms16m \
              -Xmx"${PBE_XMX:-256m}" \
-             -XX:MinHeapFreeRatio=5 \
-             -XX:MaxHeapFreeRatio=15 \
-             -XX:TieredStopAtLevel=1 \
-             -XX:ReservedCodeCacheSize=16m \
+             -XX:MinHeapFreeRatio=10 \
+             -XX:MaxHeapFreeRatio=30 \
+             -XX:ReservedCodeCacheSize=48m \
              -XX:-UsePerfData \
              -jar dist/PBE-Client.jar "$@"

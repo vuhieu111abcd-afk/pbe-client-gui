@@ -35,9 +35,13 @@ public final class LegacyEngine implements AutoCloseable {
     private static final Map<String,Field> SHARED_STATICS;
     private static final Map<Field,String> REVERSE_STATE_FIELDS;
     private static final Field[] VISUAL_QUEUE_FIELDS;
+    private record StaticSlot(Field field, boolean onState, int clsClinitId, int ownerClinitId, Class<?> type) {}
+    private record InstanceSlot(Field field, Class<?> type) {}
+    private record MethodSlot(Method method, int clinitId, Class<?> returnType, Class<?>[] paramTypes) {}
     private static final Map<String,Class<?>> TYPE_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String,Method> METHOD_CACHE = new ConcurrentHashMap<>();
-    private static final Map<String,Field> INSTANCE_FIELD_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> STATIC_SLOT_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> INSTANCE_SLOT_CACHE = new ConcurrentHashMap<>();
+    private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> METHOD_SLOT_CACHE = new ConcurrentHashMap<>();
     private static final Set<String> TRANSIENT_LEGACY_RECORDS = Set.of(
         "vjnj_image","vjNJlink","vjnj_arrow","vjnj_effect","vjnj_part","vjnj_skill",
         "vjdata","vjmap","vjskill","vjskillnhanban","vjitem",
@@ -93,7 +97,7 @@ public final class LegacyEngine implements AutoCloseable {
             SHARED_STATICS = Collections.unmodifiableMap(shared);
             REVERSE_STATE_FIELDS = Collections.unmodifiableMap(rev);
             VISUAL_QUEUE_FIELDS = new Field[] {
-                sFields.get("bP#p#cv"), sFields.get("bP#q#cv"), sFields.get("bP#r#cv"), sFields.get("bP#s#cv"),
+                sFields.get("bP#a#cv"), sFields.get("bP#p#cv"), sFields.get("bP#q#cv"), sFields.get("bP#r#cv"), sFields.get("bP#s#cv"),
                 sFields.get("bH#a#cv"), sFields.get("bT#a#cv"), sFields.get("cc#a#cv"), sFields.get("cf#a#cv"),
                 sFields.get("bP#b#cv"), sFields.get("bP#l#cv"),
                 sFields.get("an#a#cv"), sFields.get("an#b#cv"), sFields.get("an#c#cv"), sFields.get("an#d#cv")
@@ -292,6 +296,10 @@ public final class LegacyEngine implements AutoCloseable {
     private volatile long nativeZoneMismatchSinceMs;
     private volatile int nativeZoneRetryAttempts;
     private volatile long nextNativeZoneRetryAtMs;
+    private volatile long lastAutoRecoveryCheckAt;
+    private volatile long lastPartySanitizeAt;
+    private volatile long lastPkAmCheckAt;
+    private volatile long lastVisualDrainAt;
     public LegacyEngine(Path root, Consumer<Protocol.Packet> outgoing, Consumer<String> events) {
         this(root,outgoing,events,events);
     }
@@ -383,7 +391,17 @@ public final class LegacyEngine implements AutoCloseable {
     @FunctionalInterface public interface Throwing {void run()throws Exception;}
     public InputStream resource(String name){byte[] b=BUNDLE.get(name);return b==null?null:new ByteArrayInputStream(b);}
     static byte[] bundleResource(String name){return BUNDLE.get(name);}
-    private static String signature(Class<?>[] args){StringBuilder b=new StringBuilder();for(Class<?> a:args)b.append(a.getName()).append(',');return b.toString();}
+    private static int clinitIdOf(String name) {
+        Integer id = CLINIT_IDS.get(name);
+        return id != null ? id : -1;
+    }
+    private static boolean sameParams(Class<?>[] a, Class<?>[] b) {
+        if (a.length != b.length) return false;
+        for (int i = 0; i < a.length; i++) {
+            if (a[i] != b[i]) return false;
+        }
+        return true;
+    }
     public Class<?> type(String name)throws ClassNotFoundException{
         Class<?> c=TYPE_CACHE.get(name);
         if(c==null){c=Class.forName(name,true,SHARED_LOADER);TYPE_CACHE.putIfAbsent(name,c);}
@@ -391,15 +409,48 @@ public final class LegacyEngine implements AutoCloseable {
         return c;
     }
     private Method cachedMethod(String cls,String name,Class<?> result,Class<?>... args)throws Exception {
-        String key=cls+'#'+name+'#'+result.getName()+'#'+signature(args);
-        Method found=METHOD_CACHE.get(key);
-        if(found==null){
-            for(Method m:type(cls).getDeclaredMethods())if(m.getName().equals(name)&&m.getReturnType()==result&&Arrays.equals(m.getParameterTypes(),args)){m.setAccessible(true);found=m;break;}
-            if(found==null)throw new NoSuchMethodException(cls+"."+name+" -> "+result);
-            METHOD_CACHE.putIfAbsent(key,found);
-        } else {
-            ensureClassInit(cls);
+        ConcurrentHashMap<String, Object> byName = METHOD_SLOT_CACHE.get(cls);
+        if (byName != null) {
+            Object entry = byName.get(name);
+            if (entry instanceof MethodSlot s) {
+                if (s.returnType() == result && sameParams(s.paramTypes(), args)) {
+                    ensureInit(s.clinitId());
+                    return s.method();
+                }
+            } else if (entry instanceof MethodSlot[] arr) {
+                for (MethodSlot s : arr) {
+                    if (s.returnType() == result && sameParams(s.paramTypes(), args)) {
+                        ensureInit(s.clinitId());
+                        return s.method();
+                    }
+                }
+            }
         }
+        Method found = null;
+        for (Method m : type(cls).getDeclaredMethods()) {
+            if (m.getName().equals(name) && m.getReturnType() == result && Arrays.equals(m.getParameterTypes(), args)) {
+                m.setAccessible(true);
+                found = m;
+                break;
+            }
+        }
+        if (found == null) throw new NoSuchMethodException(cls + "." + name + " -> " + result);
+        MethodSlot newSlot = new MethodSlot(found, clinitIdOf(cls), result, args.length == 0 ? new Class<?>[0] : args.clone());
+        ConcurrentHashMap<String, Object> targetMap = byName != null ? byName : METHOD_SLOT_CACHE.computeIfAbsent(cls, k -> new ConcurrentHashMap<>());
+        targetMap.compute(name, (k, existing) -> {
+            if (existing == null) return newSlot;
+            if (existing instanceof MethodSlot s) {
+                return (s.returnType() == newSlot.returnType() && sameParams(s.paramTypes(), newSlot.paramTypes()))
+                    ? s : new MethodSlot[] { s, newSlot };
+            }
+            MethodSlot[] arr = (MethodSlot[]) existing;
+            for (MethodSlot s : arr) {
+                if (s.returnType() == newSlot.returnType() && sameParams(s.paramTypes(), newSlot.paramTypes())) return arr;
+            }
+            MethodSlot[] next = Arrays.copyOf(arr, arr.length + 1);
+            next[arr.length] = newSlot;
+            return next;
+        });
         return found;
     }
     public Object make(String cls) throws Exception {
@@ -423,37 +474,109 @@ public final class LegacyEngine implements AutoCloseable {
         }
     }
     private Field resolveInstanceField(String cls,String name,Class<?> kind)throws Exception {
-        String key=cls+'#'+name+'#'+kind.getName();
-        Field found=INSTANCE_FIELD_CACHE.get(key);
-        if(found==null){
-            for(Field f:type(cls).getDeclaredFields())if(!Modifier.isStatic(f.getModifiers())&&f.getName().equals(name)&&f.getType()==kind){f.setAccessible(true);found=f;break;}
-            if(found==null)throw new NoSuchFieldException(cls+"."+name+":"+kind);
-            INSTANCE_FIELD_CACHE.putIfAbsent(key,found);
+        ConcurrentHashMap<String, Object> byName = INSTANCE_SLOT_CACHE.get(cls);
+        if (byName != null) {
+            Object entry = byName.get(name);
+            if (entry instanceof InstanceSlot s) {
+                if (s.type() == kind) return s.field();
+            } else if (entry instanceof InstanceSlot[] arr) {
+                for (InstanceSlot s : arr) {
+                    if (s.type() == kind) return s.field();
+                }
+            }
         }
+        Field found = null;
+        for (Field f : type(cls).getDeclaredFields()) {
+            if (!Modifier.isStatic(f.getModifiers()) && f.getName().equals(name) && f.getType() == kind) {
+                f.setAccessible(true);
+                found = f;
+                break;
+            }
+        }
+        if (found == null) throw new NoSuchFieldException(cls + "." + name + ":" + kind);
+        InstanceSlot newSlot = new InstanceSlot(found, kind);
+        ConcurrentHashMap<String, Object> targetMap = byName != null ? byName : INSTANCE_SLOT_CACHE.computeIfAbsent(cls, k -> new ConcurrentHashMap<>());
+        targetMap.compute(name, (k, existing) -> {
+            if (existing == null) return newSlot;
+            if (existing instanceof InstanceSlot s) {
+                return s.type() == kind ? s : new InstanceSlot[] { s, newSlot };
+            }
+            InstanceSlot[] arr = (InstanceSlot[]) existing;
+            for (InstanceSlot s : arr) {
+                if (s.type() == kind) return arr;
+            }
+            InstanceSlot[] next = Arrays.copyOf(arr, arr.length + 1);
+            next[arr.length] = newSlot;
+            return next;
+        });
         return found;
     }
-    private Field resolveStaticField(String cls,String name,Class<?> kind,boolean[] isStateField)throws Exception {
-        String typeName=kind.getName();
-        Class<?> cur=type(cls);
-        while(cur!=null&&cur!=Object.class){
-            String cname=cur.getName();
-            String key=cname+'#'+name+'#'+typeName;
-            Field sf=STATE_FIELDS.get(key);
-            if(sf!=null){ensureClassInit(cname);isStateField[0]=true;return sf;}
-            Field sh=SHARED_STATICS.get(key);
-            if(sh!=null){isStateField[0]=false;return sh;}
-            cur=cur.getSuperclass();
+    private StaticSlot resolveStaticSlot(String cls, String name, Class<?> kind) throws Exception {
+        ConcurrentHashMap<String, Object> byName = STATIC_SLOT_CACHE.get(cls);
+        if (byName != null) {
+            Object entry = byName.get(name);
+            if (entry instanceof StaticSlot s) {
+                if (s.type() == kind) {
+                    ensureInit(s.clsClinitId());
+                    if (s.onState()) ensureInit(s.ownerClinitId());
+                    return s;
+                }
+            } else if (entry instanceof StaticSlot[] arr) {
+                for (StaticSlot s : arr) {
+                    if (s.type() == kind) {
+                        ensureInit(s.clsClinitId());
+                        if (s.onState()) ensureInit(s.ownerClinitId());
+                        return s;
+                    }
+                }
+            }
         }
-        throw new NoSuchFieldException(cls+"."+name);
+        String typeName = kind.getName();
+        int clsClinitId = clinitIdOf(cls);
+        Class<?> cur = type(cls);
+        StaticSlot resolved = null;
+        while (cur != null && cur != Object.class) {
+            String cname = cur.getName();
+            String key = cname + '#' + name + '#' + typeName;
+            Field sf = STATE_FIELDS.get(key);
+            if (sf != null) {
+                int ownerClinitId = clinitIdOf(cname);
+                ensureInit(ownerClinitId);
+                resolved = new StaticSlot(sf, true, clsClinitId, ownerClinitId, kind);
+                break;
+            }
+            Field sh = SHARED_STATICS.get(key);
+            if (sh != null) {
+                resolved = new StaticSlot(sh, false, clsClinitId, -1, kind);
+                break;
+            }
+            cur = cur.getSuperclass();
+        }
+        if (resolved == null) throw new NoSuchFieldException(cls + "." + name);
+        final StaticSlot newSlot = resolved;
+        ConcurrentHashMap<String, Object> targetMap = byName != null ? byName : STATIC_SLOT_CACHE.computeIfAbsent(cls, k -> new ConcurrentHashMap<>());
+        targetMap.compute(name, (k, existing) -> {
+            if (existing == null) return newSlot;
+            if (existing instanceof StaticSlot s) {
+                return s.type() == kind ? s : new StaticSlot[] { s, newSlot };
+            }
+            StaticSlot[] arr = (StaticSlot[]) existing;
+            for (StaticSlot s : arr) {
+                if (s.type() == kind) return arr;
+            }
+            StaticSlot[] next = Arrays.copyOf(arr, arr.length + 1);
+            next[arr.length] = newSlot;
+            return next;
+        });
+        return newSlot;
     }
     public Object field(Object target,String cls,String name,Class<?> kind)throws Exception {
         boolean needBind = Bridge.currentOrNull() != this;
         LegacyEngine prev = needBind ? Bridge.bind(this) : null;
         try {
             if(target==null){
-                boolean[] onState=new boolean[1];
-                Field f=resolveStaticField(cls,name,kind,onState);
-                return f.get(onState[0]?state:null);
+                StaticSlot slot=resolveStaticSlot(cls,name,kind);
+                return slot.field().get(slot.onState()?state:null);
             }
             return resolveInstanceField(cls,name,kind).get(target);
         } finally {
@@ -465,9 +588,8 @@ public final class LegacyEngine implements AutoCloseable {
         LegacyEngine prev = needBind ? Bridge.bind(this) : null;
         try {
             if(target==null){
-                boolean[] onState=new boolean[1];
-                Field f=resolveStaticField(cls,name,kind,onState);
-                f.set(onState[0]?state:null,value);
+                StaticSlot slot=resolveStaticSlot(cls,name,kind);
+                slot.field().set(slot.onState()?state:null,value);
                 return;
             }
             resolveInstanceField(cls,name,kind).set(target,value);
@@ -497,7 +619,7 @@ public final class LegacyEngine implements AutoCloseable {
     }
     private void refreshState()throws Exception {
         if(!ready)return;
-        checkAutoPkAmLevel();
+        checkAutoPkAmLevelIfDue();
         if(auto50!=null)auto50.refresh();
         Object task=field(null,"A","a",type("c"));activity=describeTask(task);
         Object me=call(null,"aL","a",type("aL"),new Class<?>[0]);characterName=Objects.toString(field(me,"aL","a",String.class),"");stateAt=System.currentTimeMillis();
@@ -563,7 +685,7 @@ public final class LegacyEngine implements AutoCloseable {
         if(!ready||closed)return null;
         return withEngineClassLoader(() -> {
             if(!ready||closed)return null;
-            checkAutoPkAmLevel();
+            checkAutoPkAmLevelIfDue();
             try {
                 Object task=field(null,"A","a",type("c"));
                 String act=describeTask(task);
@@ -897,6 +1019,13 @@ public final class LegacyEngine implements AutoCloseable {
         } else {
             notice("PK âm: Đã tắt tự động bật theo cấp (0). Trạng thái PK âm hiện tại: "+(isPkNegativeEnabled()?"BẬT":"TẮT"));
         }
+    }
+    public void checkAutoPkAmLevelIfDue(){
+        if(!ready||closed||autoPkAmLevel<=0)return;
+        long now=System.currentTimeMillis();
+        if(now-lastPkAmCheckAt<1_000L)return;
+        lastPkAmCheckAt=now;
+        checkAutoPkAmLevel();
     }
     public void checkAutoPkAmLevel(){
         if(!ready||closed)return;
@@ -1353,8 +1482,15 @@ public final class LegacyEngine implements AutoCloseable {
     }
     void reconnectAuto50(){if(auto50Reconnect==null)throw new IllegalStateException("Phiên này không hỗ trợ đăng nhập lại");auto50Reconnect.run();}
     void checkAuto50(){
-        if(!partyConfigSanitized)sanitizeAutoPartyConfig();
-        superviseAutoRecovery();
+        long now=System.currentTimeMillis();
+        if(!partyConfigSanitized&&now-lastPartySanitizeAt>=1_000L){
+            lastPartySanitizeAt=now;
+            sanitizeAutoPartyConfig();
+        }
+        if(now-lastAutoRecoveryCheckAt>=250L){
+            lastAutoRecoveryCheckAt=now;
+            superviseAutoRecovery();
+        }
         if(auto50!=null)auto50.checkActive();
         if(gear!=null)try{gear.checkActive();}catch(RuntimeException|Error ex){throw ex;}catch(Exception ex){throw new IllegalStateException(ex);}
         if(cave!=null){
@@ -1684,7 +1820,7 @@ public final class LegacyEngine implements AutoCloseable {
             resumeMapId=-1;resumeZone=-1;
             return;
         }
-        LiveStats current=liveStats();
+        LiveStats current=liveStatsLite();
         int curMap=current!=null?current.mapId():-1;
         int curZone=current!=null?current.zone():-1;
         boolean curIsNonFarm=isVillage(curMap)||CaveRuntime.isCaveMapId(curMap);
@@ -1782,6 +1918,12 @@ public final class LegacyEngine implements AutoCloseable {
     }
     public CompletableFuture<Void> itemChanged(long rev,Form form,Item item,Runnable edit) {
         return submit(()->{if(screen.revision()!=rev||screen.form()!=form)throw new IllegalStateException("Form đã thay đổi");edit.run();if(form.itemListener!=null){form.itemListener.itemStateChanged(item);display(form);}});
+    }
+    private void drainVisualQueuesIfDue() {
+        long now = System.currentTimeMillis();
+        if (now - lastVisualDrainAt < 500L) return;
+        lastVisualDrainAt = now;
+        drainVisualQueues();
     }
     private void drainVisualQueues() {
         for (Field f : VISUAL_QUEUE_FIELDS) {
@@ -1891,7 +2033,7 @@ public final class LegacyEngine implements AutoCloseable {
                         cacheParsedTemplates(sub, tplKey);
                     }
                 }
-                drainVisualQueues();
+                drainVisualQueuesIfDue();
                 if(auto50!=null)auto50.received(pkt);
                 if(gear!=null)gear.received(pkt);
                 if(trade!=null)trade.received(pkt);
@@ -1905,7 +2047,8 @@ public final class LegacyEngine implements AutoCloseable {
     }
     private void scheduleNextWorldTick(long delayMs) {
         if (closed || !ticking) return;
-        worldTickFuture = WORLD_TICK_SCHEDULER.schedule(this::runWorldTick, Math.max(15L, Math.min(250L, delayMs)), TimeUnit.MILLISECONDS);
+        long minDelay = activeGoMapThread != null ? 45L : 80L;
+        worldTickFuture = WORLD_TICK_SCHEDULER.schedule(this::runWorldTick, Math.max(minDelay, Math.min(250L, delayMs)), TimeUnit.MILLISECONDS);
     }
     private void runWorldTick() {
         if (closed || !ticking) return;
@@ -1914,7 +2057,7 @@ public final class LegacyEngine implements AutoCloseable {
         try {
             if (closed || !ticking) return;
             checkAuto50();
-            drainVisualQueues();
+            drainVisualQueuesIfDue();
             long nextDelay = (Long) worldTickMethod.invoke(canvasInstance);
             if (nextDelay >= 0 && !closed && ticking) {
                 scheduleNextWorldTick(nextDelay);
@@ -1963,7 +2106,7 @@ public final class LegacyEngine implements AutoCloseable {
         canvasInstance=canvas;
         worldTickMethod=cachedMethod("a","pbeTick",long.class);
         watchTickMethod=cachedMethod("A","pbeWatchTick",boolean.class);
-        scheduleNextWorldTick(15L);
+        scheduleNextWorldTick(50L);
         watchTickFuture=WORLD_TICK_SCHEDULER.scheduleWithFixedDelay(this::runWatchTick,2000L,2000L,TimeUnit.MILLISECONDS);
         if((dailyQuest!=null&&dailyQuest.shouldResumeOnReconnect())||(cave!=null&&cave.shouldResumeOnReconnect())){
             resumePkNegative=false;
@@ -1984,7 +2127,7 @@ public final class LegacyEngine implements AutoCloseable {
                 if(cave!=null&&cave.shouldResumeOnReconnect()){
                     long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
                     while(!closed&&System.nanoTime()<deadline){
-                        LiveStats cur=liveStats();
+                        LiveStats cur=liveStatsLite();
                         if(cur!=null&&cur.mapId()>=0)break;
                         Thread.sleep(250);
                     }
@@ -1998,7 +2141,7 @@ public final class LegacyEngine implements AutoCloseable {
                     dailyQuest.forceStopAllAutoTasks();
                     long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
                     while(!closed&&System.nanoTime()<deadline){
-                        LiveStats cur=liveStats();
+                        LiveStats cur=liveStatsLite();
                         if(cur!=null&&cur.mapId()>=0)break;
                         Thread.sleep(250);
                     }
@@ -2034,13 +2177,13 @@ public final class LegacyEngine implements AutoCloseable {
                     LiveStats current=null;
                     long deadline=System.nanoTime()+TimeUnit.SECONDS.toNanos(10);
                     while(!closed&&System.nanoTime()<deadline){
-                        current=liveStats();
+                        current=liveStatsLite();
                         if(current!=null&&current.mapId()>=0)break;
                         Thread.sleep(250);
                     }
                     if(current==null||current.mapId()<0){notice("Chưa khôi phục auto: không đọc được vị trí nhân vật sau đăng nhập lại");return;}
                     reviveIfDead();
-                    current=liveStats();
+                    current=liveStatsLite();
                     if(current!=null&&current.mapId()!=targetMap){
                         notice("Đang trở lại map "+targetMap+", khu "+targetZone+" trước khi bật auto");
                         if(!legacyCommand("gm"+targetMap)){
@@ -2049,7 +2192,7 @@ public final class LegacyEngine implements AutoCloseable {
                             waitForLocation(targetMap,-1);
                         }
                     }
-                    current=liveStats();
+                    current=liveStatsLite();
                     if(current!=null&&current.mapId()==targetMap&&current.zone()!=targetZone){
                         notice("Đang trở lại khu "+targetZone+" trước khi bật auto");
                         if(!switchZoneWithRetry(targetMap,targetZone,3,zoneSwitchWaitMs,zoneSwitchRetryDelayMs,()->!closed)){
@@ -2420,7 +2563,7 @@ public final class LegacyEngine implements AutoCloseable {
             if (isDead()) {
                 reviveIfDead();
             }
-            LiveStats current=liveStats();
+            LiveStats current=liveStatsLite();
             if(current!=null){
                 if(current.mapId()!=lastMap){
                     lastMap=current.mapId();
@@ -2437,7 +2580,7 @@ public final class LegacyEngine implements AutoCloseable {
             }
             Thread.sleep(250);
         }
-        LiveStats finalStats=liveStats();
+        LiveStats finalStats=liveStatsLite();
         return finalStats!=null&&finalStats.mapId()==mapId&&(zone<0||finalStats.zone()==zone);
     }
 

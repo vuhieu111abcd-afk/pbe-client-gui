@@ -46,6 +46,9 @@ public final class DailyQuestRuntime {
     private final Set<String> triggeredToday = Collections.synchronizedSet(new HashSet<>());
     private volatile Thread executionThread;
     private volatile long suppressedByUserUntilMs = 0L;
+    private volatile long lastScheduleCheckAt = 0L;
+    private volatile String cachedScheduleRaw = null;
+    private volatile List<String> cachedScheduleList = List.of("06:00");
 
     // State preserved during quest sequence
     private volatile int savedFarmMap = -1;
@@ -429,7 +432,11 @@ public final class DailyQuestRuntime {
 
     public void checkSchedule() {
         if (!enabled || running || e.isClosed() || !e.ready()) return;
-        if (System.currentTimeMillis() < suppressedByUserUntilMs) return;
+        long nowMs = System.currentTimeMillis();
+        if (nowMs < suppressedByUserUntilMs) return;
+        long minInterval = (pendingReturnToFarm || inProgress) ? 250L : 1000L;
+        if (nowMs - lastScheduleCheckAt < minInterval) return;
+        lastScheduleCheckAt = nowMs;
         try {
             ZonedDateTime now = checkMidnightReset();
 
@@ -469,7 +476,7 @@ public final class DailyQuestRuntime {
 
             // Trường hợp 2: Kiểm tra đến giờ NVHN (5. Đến giờ NVHN 06:00 - Done today = false?)
             int currentMinutes = now.getHour() * 60 + now.getMinute();
-            List<String> list = parseTimeList(scheduleTimes);
+            List<String> list = parseTimeListCached(scheduleTimes);
             boolean timeReachedOrPassed = false;
             String matchedTime = "";
             for (String t : list) {
@@ -503,7 +510,7 @@ public final class DailyQuestRuntime {
 
         try {
             int currentMinutes = now.getHour() * 60 + now.getMinute();
-            List<String> list = parseTimeList(scheduleTimes);
+            List<String> list = parseTimeListCached(scheduleTimes);
             for (String t : list) {
                 String[] parts = t.split(":");
                 int h = Integer.parseInt(parts[0]), m = Integer.parseInt(parts[1]);
@@ -514,6 +521,16 @@ public final class DailyQuestRuntime {
             }
         } catch (Throwable ignored) {}
         return false;
+    }
+
+    private List<String> parseTimeListCached(String raw) {
+        if (Objects.equals(raw, cachedScheduleRaw)) {
+            return cachedScheduleList;
+        }
+        List<String> parsed = List.copyOf(parseTimeList(raw));
+        cachedScheduleList = parsed;
+        cachedScheduleRaw = raw;
+        return parsed;
     }
 
     private List<String> parseTimeList(String raw) {
@@ -1281,7 +1298,7 @@ public final class DailyQuestRuntime {
                 e.reviveIfDead();
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
-            var cur = e.liveStats();
+            var cur = e.liveStatsLite();
             if (cur != null && cur.mapId() == targetMap) return true;
 
             try { e.cancelActiveGoMap(true); } catch (Throwable ignored) {}
@@ -1298,7 +1315,7 @@ public final class DailyQuestRuntime {
                 e.reviveIfDead();
                 try { Thread.sleep(500); } catch (Throwable ignored) {}
             }
-            cur = e.liveStats();
+            cur = e.liveStatsLite();
             if (cur != null && cur.mapId() == targetMap) return true;
 
             try {
@@ -1309,7 +1326,7 @@ public final class DailyQuestRuntime {
                 if (e.waitForLocation(targetMap, -1)) return true;
             } catch (Throwable ignored) {}
         }
-        var cur = e.liveStats();
+        var cur = e.liveStatsLite();
         return cur != null && cur.mapId() == targetMap;
     }
 

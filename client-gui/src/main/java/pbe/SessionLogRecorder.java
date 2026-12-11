@@ -20,7 +20,7 @@ public final class SessionLogRecorder implements AutoCloseable {
     private static final int MAX_HEAD_LINES = 60;
     private static final int MAX_TAIL_LINES = 180;
     private static final int MAX_DIAG_LINES = 150;
-    private static final long FLUSH_INTERVAL_MS = 10_000L;
+    private static final long FLUSH_INTERVAL_MS = 30L * 60_000L;
 
     private static final class LogLine {
         final String time;
@@ -218,7 +218,6 @@ public final class SessionLogRecorder implements AutoCloseable {
             entry.username = p.username();
             entry.append(now, clean);
             dirty = true;
-            if (immediate) flushRequested = true;
             lock.notifyAll();
         }
     }
@@ -391,28 +390,28 @@ public final class SessionLogRecorder implements AutoCloseable {
         String autoText = "—";
 
         try {
-            AccountSession.Snapshot snap = entry.session.snapshot();
-            Profile p = snap.profile();
+            AccountSession.Summary sum = entry.session.summary();
+            Profile p = sum.profile();
             if (p != null) {
                 label = p.label();
                 username = p.username();
             }
-            state = snap.state().name();
+            state = sum.state().name();
             var engine = entry.session.legacy();
-            var live = (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline())
+            var live = (sum.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline())
                 ? engine.liveStatsLite() : null;
             if (live != null && !live.name().isEmpty()) {
                 charName = live.name() + " (Lv " + live.level() + ")";
                 mapText = (live.map().isEmpty() ? "Map" : live.map()) + " [ID:" + live.mapId()
                     + ", Khu:" + live.zone() + ", xy=(" + live.x() + "," + live.y() + ")]";
                 autoText = live.activity();
-            } else if (snap.game().characterReady()) {
-                charName = snap.game().name();
-                if (!snap.game().map().isEmpty()) {
-                    mapText = snap.game().map() + " [Khu:" + snap.game().zone() + "]";
+            } else if (sum.characterReady()) {
+                charName = sum.charName();
+                if (!sum.map().isEmpty()) {
+                    mapText = sum.map() + " [Khu:" + sum.zone() + "]";
                 }
             }
-            if (autoText.equals("—") && snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline()) {
+            if (autoText.equals("—") && sum.state() == AccountSession.State.ONLINE && engine != null && engine.ready() && engine.isOnline()) {
                 autoText = engine.activity();
             }
         } catch (Throwable ignored) {}

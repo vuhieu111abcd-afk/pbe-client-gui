@@ -487,6 +487,7 @@ public final class CaveTests {
             cave.start();
             long deadline = System.currentTimeMillis() + 3000;
             while (notices.stream().noneMatch(n -> n.contains("[HANG ĐỘNG] Bắt đầu tiến trình.")) && System.currentTimeMillis() < deadline) {
+                cave.checkSchedule();
                 Thread.sleep(20);
             }
             check(cave.savedFarmMap() == 67, "Cave start captures real farm map 67 instead of stale 16");
@@ -574,6 +575,7 @@ public final class CaveTests {
 
             long deadline = System.currentTimeMillis() + 3000;
             while (notices.stream().noneMatch(n -> n.contains("[HANG ĐỘNG] Bắt đầu tiến trình.")) && System.currentTimeMillis() < deadline) {
+                cave.checkSchedule();
                 Thread.sleep(20);
             }
             check(notices.stream().anyMatch(n -> n.contains("[HANG ĐỘNG] Đã đến giờ đi hang động (" + slot + ")")),

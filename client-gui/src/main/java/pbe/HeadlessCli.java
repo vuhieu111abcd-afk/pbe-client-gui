@@ -291,11 +291,11 @@ public final class HeadlessCli {
         if (cur == null) {
             return "[PBE: Chưa chọn]> ";
         }
-        AccountSession.Snapshot snap = cur.snapshot();
-        Profile p = snap.profile();
-        AccountSession.State state = snap.state();
-        if (state == AccountSession.State.ONLINE && !snap.game().name().isEmpty()) {
-            return String.format("[PBE: %s · %s (ONLINE)]> ", p.label(), snap.game().name());
+        AccountSession.Summary sum = cur.summary();
+        Profile p = sum.profile();
+        AccountSession.State state = sum.state();
+        if (state == AccountSession.State.ONLINE && !sum.charName().isEmpty()) {
+            return String.format("[PBE: %s · %s (ONLINE)]> ", p.label(), sum.charName());
         }
         return String.format("[PBE: %s (%s)]> ", p.label(), state.name());
     }
@@ -310,11 +310,12 @@ public final class HeadlessCli {
     }
 
     private void watchLoop() {
-        int tick = 0;
+        long lastStallCheckAt = System.currentTimeMillis();
+        long lastFlushCheckAt = lastStallCheckAt;
         while (running) {
             try {
-                Thread.sleep(150);
-                tick++;
+                Thread.sleep(250);
+                long now = System.currentTimeMillis();
                 boolean reprintPrompt = false;
 
                 // 0. Drain and print real-time live messages
@@ -326,84 +327,85 @@ public final class HeadlessCli {
                     }
                 }
 
+                boolean runStallCheck = now - lastStallCheckAt >= 10_000L;
+                if (runStallCheck) {
+                    lastStallCheckAt = now;
+                }
+
                 // 1. Check state changes across ALL sessions (login & reconnect collapsed into clean 2-line lifecycle)
                 for (AccountSession session : manager.all()) {
                     UUID id = session.profile().id();
-                    // Không dựng snapshot (copy túi đồ/skill/entity) mỗi 150ms cho mọi acc khi trạng thái không đổi.
                     AccountSession.State quickState = session.state();
                     AccountSession.State prevState = lastStates.get(id);
-                    if (prevState == quickState && quickState != AccountSession.State.CHARACTERS
-                            && !(tick % 14 == 0 && quickState == AccountSession.State.ONLINE)) {
-                        continue;
-                    }
-                    AccountSession.Snapshot snap = session.snapshot();
 
-                    if (prevState != snap.state()) {
-                        lastStates.put(id, snap.state());
-                        if (prevState != null) {
-                            if (isLoginPhase(snap) && loginCycleLogged.add(id)) {
-                                String reason = snap.state() == AccountSession.State.RETRY_WAIT
-                                    ? extractDisconnectReason(snap.status()) : "";
-                                out.println();
-                                out.printf("[%s] Đang đăng nhập%n", session.profile().label());
-                                recorder.log(session, reason.isEmpty()
-                                    ? "Đang đăng nhập"
-                                    : "Đang đăng nhập (reconnect: " + reason + ")", true);
-                                reprintPrompt = true;
-                            } else if (snap.state() == AccountSession.State.RETRY_WAIT) {
-                                recorder.log(session, "Thử kết nối lại: " + snap.status(), false);
-                            } else if (shouldPrintTransition(snap)) {
-                                out.println();
-                                printStateTransition(session, snap);
-                                reprintPrompt = true;
-                            }
-                        }
-                    }
+                    if (prevState != quickState || quickState == AccountSession.State.CHARACTERS) {
+                        AccountSession.Snapshot snap = session.snapshot();
 
-                    // Tự động vào nhân vật ngay khi tải xong danh sách nhân vật
-                    if (snap.state() == AccountSession.State.CHARACTERS) {
-                        List<GameState.CharacterInfo> chars = snap.game().characters();
-                        if (!chars.isEmpty()) {
-                            String configuredChar = session.profile().character();
-                            String targetChar = (configuredChar.isEmpty() || chars.stream().noneMatch(c -> c.name().equalsIgnoreCase(configuredChar)))
-                                ? chars.get(0).name()
-                                : chars.stream().filter(c -> c.name().equalsIgnoreCase(configuredChar)).findFirst().map(GameState.CharacterInfo::name).orElse(chars.get(0).name());
-                            try {
-                                session.selectCharacter(snap.generation(), targetChar);
-                                if (!targetChar.equals(session.profile().character())) {
-                                    Profile updated = session.profile().withCharacter(targetChar);
-                                    session.updateProfile(updated);
-                                    try { store.save(updated); } catch (Exception ignored) {}
+                        if (prevState != snap.state()) {
+                            lastStates.put(id, snap.state());
+                            if (prevState != null) {
+                                if (isLoginPhase(snap) && loginCycleLogged.add(id)) {
+                                    String reason = snap.state() == AccountSession.State.RETRY_WAIT
+                                        ? extractDisconnectReason(snap.status()) : "";
+                                    out.println();
+                                    out.printf("[%s] Đang đăng nhập%n", session.profile().label());
+                                    recorder.log(session, reason.isEmpty()
+                                        ? "Đang đăng nhập"
+                                        : "Đang đăng nhập (reconnect: " + reason + ")", true);
+                                    reprintPrompt = true;
+                                } else if (snap.state() == AccountSession.State.RETRY_WAIT) {
+                                    recorder.log(session, "Thử kết nối lại: " + snap.status(), false);
+                                } else if (shouldPrintTransition(snap)) {
+                                    out.println();
+                                    printStateTransition(session, snap);
+                                    reprintPrompt = true;
                                 }
-                            } catch (Exception e) {
-                                recorder.log(session, "Lỗi tự động chọn nhân vật: " + e.getMessage(), true);
+                            }
+                        }
+
+                        // Tự động vào nhân vật ngay khi tải xong danh sách nhân vật
+                        if (snap.state() == AccountSession.State.CHARACTERS) {
+                            List<GameState.CharacterInfo> chars = snap.game().characters();
+                            if (!chars.isEmpty()) {
+                                String configuredChar = session.profile().character();
+                                String targetChar = (configuredChar.isEmpty() || chars.stream().noneMatch(c -> c.name().equalsIgnoreCase(configuredChar)))
+                                    ? chars.get(0).name()
+                                    : chars.stream().filter(c -> c.name().equalsIgnoreCase(configuredChar)).findFirst().map(GameState.CharacterInfo::name).orElse(chars.get(0).name());
+                                try {
+                                    session.selectCharacter(snap.generation(), targetChar);
+                                    if (!targetChar.equals(session.profile().character())) {
+                                        Profile updated = session.profile().withCharacter(targetChar);
+                                        session.updateProfile(updated);
+                                        try { store.save(updated); } catch (Exception ignored) {}
+                                    }
+                                } catch (Exception e) {
+                                    recorder.log(session, "Lỗi tự động chọn nhân vật: " + e.getMessage(), true);
+                                }
                             }
                         }
                     }
 
-                    if (tick % 14 == 0 && snap.state() == AccountSession.State.ONLINE) {
-                        checkAutoStall(session, snap);
+                    if (runStallCheck && quickState == AccountSession.State.ONLINE) {
+                        checkAutoStall(session, id);
                     }
                 }
 
                 // 2. Check active menus/forms for the currently selected session
                 AccountSession current = allSelected ? null : selected;
                 if (current != null) {
-                    AccountSession.Snapshot snap = current.snapshot();
-
-                    // Server NPC menu popup
-                    if (snap.game().menuRevision() != lastMenuRevision) {
-                        lastMenuRevision = snap.game().menuRevision();
-                        if (!snap.game().menu().isEmpty()) {
+                    long menuRev = current.menuRevision();
+                    if (menuRev != lastMenuRevision) {
+                        lastMenuRevision = menuRev;
+                        if (!current.npcMenu().isEmpty()) {
                             out.println();
-                            printNpcMenu(snap.game(), out);
+                            printNpcMenu(current.snapshot().game(), out);
                             reprintPrompt = true;
                         }
                     }
 
                     // Legacy client menu / form popup (only when ONLINE)
                     LegacyEngine engine = current.legacy();
-                    if (snap.state() == AccountSession.State.ONLINE && engine != null && engine.ready()) {
+                    if (current.state() == AccountSession.State.ONLINE && engine != null && engine.ready()) {
                         LegacyEngine.Screen s = engine.screen();
                         if (s != null && s.revision() != lastScreenRevision) {
                             lastScreenRevision = s.revision();
@@ -416,7 +418,8 @@ public final class HeadlessCli {
                     }
                 }
 
-                if (tick % 10 == 0) {
+                if (now - lastFlushCheckAt >= 10_000L) {
+                    lastFlushCheckAt = now;
                     recorder.flushIfDirty();
                 }
 
@@ -475,7 +478,7 @@ public final class HeadlessCli {
                     lastScreenRevision = engine.screen().revision();
                 }
                 GameState.View g = snap.game();
-                LegacyEngine.LiveStats live = (engine != null && engine.ready() && engine.isOnline()) ? engine.liveStats() : null;
+                LegacyEngine.LiveStats live = (engine != null && engine.ready() && engine.isOnline()) ? engine.liveStatsLite() : null;
                 String charName = (live != null && !live.name().isEmpty()) ? live.name() : g.name();
                 String mapName = (live != null && !live.map().isEmpty()) ? live.map() : g.map();
                 int mapId = live != null ? live.mapId() : -1;
@@ -504,25 +507,25 @@ public final class HeadlessCli {
         }
     }
 
-    private void checkAutoStall(AccountSession session, AccountSession.Snapshot snap) {
+    private void checkAutoStall(AccountSession session, UUID profileId) {
         LegacyEngine engine = session.legacy();
         if (engine == null || !engine.ready() || !engine.autoTaskRunning()) return;
         LegacyEngine.LiveStats live = engine.liveStatsLite();
         if (live == null || live.hp() <= 0 || live.mapId() <= 0 || engine.isVillage(live.mapId())) {
-            stallTrackers.remove(snap.profile().id());
+            stallTrackers.remove(profileId);
             return;
         }
         String act = live.activity() == null ? "" : live.activity();
         String lowerAct = act.toLowerCase(Locale.ROOT);
         if (!lowerAct.contains("tàn sát") && !lowerAct.contains("ts") && !lowerAct.contains("auto")) {
-            stallTrackers.remove(snap.profile().id());
+            stallTrackers.remove(profileId);
             return;
         }
         if ((engine.gear() != null && engine.gear().isPausingAuto())
                 || (engine.trade() != null && engine.trade().isPausingAuto())) {
             return;
         }
-        StallTracker st = stallTrackers.computeIfAbsent(snap.profile().id(), k -> new StallTracker());
+        StallTracker st = stallTrackers.computeIfAbsent(profileId, k -> new StallTracker());
         long now = System.currentTimeMillis();
         if (st.mapId != live.mapId() || st.zone != live.zone() || st.x != live.x() || st.y != live.y() || st.exp != live.exp()) {
             st.mapId = live.mapId();

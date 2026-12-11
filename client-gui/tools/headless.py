@@ -293,12 +293,15 @@ class ClassFile:
             for md in ('(SIIBSI)V', '(S[B)V'):
                 patches[('a', md)] = b'\xb1'
             patches[('b', '(S[B)V')] = b'\xb1'
-            patches[('a', '()V')] = b'\xb1'
+            for mn in ('a', 'b', 'c'):
+                patches[(mn, '()V')] = b'\xb1'
         if name == 'aI':
             patches[('a', '(I[B)V')] = b'\xb1'
-            for mn in ('c', 'd', 'e'):
+            for mn in ('a', 'c', 'd', 'e'):
                 patches[(mn, '()V')] = b'\xb1'
             patches[('a', '(I)Z')] = b'\x03\xac'
+        if name in ('ad', 'ag', 'au', 'ba', 'bb', 'cc', 'cf', 'cp'):
+            patches[('a', '()V')] = b'\xb1'
 
         code_patches = {}
         extra_methods = []

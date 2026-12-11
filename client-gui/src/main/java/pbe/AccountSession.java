@@ -22,6 +22,9 @@ public final class AccountSession implements AutoCloseable {
     }
     public record Snapshot(Profile profile, long generation, State state, String status,
                            GameState.View game, long received, long sent, long lastReceived) {}
+    public record Summary(Profile profile, long generation, State state, String status,
+                          String charName, String map, int zone, boolean characterReady,
+                          boolean mapReady, long menuRevision) {}
     @FunctionalInterface private interface Action { Protocol.Packet create(GameState game) throws IOException; }
     private static final int MAX_OUTGOING_QUEUE = 1024;
     private static final ThreadPoolExecutor CONNECT_POOL = createConnectPool();
@@ -129,6 +132,19 @@ public final class AccountSession implements AutoCloseable {
     public synchronized Snapshot snapshot() {
         return new Snapshot(profile, generation, state, status,
             run == null ? new GameState().view() : run.game.view(), received, sent, lastReceived);
+    }
+    public synchronized Summary summary() {
+        if (run == null) {
+            return new Summary(profile, generation, state, status, "", "", 0, false, false, 0L);
+        }
+        GameState g = run.game;
+        return new Summary(profile, generation, state, status, g.name, g.map, g.zone, g.characterReady, g.mapReady, g.menuRevision);
+    }
+    public synchronized long menuRevision() {
+        return run == null ? 0L : run.game.menuRevision;
+    }
+    public synchronized List<String> npcMenu() {
+        return run == null ? List.of() : run.game.menu;
     }
     public synchronized boolean active() {
         return state != State.OFFLINE && state != State.ATTENTION;

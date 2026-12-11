@@ -120,7 +120,7 @@ public final class Bridge {
         try {
             LegacyEngine cur = engine();
             if (cur != null) {
-                cur.checkAutoPkAmLevel();
+                cur.checkAutoPkAmLevelIfDue();
                 if (cur.dailyQuest() != null) cur.dailyQuest().checkSchedule();
                 if (cur.cave() != null) cur.cave().checkSchedule();
             }

@@ -60,6 +60,10 @@ public final class CaveRuntime {
     private volatile int startMessageIndex = 0;
     private final java.util.concurrent.atomic.AtomicBoolean openingChests = new java.util.concurrent.atomic.AtomicBoolean();
     private volatile long lastPeriodicChestCheckAt = 0L;
+    private volatile long lastScheduleCheckAt = 0L;
+    private volatile String cachedScheduleRaw = null;
+    private volatile List<String> cachedScheduleList = List.of("12:00", "19:00");
+    private static final ZoneId VN_ZONE = ZoneId.of("Asia/Bangkok");
     private volatile Thread periodicChestThread;
     private volatile String lastBusyDelaySlot = "";
 
@@ -312,8 +316,12 @@ public final class CaveRuntime {
      */
     public void checkSchedule() {
         if (!enabled || running || e.isClosed() || !e.ready()) return;
+        long nowMs = System.currentTimeMillis();
+        long minInterval = (pendingReturnToFarm || inCaveProgress) ? 250L : 1000L;
+        if (nowMs - lastScheduleCheckAt < minInterval) return;
+        lastScheduleCheckAt = nowMs;
         try {
-            ZonedDateTime now = ZonedDateTime.now(ZoneId.of("Asia/Bangkok"));
+            ZonedDateTime now = ZonedDateTime.now(VN_ZONE);
             int currentDay = now.getDayOfYear();
             if (lastDayChecked != currentDay) {
                 lastDayChecked = currentDay;
@@ -324,16 +332,20 @@ public final class CaveRuntime {
                 saveSettings();
             }
 
-            // Register active runtime for party coordination
-            LegacyEngine.LiveStats me = e.liveStats();
-            if (me != null && !me.name().isEmpty()) {
-                String charName = me.name();
+            // Register active runtime for party coordination without copying bag items
+            String cachedChar = e.characterName();
+            LegacyEngine.LiveStats me = (cachedChar.isEmpty() || pendingReturnToFarm || inCaveProgress)
+                ? e.liveStatsLite() : null;
+            String charName = (me != null && !me.name().isEmpty()) ? me.name() : cachedChar;
+            if (!charName.isEmpty()) {
                 String prev = registeredName;
                 if (!prev.isEmpty() && !prev.equals(charName)) {
                     ACTIVE_RUNTIMES.remove(prev, this);
                 }
-                registeredName = charName;
-                ACTIVE_RUNTIMES.put(charName, this);
+                if (!charName.equals(prev)) {
+                    registeredName = charName;
+                    ACTIVE_RUNTIMES.put(charName, this);
+                }
             }
 
             // Nếu tài khoản kết nối lại và đang chờ quay lại bãi gốc sau khi đi hang:
@@ -345,7 +357,7 @@ public final class CaveRuntime {
 
             // Đang trong hang mà mất mạng (theo workflow.svg: "lúc đăng nhập vào thì đứng ở trường hr không phải hang -> Di chuyển đến NPC Hang động theo cấp độ")
             if (inCaveProgress && me != null && me.mapId() >= 0) {
-                long elapsed = runStartTime > 0 ? (System.currentTimeMillis() - runStartTime) : 0;
+                long elapsed = runStartTime > 0 ? (nowMs - runStartTime) : 0;
                 if (elapsed < TimeUnit.MINUTES.toMillis(70)) {
                     e.notice("[HANG ĐỘNG] Mất mạng khi đang trong hang -> Đăng nhập lại tại Trường Haruna. Di chuyển đến NPC Hang động theo cấp độ để vào lại hang tiếp tục chiến đấu!");
                     startReenterThread();
@@ -363,7 +375,7 @@ public final class CaveRuntime {
             if (cavesCompletedToday >= 2) return; // Đã đi đủ 2 lần hôm nay
 
             int currentMinutes = now.getHour() * 60 + now.getMinute();
-            List<String> list = parseTimeList(scheduleTimes);
+            List<String> list = parseTimeListCached(scheduleTimes);
             String matchedSlot = null;
             for (String t : list) {
                 if (triggeredToday.contains(t)) continue;
@@ -1208,10 +1220,20 @@ public final class CaveRuntime {
             if (val instanceof Number n) return n.intValue();
         } catch (Throwable ignored) {}
         try {
-            LegacyEngine.LiveStats cur = e.liveStats();
+            LegacyEngine.LiveStats cur = e.liveStatsLite();
             if (cur != null) return cur.mapId();
         } catch (Throwable ignored) {}
         return -1;
+    }
+
+    private List<String> parseTimeListCached(String raw) {
+        if (Objects.equals(raw, cachedScheduleRaw)) {
+            return cachedScheduleList;
+        }
+        List<String> parsed = List.copyOf(parseTimeList(raw));
+        cachedScheduleList = parsed;
+        cachedScheduleRaw = raw;
+        return parsed;
     }
 
     /**
