@@ -284,7 +284,6 @@ class ClassFile:
             patches[('a', '(III)V')] = b'\x1a\x1b\x1c\xb8' + U2(self.method('npcMenu', '(III)V')) + b'\xb1'
             originals[('a', '(III)V')] = 'pbeOriginalNpcMenu'
             patches[('a', '(II)V')] = b'\xb1'
-            patches[('j', '()V')] = b'\xb1'
         if name == 'bH':
             patches[('o', '(Lby;)V')] = b'\xb1'
         if name == 'bL':

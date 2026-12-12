@@ -134,7 +134,8 @@ public final class PkRecoveryTests {
             autoTriggerTests(root.resolve("auto-trigger"));
             huntSeparateMapLevelGapAndTargetSwitchTests(root.resolve("hunt-separate"));
             nullPartyWaypointsAndSkillFallbackTests(root.resolve("hunt-edge"));
-            System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target, hunt map/zone & level gap");
+            cmd3PlayerDiscoveryAcrossTemplateCacheAccountsTest(root.resolve("cmd3-cache"));
+            System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target, hunt map/zone, level gap & cmd3 discovery");
         } finally {
             try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}
         }
@@ -297,7 +298,9 @@ public final class PkRecoveryTests {
             Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
             Object pk = e.make("s");
             e.set(null, "A", "a", e.type("c"), pk);
-            e.set(null, "bP", "a", long[].class, new long[]{1000});
+            long[] expTable = new long[100];
+            expTable[50] = 1000;
+            e.set(null, "bP", "a", long[].class, expTable);
             e.set(me, "aL", "h", int.class, 1);
             e.set(me, "aL", "n", int.class, 50);
             e.set(me, "aL", "c", long.class, 0L);
@@ -354,7 +357,8 @@ public final class PkRecoveryTests {
             packets.clear();
             tick(e, pk);
             check((Integer) e.field(me, "aL", "a", int.class) == 260, "Attacker moves to nearest qualifying target lowA");
-            check(packets.stream().anyMatch(p -> p.command() == -93), "Do Sat mode requested when charging PK");
+            check(packets.stream().anyMatch(p -> p.command() == -30 && p.bytes().length >= 1 && p.bytes()[0] == -93),
+                    "Do Sat mode requested when charging PK");
             check(attacksTarget(packets, 102), "Nearest <= myLevel-20 target (102) is attacked");
             check(!attacksTarget(packets, 101), "Target within 20 levels (101, lv 35) is skipped");
             check(!attacksTarget(packets, 103), "Farther qualifying target (103) is not targeted before 102");
@@ -495,10 +499,8 @@ public final class PkRecoveryTests {
             e.set(movingTarget, "aL", "b", int.class, 216);
             e.set(movingTarget, "aL", "am", int.class, 420);
             e.set(movingTarget, "aL", "an", int.class, 216);
-            e.submit(() -> {
-                e.call(movingTarget, "aL", "a", void.class, new Class<?>[]{int.class, int.class}, 420, 216);
-                return null;
-            }).get(10, TimeUnit.SECONDS);
+            e.submit(() -> e.call(movingTarget, "aL", "a", void.class, new Class<?>[]{int.class, int.class}, 420, 216))
+                    .get(10, TimeUnit.SECONDS);
 
             @SuppressWarnings("unchecked")
             Vector<Object> players = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
@@ -514,6 +516,191 @@ public final class PkRecoveryTests {
                     && java.nio.ByteBuffer.wrap(p.bytes()).getShort() == 17),
                     "Offensive skill ID 17 selected via cmd 41 (skipping buff skill 31)");
             check(attacksTarget(packets, 202), "Target 202 attacked after resolving skill and moving to (420,216)");
+        }
+    }
+
+    private static byte[] buildSubPacket(int sub, ThrowingDataWriter writer) throws Exception {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(baos)) {
+            out.writeByte(sub);
+            writer.write(out);
+        }
+        return baos.toByteArray();
+    }
+
+    private static byte[] buildBytesPacket(ThrowingDataWriter writer) throws Exception {
+        java.io.ByteArrayOutputStream baos = new java.io.ByteArrayOutputStream();
+        try (java.io.DataOutputStream out = new java.io.DataOutputStream(baos)) {
+            writer.write(out);
+        }
+        return baos.toByteArray();
+    }
+
+    @FunctionalInterface
+    private interface ThrowingDataWriter {
+        void write(java.io.DataOutputStream out) throws Exception;
+    }
+
+    private static void writeBlob(java.io.DataOutputStream out, byte[] blob) throws Exception {
+        out.writeInt(blob.length);
+        out.write(blob);
+    }
+
+    private static byte[] buildMinimalCmd3Player(int id, String name, int level, int x, int y) throws Exception {
+        return buildBytesPacket(out -> {
+            out.writeInt(id);
+            out.writeUTF("");
+            out.writeBoolean(false);
+            out.writeByte(0);
+            out.writeByte(0);
+            out.writeByte(0);
+            out.writeShort(0);
+            out.writeUTF(name);
+            out.writeInt(100);
+            out.writeInt(100);
+            out.writeByte(level);
+            out.writeShort(1);
+            out.writeShort(1);
+            out.writeShort(1);
+            out.writeByte(-1);
+            out.writeShort(x);
+            out.writeShort(y);
+            out.writeShort(0);
+            out.writeShort(0);
+            out.writeByte(0);
+            out.writeBoolean(false);
+            out.writeBoolean(false);
+            for (int i = 0; i < 4; i++) out.writeShort(-1);
+            for (int i = 0; i < 10; i++) out.writeShort(0);
+            out.writeShort(0);
+        });
+    }
+
+    private static void feedStartupTemplatesAndSelectChar(LegacyEngine e,
+            byte[] p123, byte[] p122, byte[] p121, byte[] p120, byte[] p119, byte[] p126) throws Exception {
+        e.receive(new Protocol.Packet(-28, p123));
+        e.receive(new Protocol.Packet(-28, p122));
+        e.receive(new Protocol.Packet(-28, p121));
+        e.receive(new Protocol.Packet(-28, p120));
+        e.receive(new Protocol.Packet(-28, p119));
+        e.receive(new Protocol.Packet(-28, p126));
+        e.awaitIdle();
+    }
+
+    private static void cmd3PlayerDiscoveryAcrossTemplateCacheAccountsTest(Path root) throws Exception {
+        byte[] njArrow = buildBytesPacket(out -> out.writeShort(0));
+        byte[] njEffect = buildBytesPacket(out -> {
+            out.writeShort(142);
+            for (int i = 0; i < 142; i++) {
+                out.writeShort(i);
+                out.writeByte(0);
+            }
+        });
+        byte[] njImage = buildBytesPacket(out -> out.writeShort(0));
+        byte[] njPart = buildBytesPacket(out -> out.writeShort(0));
+        byte[] njSkill = buildBytesPacket(out -> out.writeShort(0));
+
+        byte[] p123 = buildSubPacket(-123, out -> {
+            out.writeByte(1);
+            out.writeByte(1);
+            out.writeByte(1);
+            out.writeByte(1);
+        });
+        byte[] p122 = buildSubPacket(-122, out -> {
+            out.writeByte(1);
+            writeBlob(out, njArrow);
+            writeBlob(out, njEffect);
+            writeBlob(out, njImage);
+            writeBlob(out, njPart);
+            writeBlob(out, njSkill);
+            out.writeByte(0);
+            out.writeByte(0);
+            for (int i = 0; i < 10; i++) out.writeByte(0);
+            out.writeByte(0);
+        });
+        byte[] p121 = buildSubPacket(-121, out -> {
+            out.writeByte(1);
+            out.writeByte(1);
+            out.writeUTF("Map test");
+            out.writeByte(0);
+            out.writeShort(0);
+        });
+        byte[] p120 = buildSubPacket(-120, out -> {
+            out.writeByte(1);
+            out.writeByte(0);
+            out.writeByte(1);
+            out.writeUTF("Class0");
+            out.writeByte(0);
+        });
+        byte[] p119 = buildSubPacket(-119, out -> {
+            out.writeByte(1);
+            out.writeByte(0);
+            out.writeShort(0);
+        });
+        byte[] p126 = buildSubPacket(-126, out -> out.writeByte(0));
+        byte[] cmd3 = buildMinimalCmd3Player(777, "TargetLow", 25, 340, 216);
+
+        for (int accountIdx = 1; accountIdx <= 2; accountIdx++) {
+            List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+            List<String> messages = new CopyOnWriteArrayList<>();
+            try (LegacyEngine e = new LegacyEngine(root.resolve("acc" + accountIdx), packets::add, messages::add)) {
+                e.initialize().get(10, TimeUnit.SECONDS);
+                Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+                e.set(me, "aL", "h", int.class, accountIdx);
+                e.set(me, "aL", "a", String.class, "Attacker" + accountIdx);
+
+                feedStartupTemplatesAndSelectChar(e, p123, p122, p121, p120, p119, p126);
+
+                check(e.field(null, "bP", "a", e.type("[Lap;")) != null,
+                        "Account " + accountIdx + " populates bP.a:[Lap; effects from nj_effect");
+                check(e.field(null, "bP", "a", e.type("[Lai;")) != null,
+                        "Account " + accountIdx + " populates bP.a:[Lai; arrows from nj_arrow");
+                check(e.field(null, "bP", "a", e.type("[Lay;")) != null,
+                        "Account " + accountIdx + " populates bP.a:[Lay; skills from nj_skill");
+                check(e.field(null, "bP", "a", e.type("[LaF;")) != null,
+                        "Account " + accountIdx + " populates bP.a:[LaF; parts from nj_part");
+
+                e.receive(new Protocol.Packet(3, cmd3));
+                e.awaitIdle();
+
+                @SuppressWarnings("unchecked")
+                Vector<Object> players = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+                check(players.size() == 1,
+                        "Account " + accountIdx + " parses cmd 3 visible player into bP.j instead of dropping via NPE");
+                Object parsed = players.get(0);
+                check((Integer) e.field(parsed, "aL", "h", int.class) == 777
+                        && (Integer) e.field(parsed, "aL", "n", int.class) == 25
+                        && (Integer) e.field(parsed, "aL", "a", int.class) == 340,
+                        "Account " + accountIdx + " cmd 3 player carries id=777, lv=25, x=340");
+
+                e.command("pkam hunt 23 0").get(10, TimeUnit.SECONDS);
+                Object pk = e.make("s");
+                e.set(null, "A", "a", e.type("c"), pk);
+                e.set(null, "bP", "a", long[].class, new long[]{1000});
+                e.set(me, "aL", "n", int.class, 50);
+                e.set(me, "aL", "c", long.class, 0L);
+                e.set(me, "aL", "b", byte.class, (byte) 0);
+                e.set(me, "aL", "q", int.class, 100);
+                e.set(me, "aL", "f", int.class, 0);
+                e.set(me, "aL", "a", int.class, 100);
+                e.set(me, "aL", "b", int.class, 216);
+                Object bag = java.lang.reflect.Array.newInstance(e.type("aS"), 20);
+                e.set(me, "aL", "a", bag.getClass(), bag);
+                e.set(null, "cG", "a", short.class, (short) 23);
+                e.set(null, "cG", "b", byte.class, (byte) 0);
+                Object skill = e.make("bi");
+                e.set(skill, "bi", "f", int.class, 1);
+                e.set(null, "c", "a", e.type("bi"), skill);
+                e.set(me, "aL", "a", e.type("bi"), skill);
+
+                e.set(null, "s", "e", long.class, 0L);
+                packets.clear();
+                tick(e, pk);
+                check((Integer) e.field(me, "aL", "a", int.class) == 340,
+                        "Account " + accountIdx + " attacker moves to cmd-3 target x=340");
+                check(attacksTarget(packets, 777),
+                        "Account " + accountIdx + " attacker sends cmd 61 against cmd-3 target 777");
+            }
         }
     }
 }

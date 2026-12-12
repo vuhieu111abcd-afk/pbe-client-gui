@@ -43,14 +43,18 @@ public final class LegacyEngine implements AutoCloseable {
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> INSTANCE_SLOT_CACHE = new ConcurrentHashMap<>();
     private static final ConcurrentHashMap<String, ConcurrentHashMap<String, Object>> METHOD_SLOT_CACHE = new ConcurrentHashMap<>();
     private static final Set<String> TRANSIENT_LEGACY_RECORDS = Set.of(
-        "vjnj_image","vjNJlink","vjnj_arrow","vjnj_effect","vjnj_part","vjnj_skill",
+        "vjNJlink",
         "vjdata","vjmap","vjskill","vjskillnhanban","vjitem",
         "vjdataVersion","vjmapVersion","vjskillVersion","vjitemVersion"
     );
+    private static final String[] DATA_TEMPLATE_RECORDS = {
+        "vjnj_arrow", "vjnj_effect", "vjnj_image", "vjnj_part", "vjnj_skill"
+    };
+    private record CachedTemplate(Map<String,Object> fields, Map<String,byte[]> records) {}
     private static final int MAX_TEMPLATE_CACHE = 16;
-    private static final Map<TemplateKey,Map<String,Object>> TEMPLATE_CACHE =
+    private static final Map<TemplateKey,CachedTemplate> TEMPLATE_CACHE =
         Collections.synchronizedMap(new LinkedHashMap<>(16, 0.75f, true) {
-            @Override protected boolean removeEldestEntry(Map.Entry<TemplateKey,Map<String,Object>> eldest) {
+            @Override protected boolean removeEldestEntry(Map.Entry<TemplateKey,CachedTemplate> eldest) {
                 return size() > MAX_TEMPLATE_CACHE;
             }
         });
@@ -2034,8 +2038,9 @@ public final class LegacyEngine implements AutoCloseable {
     private boolean applyCachedTemplate(int sub, TemplateKey key) {
         String[][] spec = templateSpec(sub);
         if (spec == null || key == null) return false;
-        Map<String,Object> values = TEMPLATE_CACHE.get(key);
-        if (values == null) return false;
+        CachedTemplate cached = TEMPLATE_CACHE.get(key);
+        if (cached == null) return false;
+        Map<String,Object> values = cached.fields();
         for (String[] def : spec) {
             Field f = STATE_FIELDS.get(def[0] + '#' + def[1] + '#' + fdToJavaName(def[2]));
             Object val = values.get(def[0] + '#' + def[1] + '#' + def[2]);
@@ -2047,6 +2052,9 @@ public final class LegacyEngine implements AutoCloseable {
                 }
                 try { f.set(state, val); } catch (IllegalAccessException ignored) {}
             }
+        }
+        if (!cached.records().isEmpty()) {
+            records.putAll(cached.records());
         }
         return true;
     }
@@ -2064,8 +2072,41 @@ public final class LegacyEngine implements AutoCloseable {
                 } catch (IllegalAccessException ignored) {}
             }
         }
-        if (!snapshot.isEmpty()) {
-            TEMPLATE_CACHE.put(key, Collections.unmodifiableMap(snapshot));
+        Map<String,byte[]> recSnapshot = Collections.emptyMap();
+        if (sub == -122) {
+            Map<String,byte[]> recs = new HashMap<>(DATA_TEMPLATE_RECORDS.length * 2);
+            for (String recName : DATA_TEMPLATE_RECORDS) {
+                byte[] bytes = records.get(recName);
+                if (bytes != null) recs.put(recName, bytes);
+            }
+            if (!recs.isEmpty()) recSnapshot = Collections.unmodifiableMap(recs);
+        }
+        if (!snapshot.isEmpty() || !recSnapshot.isEmpty()) {
+            TEMPLATE_CACHE.put(key, new CachedTemplate(Collections.unmodifiableMap(snapshot), recSnapshot));
+        }
+    }
+
+    private void finalizeCachedTemplatesIfReady() throws Exception {
+        byte e = (Byte) field(null, "bP", "e", byte.class);
+        byte a = (Byte) field(null, "bP", "a", byte.class);
+        byte f = (Byte) field(null, "bP", "f", byte.class);
+        byte b = (Byte) field(null, "bP", "b", byte.class);
+        byte g = (Byte) field(null, "bP", "g", byte.class);
+        byte c = (Byte) field(null, "bP", "c", byte.class);
+        byte h = (Byte) field(null, "bP", "h", byte.class);
+        byte d = (Byte) field(null, "bP", "d", byte.class);
+        if (e == a && f == b && g == c && h == d) {
+            call(null, "bP", "a", type("bP"), new Class<?>[0]);
+            if (field(null, "bP", "a", type("[Lap;")) == null && records.containsKey("vjnj_effect")) {
+                call(null, "bP", "i", void.class, new Class<?>[0]);
+            }
+            if (field(null, "bP", "a", type("[Lai;")) == null && records.containsKey("vjnj_arrow")) {
+                call(null, "bP", "j", void.class, new Class<?>[0]);
+            }
+            if (field(null, "bP", "a", type("[Lay;")) == null && records.containsKey("vjnj_skill")
+                    && field(null, "bP", "a", type("[Lbd;")) != null) {
+                call(null, "bP", "k", void.class, new Class<?>[0]);
+            }
         }
     }
 
@@ -2090,6 +2131,8 @@ public final class LegacyEngine implements AutoCloseable {
                     if (tplKey != null) {
                         cacheParsedTemplates(sub, tplKey);
                     }
+                } else {
+                    finalizeCachedTemplatesIfReady();
                 }
                 drainVisualQueuesIfDue();
                 if(auto50!=null)auto50.received(pkt);
