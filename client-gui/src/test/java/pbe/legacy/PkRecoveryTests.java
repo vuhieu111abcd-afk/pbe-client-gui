@@ -133,6 +133,7 @@ public final class PkRecoveryTests {
             resumeThresholds(root.resolve("resume-thresholds"));
             autoTriggerTests(root.resolve("auto-trigger"));
             huntSeparateMapLevelGapAndTargetSwitchTests(root.resolve("hunt-separate"));
+            nullPartyWaypointsAndSkillFallbackTests(root.resolve("hunt-edge"));
             System.out.println("PASS · "+checks+" PK recovery assertions · revival, four-death cycles, reset, farming target, hunt map/zone & level gap");
         } finally {
             try(var paths=Files.walk(root)){for(Path path:paths.sorted(Comparator.reverseOrder()).toList())Files.delete(path);}
@@ -423,6 +424,96 @@ public final class PkRecoveryTests {
         try (LegacyEngine reloaded = new LegacyEngine(root.resolve("sim"), packets::add, messages::add)) {
             reloaded.initialize().get(10, TimeUnit.SECONDS);
             check(reloaded.pkAttackMapId() == 72 && reloaded.pkAttackZone() == 5, "PK hunt map & zone persist across reload");
+        }
+    }
+
+    private static void nullPartyWaypointsAndSkillFallbackTests(Path root) throws Exception {
+        List<Protocol.Packet> packets = new CopyOnWriteArrayList<>();
+        List<String> messages = new CopyOnWriteArrayList<>();
+        try (LegacyEngine e = new LegacyEngine(root.resolve("edge"), packets::add, messages::add)) {
+            e.initialize().get(10, TimeUnit.SECONDS);
+            e.command("pkam hunt 72 5").get(10, TimeUnit.SECONDS);
+
+            Object me = e.call(null, "aL", "a", e.type("aL"), new Class<?>[0]);
+            Object pk = e.make("s");
+            e.set(null, "A", "a", e.type("c"), pk);
+            e.set(null, "bP", "a", long[].class, new long[]{1000});
+            e.set(me, "aL", "h", int.class, 1);
+            e.set(me, "aL", "a", String.class, "Attacker");
+            e.set(me, "aL", "n", int.class, 50);
+            e.set(me, "aL", "c", long.class, 0L);
+            e.set(me, "aL", "b", byte.class, (byte) 0);
+            e.set(me, "aL", "q", int.class, 100);
+            e.set(me, "aL", "f", int.class, 0);
+            e.set(me, "aL", "a", int.class, 100);
+            e.set(me, "aL", "b", int.class, 216);
+            Object bag = java.lang.reflect.Array.newInstance(e.type("aS"), 20);
+            e.set(me, "aL", "a", bag.getClass(), bag);
+
+            e.set(null, "cG", "a", short.class, (short) 72);
+            e.set(null, "cG", "b", byte.class, (byte) 5);
+
+            // Party contains a null-name bf entry (would crash A.d(name) inside A.run()).
+            @SuppressWarnings("unchecked")
+            Vector<Object> party = (Vector<Object>) e.field(null, "bP", "d", e.type("cv"));
+            Object badPartyMember = e.submit(() -> e.type("bf")
+                    .getDeclaredConstructor(int.class, byte.class, String.class, boolean.class)
+                    .newInstance(999, (byte) 0, null, false)).get(10, TimeUnit.SECONDS);
+            party.add(badPartyMember);
+
+            // Leave c.a and me.a:bi null; supply a buff skill + offensive skill in me.a:cv (skill list).
+            e.set(null, "c", "a", e.type("bi"), null);
+            e.set(me, "aL", "a", e.type("bi"), null);
+            Object buffTpl = e.make("bs");
+            e.set(buffTpl, "bs", "a", byte.class, (byte) 31);
+            e.set(buffTpl, "bs", "b", int.class, 2);
+            Object buffSkill = e.make("bi");
+            e.set(buffSkill, "bi", "a", e.type("bs"), buffTpl);
+            e.set(buffSkill, "bi", "f", int.class, 1);
+
+            Object atkTpl = e.make("bs");
+            e.set(atkTpl, "bs", "a", byte.class, (byte) 17);
+            e.set(atkTpl, "bs", "b", int.class, 0);
+            Object atkSkill = e.make("bi");
+            e.set(atkSkill, "bi", "a", e.type("bs"), atkTpl);
+            e.set(atkSkill, "bi", "d", int.class, 80);
+            e.set(atkSkill, "bi", "e", int.class, 60);
+            e.set(atkSkill, "bi", "f", int.class, 1);
+
+            @SuppressWarnings("unchecked")
+            Vector<Object> skills = (Vector<Object>) e.field(me, "aL", "a", e.type("cv"));
+            skills.add(buffSkill);
+            skills.add(atkSkill);
+
+            // Moving target: lagged animated coords (180,216) vs authoritative cmd-1 coords (420,216) with pending waypoint.
+            Object movingTarget = e.make("aL");
+            e.set(movingTarget, "aL", "h", int.class, 202);
+            e.set(movingTarget, "aL", "a", String.class, "LowTarget");
+            e.set(movingTarget, "aL", "n", int.class, 25);
+            e.set(movingTarget, "aL", "q", int.class, 100);
+            e.set(movingTarget, "aL", "a", int.class, 180);
+            e.set(movingTarget, "aL", "b", int.class, 216);
+            e.set(movingTarget, "aL", "am", int.class, 420);
+            e.set(movingTarget, "aL", "an", int.class, 216);
+            e.submit(() -> {
+                e.call(movingTarget, "aL", "a", void.class, new Class<?>[]{int.class, int.class}, 420, 216);
+                return null;
+            }).get(10, TimeUnit.SECONDS);
+
+            @SuppressWarnings("unchecked")
+            Vector<Object> players = (Vector<Object>) e.field(null, "bP", "j", e.type("cv"));
+            players.add(movingTarget);
+
+            e.set(null, "s", "e", long.class, 0L);
+            packets.clear();
+            tick(e, pk);
+
+            check((Integer) e.field(me, "aL", "a", int.class) == 420,
+                    "Attacker navigates to authoritative cmd-1 am/an coords (420) even with null party entry");
+            check(packets.stream().anyMatch(p -> p.command() == 41 && p.bytes().length == 2
+                    && java.nio.ByteBuffer.wrap(p.bytes()).getShort() == 17),
+                    "Offensive skill ID 17 selected via cmd 41 (skipping buff skill 31)");
+            check(attacksTarget(packets, 202), "Target 202 attacked after resolving skill and moving to (420,216)");
         }
     }
 }
